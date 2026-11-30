@@ -1,8 +1,15 @@
+@keyframes connections-fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
 /* Keep one content column as the diagnostics panel changes the available width. */
 .connections {
   flex: 1 1 0;
   display: flex;
   flex-direction: column;
+  animation: connections-fade-in var(--squire-duration-enter) var(--squire-easing-entrance);
   gap: var(--squire-space-1);
   min-inline-size: 0;
   min-block-size: 0;
@@ -73,7 +80,7 @@
     text-underline-offset: var(--squire-space-quarter);
 
     &:focus-visible {
-      outline: var(--squire-focus-width) solid var(--accent);
+      outline: var(--squire-focus-ring);
     }
   }
 }
@@ -97,58 +104,6 @@
   list-style: none;
 }
 
-/* Show the client heading when collapsed and align expanded threads with its name. */
-.clientGroup {
-  display: flex;
-  flex-direction: column;
-  justify-content: start;
-  gap: var(--squire-space-half);
-  min-inline-size: 0;
-  padding-block: var(--squire-space-half);
-  border-block-end: var(--squire-surface-stroke) solid var(--fainter-stroke);
-
-  &:last-child {
-    border-block-end: 0;
-  }
-
-  &[data-expanded] {
-    padding-block-end: var(--squire-space-2);
-  }
-}
-
-.clientHeading {
-  display: flex;
-  flex-direction: row;
-  min-inline-size: 0;
-  & > :nth-child(2) {
-    flex: 1 1 0;
-    min-inline-size: 0;
-  }
-
-  align-items: center;
-  gap: var(--squire-space-1);
-  inline-size: 100%;
-  min-block-size: var(--squire-target-min);
-  padding: var(--squire-space-1);
-  border-radius: var(--squire-round-sm);
-  text-align: start;
-
-  &:hover,
-  &:focus-visible {
-    background-color: var(--hover-state-lighter);
-  }
-
-  &:active {
-    background-color: var(--hover-state);
-  }
-
-  &:focus-visible {
-    outline: var(--squire-focus-width) solid var(--accent);
-    outline-offset: calc(var(--squire-focus-width) * -1);
-  }
-}
-
-.clientCaret,
 .threadCaret {
   inline-size: var(--squire-space-2);
   block-size: var(--squire-space-2);
@@ -156,23 +111,24 @@
   transition: transform var(--squire-duration-fast) var(--squire-easing-standard);
 }
 
-.clientGroup[data-expanded] .clientCaret,
 .threadCaret[data-open] {
   transform: rotate(90deg);
 }
 
-.clientName {
+.clientName,
+.threadButton,
+.toolCallPanelThread {
   display: flex;
-  flex-direction: row;
+  align-items: center;
   min-inline-size: 0;
   & > :nth-child(2) {
     flex: 1 1 0;
     min-inline-size: 0;
   }
+}
 
-  align-items: center;
+.clientName {
   gap: var(--squire-space-1);
-  min-inline-size: 0;
 
   & > span:last-child {
     overflow: hidden;
@@ -187,48 +143,9 @@
 }
 
 /* Adjust the white ChatGPT and Grok marks for the current theme. */
-:global(:root[data-color-scheme="light"]) .clientIcon[data-monochrome] {
+:global(:root[data-color-scheme="light"]) .clientIcon[data-monochrome],
+:global(:root[data-color-scheme="light"]) .threadClientIcon[data-monochrome] {
   filter: invert(1);
-}
-
-.clientCount {
-  color: var(--shallow);
-  font: var(--text-small);
-  white-space: nowrap;
-}
-
-.clientThreads {
-  display: flex;
-  flex-direction: column;
-  justify-content: start;
-  gap: var(--squire-space-1);
-  padding: 0;
-  padding-inline-start: calc(var(--squire-space-2) + var(--squire-space-1));
-  list-style: none;
-}
-
-/*
- * Animate row heights because the flex column controls this container's block size, preventing
- * its own block-size transition.
- */
-.clientDisclosure {
-  display: grid;
-  grid-template-rows: 0fr;
-  opacity: 0;
-  transition:
-    grid-template-rows var(--squire-duration-fast) var(--squire-easing-standard),
-    opacity var(--squire-duration-fast) var(--squire-easing-standard);
-
-  &[data-open] {
-    grid-template-rows: 1fr;
-    opacity: 1;
-  }
-}
-
-.clientDisclosureInner {
-  min-block-size: 0;
-  min-height: 0;
-  overflow: hidden;
 }
 
 .threadItem,
@@ -240,7 +157,8 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  min-inline-size: 0;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 56px;
 }
 
 /* The button and actions share one header hover surface. */
@@ -276,15 +194,6 @@
   z-index: 1;
   grid-column: 1;
   grid-row: 1;
-  display: flex;
-  flex-direction: row;
-  min-inline-size: 0;
-  & > :nth-child(2) {
-    flex: 1 1 0;
-    min-inline-size: 0;
-  }
-
-  align-items: center;
   gap: var(--squire-space-1);
   inline-size: 100%;
   min-block-size: var(--squire-target-min);
@@ -295,7 +204,7 @@
   text-align: start;
 
   &:focus-visible {
-    outline: var(--squire-focus-width) solid var(--accent);
+    outline: var(--squire-focus-ring);
     outline-offset: calc(var(--squire-focus-width) * -1);
   }
 }
@@ -377,15 +286,6 @@
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .threadWorkingSlot {
-    transition: none;
-  }
-  .threadWorkingSlot[data-working]::after {
-    animation: none;
-  }
-}
-
 .threadClient {
   display: inline-flex;
   align-items: center;
@@ -400,19 +300,15 @@
   object-fit: contain;
 }
 
-/* Only the monochrome client marks need inversion on a light surface. */
-:global(:root[data-color-scheme="light"]) .threadClientIcon[data-monochrome] {
-  filter: invert(1);
-}
-
 .threadActionsTrigger {
   display: flex;
   flex: none;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  inline-size: var(--squire-space-4);
-  block-size: var(--squire-space-4);
+  inline-size: var(--squire-click-icon);
+  block-size: var(--squire-click-icon);
+  padding: var(--squire-click-pad-block);
   border-radius: var(--squire-round-sm);
   color: var(--shallow);
   opacity: 0;
@@ -431,66 +327,13 @@
   }
 
   &:focus-visible {
-    outline: var(--squire-focus-width) solid var(--accent);
+    outline: var(--squire-focus-ring);
   }
 }
 
 .threadItem:hover .threadActionsTrigger,
 .threadItem:focus-within .threadActionsTrigger {
   opacity: 1;
-}
-
-.threadActionsMenu {
-  display: flex;
-  flex-direction: column;
-  min-inline-size: calc(var(--squire-space-17) * 1.1);
-  padding: var(--squire-space-half);
-}
-
-.threadActionsDelete {
-  display: flex;
-  flex-direction: row;
-  min-inline-size: 0;
-  & > :nth-child(2) {
-    flex: 1 1 0;
-    min-inline-size: 0;
-  }
-
-  align-items: center;
-  gap: var(--squire-space-1);
-  inline-size: 100%;
-  padding: var(--squire-space-1);
-  color: var(--error);
-  font: var(--text-small);
-  text-align: start;
-  border-radius: var(--squire-round-sm);
-
-  & svg {
-    inline-size: var(--squire-space-2);
-    block-size: var(--squire-space-2);
-  }
-
-  &:hover,
-  &:focus-visible {
-    background: var(--hover-state-lighter);
-  }
-}
-
-.threadDeleteForm {
-  display: flex;
-  flex-direction: column;
-  gap: var(--squire-space-3);
-}
-
-.threadDeleteActions {
-  display: flex;
-  justify-content: end;
-  gap: var(--squire-space-1);
-}
-
-.threadDeleteError {
-  color: var(--error);
-  font: var(--text-small);
 }
 
 @media (hover: none) {
@@ -533,8 +376,7 @@
 .olderLink {
   display: inline-flex;
   align-items: center;
-  min-block-size: var(--squire-target-min);
-  padding: var(--squire-space-1);
+  padding: var(--squire-click-pad-block) var(--squire-click-pad-inline);
   border-radius: var(--squire-round-sm);
   color: var(--shallow);
   font: var(--text-small);
@@ -546,16 +388,7 @@
   }
 
   &:focus-visible {
-    outline: var(--squire-focus-width) solid var(--accent);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .clientCaret,
-  .threadCaret,
-  .clientDisclosure,
-  .threadDisclosure {
-    transition: none;
+    outline: var(--squire-focus-ring);
   }
 }
 
@@ -586,10 +419,13 @@
   text-align: start;
   border-radius: var(--squire-round-sm);
 
-  &:hover,
-  &:focus-visible,
-  &[data-selected] {
+  &:hover:not([data-selected]),
+  &:focus-visible:not([data-selected]) {
     background-color: var(--hover-state-lighter);
+  }
+
+  &[data-selected] {
+    background-color: var(--selected-state);
   }
 }
 
@@ -603,12 +439,32 @@
   align-items: stretch;
 }
 
+/*
+ * One frame for a call's glyph or plugin logo, at the size the chat log draws them: glyphs lift a
+ * quarter because their artwork fills about two thirds of its box, and logos inset to four fifths
+ * because theirs fills the canvas. Both read the same share of this frame.
+ */
 .toolCallIcon {
   position: absolute;
   inset-inline-start: 0;
   inset-block-start: var(--squire-space-half);
+  display: flex;
+  align-items: center;
+  justify-content: center;
   inline-size: var(--squire-space-2);
   block-size: var(--squire-space-2);
+}
+
+.toolCallIconGlyph {
+  inline-size: 100%;
+  block-size: 100%;
+  transform: scale(var(--chat-glyph-scale));
+}
+
+.toolCallIconLogo {
+  inline-size: var(--chat-logo-inset);
+  block-size: var(--chat-logo-inset);
+  object-fit: contain;
 }
 
 .toolCallName {
@@ -651,15 +507,6 @@
   margin-inline-start: var(--squire-space-4);
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .clientCaret,
-  .threadCaret,
-  .clientDisclosure,
-  .threadDisclosure {
-    transition: none;
-  }
-}
-
 .toolCallPanel {
   display: flex;
   flex-direction: column;
@@ -668,17 +515,19 @@
   gap: var(--squire-space-3);
 }
 
-.toolCallPanelHeader {
+.toolCallPanelHeader,
+.toolCallPanelRowHeader {
   display: flex;
-  flex-wrap: wrap;
-  flex-direction: row;
   min-inline-size: 0;
+  gap: var(--squire-space-1);
   & > :nth-child(1) {
     flex: 1 1 0;
     min-inline-size: 0;
   }
+}
 
-  gap: var(--squire-space-1);
+.toolCallPanelHeader {
+  flex-wrap: wrap;
 }
 
 .toolCallPanelTitle {
@@ -705,20 +554,19 @@
 .toolCallPanelMetadata {
   flex: 0 0 100%;
   display: flex;
-  flex-direction: row;
   min-inline-size: 0;
   & > :nth-child(4) {
     flex: 1 1 0;
     min-inline-size: 0;
   }
-
   gap: var(--squire-space-1);
   align-items: center;
   color: var(--faint);
   overflow-wrap: anywhere;
 }
 
-.toolCallPanelIcon {
+.toolCallPanelIcon,
+.toolCallPanelThreadIcon {
   width: var(--squire-space-2);
   height: var(--squire-space-2);
 }
@@ -734,25 +582,11 @@
 }
 
 .toolCallPanelThread {
-  display: flex;
-  flex-direction: row;
-  min-inline-size: 0;
-  & > :nth-child(2) {
-    flex: 1 1 0;
-    min-inline-size: 0;
-  }
-
-  align-items: center;
   gap: var(--squire-space-2);
   padding: var(--squire-space-2);
   border-radius: var(--squire-round-lg);
   background-color: var(--badge);
   overflow-wrap: anywhere;
-}
-
-.toolCallPanelThreadIcon {
-  width: var(--squire-space-2);
-  height: var(--squire-space-2);
 }
 
 .toolCallPanelThreadTitle {
@@ -782,16 +616,7 @@
 }
 
 .toolCallPanelRowHeader {
-  display: flex;
-  flex-direction: row;
-  min-inline-size: 0;
-  & > :nth-child(1) {
-    flex: 1 1 0;
-    min-inline-size: 0;
-  }
-
   align-items: center;
-  gap: var(--squire-space-1);
 
   strong {
     font: var(--text-small);
@@ -845,36 +670,15 @@
   }
 }
 
-@keyframes session-disclosure-open {
-  from {
-    opacity: 0;
-  }
-
-  to {
-    opacity: 1;
-  }
-}
-
-@keyframes tool-call-reveal {
-  from {
-    opacity: 0;
-    transform: translateY(calc(var(--squire-space-1) * -1));
-  }
-
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
-  .caret,
+  .connections,
+  .threadWorkingSlot[data-working]::after {
+    animation: none;
+  }
+
+  .threadWorkingSlot,
+  .threadCaret,
   .threadDisclosure {
     transition: none;
-  }
-
-  .threadDisclosure[data-open],
-  .toolCallListItemContainer[data-revealed] {
-    animation: none;
   }
 }

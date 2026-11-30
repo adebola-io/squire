@@ -1,108 +1,87 @@
-import { Cell, If, type SourceCell } from "retend";
-import { Toggle } from "squire-ui";
+import { Cell, If } from "retend";
+import { Input } from "squire-ui";
 
 import { SettingRow } from "./SettingRow";
-import { fieldError } from "./SettingsDefinitions";
-import type { DraftValues, SettingField } from "./SettingsDefinitions";
+import { fieldError, type DraftValues, type SettingField } from "./SettingsDefinitions";
 
 import classes from "./SettingsEditor.module.css";
 
 interface SettingsFieldProps {
   field: SettingField;
-  draft: SourceCell<DraftValues>;
-  errors: SourceCell<Record<string, string>>;
+  draft: Cell<DraftValues>;
+  errors: Cell<Record<string, string>>;
   busy: Cell<boolean>;
+  onDraftChange: (next: DraftValues) => void;
+  onErrorsChange: (next: Record<string, string>) => void;
 }
 
 export function FieldInput(props: SettingsFieldProps) {
-  const { field, draft, errors, busy } = props;
+  const { field, draft, errors, busy, onDraftChange, onErrorsChange } = props;
   const id = `settings-${field.key.replaceAll(".", "-")}`;
-  const labelFor = field.kind === "toggle" ? undefined : id;
-  const value = Cell.derived(() => String(draft.get()[field.key]));
+  // The draft keeps what was typed; an empty one shows as an empty field, not 0.
+  const value = Cell.derived(() => {
+    const raw = draft.get()[field.key];
+    return raw === "" ? Number.NaN : Number(raw);
+  });
   const validation = Cell.derived(() => errors.get()[field.key] ?? null);
   const invalid = Cell.derived(() => validation.get() !== null);
-  const update = (next: string | boolean) => {
-    draft.set({ ...draft.get(), [field.key]: next });
-    if (errors.get()[field.key] !== undefined) {
-      const updated = { ...errors.get() };
-      delete updated[field.key];
-      errors.set(updated);
-    }
+  const setError = (reason: string | null) => {
+    const current = errors.get();
+    if (reason === null && !(field.key in current)) return;
+    const updated = { ...current };
+    if (reason === null) delete updated[field.key];
+    else updated[field.key] = reason;
+    onErrorsChange(updated);
+  };
+  const update = (next: string) => {
+    Cell.batch(() => {
+      onDraftChange({ ...draft.get(), [field.key]: next });
+      setError(null);
+    });
   };
   const validate = (event: FocusEvent) => {
     const input = event.currentTarget as HTMLInputElement;
-    const reason = input.validity.valid
-      ? fieldError(field, draft.get()[field.key])
-      : input.validationMessage;
-    const updated = { ...errors.get() };
-    if (reason === null) {
-      delete updated[field.key];
-    } else {
-      updated[field.key] = reason;
-    }
-    errors.set(updated);
+    setError(
+      input.validity.valid ? fieldError(field, draft.get()[field.key]) : input.validationMessage,
+    );
   };
 
-  let control;
-  if (field.kind === "toggle") {
-    const on = Cell.derived(() => draft.get()[field.key] === true);
-    control = (
-      <div class={classes.toggleWrap}>
-        <Toggle
-          on={on}
-          title={field.label}
-          aria-label={field.label}
-          disabled={busy}
-          onChange={() => {
-            update(!on.get());
-          }}
-        />
-      </div>
-    );
-  } else {
-    const step = field.kind === "text" ? undefined : field.scale === undefined ? "1" : "any";
-    control = (
-      <div class={classes.inputWrap}>
-        <input
-          id={id}
-          class={classes.input}
-          name={field.key}
-          type={field.kind}
-          required
-          min={field.min}
-          max={field.max}
-          step={step}
-          value={value}
-          disabled={busy}
-          aria-invalid={invalid}
-          aria-describedby={`${id}-hint ${id}-error`}
-          onInput={(event: Event) => {
-            update((event.currentTarget as HTMLInputElement).value);
-          }}
-          onBlur={validate}
-        />
-        {If(field.unit !== undefined, () => (
-          <span class={classes.unit} title={field.unit}>
-            {field.unit}
-          </span>
-        ))}
-      </div>
-    );
-  }
+  const step = field.scale === undefined ? "1" : "any";
 
   return (
     <SettingRow
       label={field.label}
-      labelFor={labelFor}
+      labelFor={id}
       hint={
         <p id={`${id}-hint`} title={field.hint}>
           {field.hint}
         </p>
       }
     >
-      {control}
+      <div class={classes.inputWrap}>
+        <Input
+          id={id}
+          name={field.key}
+          type="number"
+          required
+          min={field.min}
+          max={field.max}
+          step={step}
+          value={value}
+          disabled={busy}
+          invalid={invalid}
+          ariaDescribedBy={`${id}-hint ${id}-error`}
+          class={classes.input}
+          onInput={(event: Event) => update((event.currentTarget as HTMLInputElement).value)}
+          onBlur={validate}
+        >
+          {If(field.unit, (unit) => (
+            <Input.End>{unit}</Input.End>
+          ))}
+        </Input>
+      </div>
       {If(validation, (message) => (
-        <p class={classes.fieldError} role="alert" id={`${id}-error`} title={message}>
+        <p role="alert" id={`${id}-error`} title={message} class={classes.fieldError}>
           {message}
         </p>
       ))}

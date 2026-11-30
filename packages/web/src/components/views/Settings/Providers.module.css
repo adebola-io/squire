@@ -30,15 +30,27 @@
   gap: var(--squire-space-3);
 }
 
-.pageHeader {
+.pageHeader,
+.notice,
+.keyFrame,
+.listMeta,
+.modelItem,
+.modelRow,
+.customModel,
+.inputFrame,
+.switchRow,
+.formFooter,
+.dialogHeading,
+.acpKeyRow {
   display: flex;
-  flex-direction: row;
   min-inline-size: 0;
   & > :nth-child(1) {
     flex: 1 1 0;
     min-inline-size: 0;
   }
+}
 
+.pageHeader {
   align-items: center;
   gap: var(--squire-space-2);
   padding-block-end: var(--squire-space-1);
@@ -50,16 +62,10 @@
 
 .primaryButton {
   display: inline-flex;
-  flex-direction: row;
   min-inline-size: 0;
-
   align-items: center;
   gap: var(--squire-space-1);
-  /* Override Button's physical 48px minimum width. */
-  min-height: var(--squire-space-5);
-  min-block-size: var(--squire-space-5);
-  padding-block: 0;
-  padding-inline: var(--squire-space-2);
+  padding: var(--squire-click-pad-block) var(--squire-click-pad-inline);
   border-radius: var(--squire-round-sm);
 
   & svg {
@@ -69,14 +75,6 @@
 }
 
 .notice {
-  display: flex;
-  flex-direction: row;
-  min-inline-size: 0;
-  & > :nth-child(1) {
-    flex: 1 1 0;
-    min-inline-size: 0;
-  }
-
   align-items: center;
   gap: var(--squire-space-2);
   padding: var(--squire-space-2);
@@ -239,12 +237,6 @@
   color: var(--shallow);
 }
 
-.chatgptError {
-  font: var(--text-small);
-  color: var(--error);
-  overflow-wrap: anywhere;
-}
-
 /* Provider list --------------------------------------------------------- */
 
 .providerGroup {
@@ -273,21 +265,25 @@
   }
 }
 
-.providerRow {
+.providerRow,
+.detailHeader {
   display: flex;
-  flex-direction: row;
   min-inline-size: 0;
+  align-items: center;
+  gap: var(--squire-space-2);
   & > :nth-child(2) {
     flex: 1 1 0;
     min-inline-size: 0;
   }
+}
 
+.providerRow,
+.modelRow {
   align-items: center;
   gap: var(--squire-space-2);
   padding-block: var(--squire-space-1);
   padding-inline: var(--squire-space-2);
   color: var(--base);
-  text-decoration: none;
 
   &:hover,
   &:focus-visible {
@@ -307,6 +303,10 @@
   &:focus-visible {
     outline-offset: calc(var(--squire-focus-width) * -1);
   }
+}
+
+.providerRow {
+  text-decoration: none;
 }
 
 /* Use a brand mark or initial in each provider tile. */
@@ -388,20 +388,9 @@
   }
 }
 
-.detailHeader {
-  display: flex;
-  flex-direction: row;
-  min-inline-size: 0;
-  & > :nth-child(2) {
-    flex: 1 1 0;
-    min-inline-size: 0;
-  }
-
-  align-items: center;
-  gap: var(--squire-space-2);
-}
-
-.detailText {
+.detailText,
+.modelText,
+.switchText {
   display: flex;
   flex-direction: column;
   gap: var(--squire-text-gap);
@@ -409,7 +398,8 @@
 }
 
 /* Draw the editable title's frame outside its layout bounds. */
-.titleBlock {
+.titleBlock,
+.field {
   display: flex;
   flex-direction: column;
   gap: var(--squire-space-half);
@@ -473,10 +463,6 @@
   }
 }
 
-.tabs {
-  border-block-end: var(--squire-surface-stroke) solid var(--fainter-stroke);
-}
-
 .tabPanel {
   max-inline-size: calc(var(--squire-space-17) * 4);
 }
@@ -500,8 +486,7 @@
 
   align-items: center;
   gap: var(--squire-space-1);
-  min-block-size: var(--squire-space-5);
-  padding-inline: var(--squire-space-2);
+  padding: var(--squire-click-pad-block) var(--squire-click-pad-inline);
   font: var(--text-small);
   color: var(--shallow);
   border-radius: var(--squire-round-sm);
@@ -531,7 +516,6 @@
 
 .keyRow {
   display: flex;
-  flex-direction: row;
   min-inline-size: 0;
   & > :nth-child(1) {
     flex: 1 1 0;
@@ -541,21 +525,8 @@
     flex: 1.4 1 0;
     min-inline-size: 0;
   }
-
   align-items: start;
   gap: var(--squire-space-3);
-}
-
-@container (width < 34rem) {
-  .keyRow {
-    flex-direction: column;
-    align-items: stretch;
-    & > * {
-      flex: 0 0 auto;
-      inline-size: 100%;
-    }
-    gap: var(--squire-space-1);
-  }
 }
 
 .keyText {
@@ -570,65 +541,45 @@
   font: var(--text-body);
 }
 
-.keyHint {
+.keyHint,
+.fieldHint {
   font: var(--text-small);
   color: var(--chat-text-muted);
   white-space: normal;
   text-wrap: pretty;
 }
 
-.keySavedHint {
+.keySavedHint,
+.keySaved,
+.saved {
   display: inline-flex;
-  flex-direction: row;
   min-inline-size: 0;
-
   justify-content: start;
   align-items: center;
   gap: var(--squire-space-half);
   font: var(--text-small);
+
+  & svg {
+    inline-size: var(--squire-space-2);
+    block-size: var(--squire-space-2);
+  }
+}
+
+.keySavedHint {
   color: var(--base);
   font-variant-numeric: tabular-nums;
 
   & svg {
-    inline-size: var(--squire-space-2);
-    block-size: var(--squire-space-2);
     color: var(--chat-text-muted);
   }
 }
 
-.keyError {
-  font: var(--text-small);
-  color: var(--error);
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
-
-.keySaved {
-  display: inline-flex;
-  flex-direction: row;
-  min-inline-size: 0;
-
-  justify-content: start;
-  align-items: center;
-  gap: var(--squire-space-half);
-  font: var(--text-small);
+.keySaved,
+.saved {
   color: var(--success);
-
-  & svg {
-    inline-size: var(--squire-space-2);
-    block-size: var(--squire-space-2);
-  }
 }
 
 .keyFrame {
-  display: flex;
-  flex-direction: row;
-  min-inline-size: 0;
-  & > :nth-child(1) {
-    flex: 1 1 0;
-    min-inline-size: 0;
-  }
-
   align-items: center;
   gap: var(--squire-space-half);
   min-width: 0;
@@ -638,8 +589,8 @@
   overflow: clip;
 
   &:has(input:focus-visible) {
-    border-color: var(--accent);
-    box-shadow: inset 0 0 0 1px var(--accent);
+    border-color: var(--squire-focus-color);
+    box-shadow: inset 0 0 0 1px var(--squire-focus-color);
   }
 
   & input {
@@ -671,39 +622,16 @@
   border-radius: 0;
 }
 
-.keyToggle {
+.keyToggle,
+.iconButton,
+.inputButton {
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  inline-size: var(--squire-space-4);
-  block-size: var(--squire-space-4);
-  color: var(--chat-text-muted);
-  border-radius: var(--squire-round-full);
-
-  &:hover,
-  &:focus-visible {
-    background: var(--hover-state-lighter);
-    color: var(--base);
-  }
-
-  &:active {
-    background: var(--hover-state);
-  }
-
-  & svg {
-    inline-size: var(--squire-space-2);
-    block-size: var(--squire-space-2);
-  }
-}
-
-.iconButton {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  inline-size: var(--squire-space-5);
-  block-size: var(--squire-space-5);
+  inline-size: var(--squire-click-icon);
+  block-size: var(--squire-click-icon);
+  padding: var(--squire-click-pad-block);
   color: var(--shallow);
   border-radius: var(--squire-round-sm);
 
@@ -721,10 +649,15 @@
   &:active:not(:disabled) {
     background-color: var(--hover-state);
   }
+}
 
-  &:disabled {
-    opacity: var(--squire-opacity-faded);
-  }
+.keyToggle {
+  color: var(--chat-text-muted);
+  border-radius: var(--squire-round-full);
+}
+
+.iconButton:disabled {
+  opacity: var(--squire-opacity-faded);
 }
 
 /* Models ---------------------------------------------------------------- */
@@ -746,14 +679,6 @@
 
 /* Share the capability note with custom model fields. */
 .listMeta {
-  display: flex;
-  flex-direction: row;
-  min-inline-size: 0;
-  & > :nth-child(1) {
-    flex: 1 1 0;
-    min-inline-size: 0;
-  }
-
   align-items: center;
   gap: var(--squire-space-2);
 }
@@ -766,9 +691,7 @@
 
 .emptyRow {
   display: flex;
-  flex-direction: row;
   min-inline-size: 0;
-
   justify-content: start;
   align-items: center;
   gap: var(--squire-space-1);
@@ -781,12 +704,6 @@
   }
 }
 
-@container (width < 34rem) {
-  .emptyRow {
-    align-items: start;
-  }
-}
-
 .loadMore {
   display: flex;
   flex-direction: column;
@@ -795,62 +712,15 @@
 
 /* Keep the model button separate from its toggle so toggling does not open the dialog. */
 .modelItem {
-  display: flex;
-  flex-direction: row;
-  min-inline-size: 0;
-  & > :nth-child(1) {
-    flex: 1 1 0;
-    min-inline-size: 0;
-  }
-
   align-items: center;
   gap: var(--squire-space-1);
   padding-inline-end: var(--squire-space-2);
 }
 
 .modelRow {
-  display: flex;
-  flex-direction: row;
-  min-inline-size: 0;
-  & > :nth-child(1) {
-    flex: 1 1 0;
-    min-inline-size: 0;
-  }
-
-  align-items: center;
-  gap: var(--squire-space-2);
   inline-size: 100%;
   min-block-size: var(--squire-space-7);
-  padding-block: var(--squire-space-1);
-  padding-inline: var(--squire-space-2);
   text-align: start;
-  color: var(--base);
-
-  &:hover,
-  &:focus-visible {
-    background-color: var(--hover-state-lighter);
-  }
-
-  &:hover .rowCaret,
-  &:focus-visible .rowCaret {
-    color: var(--base);
-    translate: var(--squire-space-quarter) 0;
-  }
-
-  &:active {
-    background-color: var(--hover-state);
-  }
-
-  &:focus-visible {
-    outline-offset: calc(var(--squire-focus-width) * -1);
-  }
-}
-
-.modelText {
-  display: flex;
-  flex-direction: column;
-  gap: var(--squire-text-gap);
-  min-width: 0;
 }
 
 .modelName {
@@ -868,18 +738,14 @@
 
 .chips {
   display: inline-flex;
-  flex-direction: row;
   min-inline-size: 0;
-
   align-items: center;
   gap: var(--squire-space-half);
 }
 
 .chip {
   display: inline-flex;
-  flex-direction: row;
   min-inline-size: 0;
-
   align-items: center;
   gap: var(--squire-space-quarter);
   padding-block: var(--squire-space-quarter);
@@ -897,20 +763,13 @@
 }
 
 .customModel {
-  display: flex;
-  flex-direction: row;
-  min-inline-size: 0;
-  & > :nth-child(1) {
-    flex: 1 1 0;
-    min-inline-size: 0;
-  }
-
   align-items: end;
   gap: var(--squire-space-1);
 }
 
 /* Use the basic form layout in the model dialog. */
-.modelEditor {
+.modelEditor,
+.acpStack {
   display: flex;
   flex-direction: column;
   gap: var(--squire-space-3);
@@ -974,35 +833,22 @@
   }
 }
 
-.field {
-  display: flex;
-  flex-direction: column;
-  gap: var(--squire-space-half);
-  min-width: 0;
-}
-
 .fieldLabel {
   font: var(--text-small);
   color: var(--shallow);
 }
 
-.fieldHint {
-  font: var(--text-small);
-  color: var(--chat-text-muted);
-  white-space: normal;
-  text-wrap: pretty;
-}
-
 /* Reserve a validation line before results are available. */
-.fieldError {
+.fieldError,
+.error {
   font: var(--text-small);
   color: var(--error);
   white-space: normal;
   overflow-wrap: anywhere;
+}
 
-  &:empty {
-    display: none;
-  }
+.fieldError:empty {
+  display: none;
 }
 
 .fieldGrid {
@@ -1043,7 +889,7 @@
   }
 
   &:focus-visible {
-    border-color: var(--accent);
+    border-color: var(--squire-focus-color);
     outline: none;
   }
 
@@ -1053,18 +899,10 @@
 }
 
 .inputFrame {
-  display: flex;
-  flex-direction: row;
-  min-inline-size: 0;
-  & > :nth-child(1) {
-    flex: 1 1 0;
-    min-inline-size: 0;
-  }
-
   align-items: center;
 
   &:focus-within {
-    border-color: var(--accent);
+    border-color: var(--squire-focus-color);
   }
 
   &[data-invalid] {
@@ -1093,41 +931,22 @@
   }
 }
 
-.inputButton {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  inline-size: var(--squire-space-5);
-  block-size: var(--squire-space-5);
-  color: var(--shallow);
-  border-radius: var(--squire-round-sm);
-
-  & svg {
-    inline-size: var(--squire-space-2);
-    block-size: var(--squire-space-2);
-  }
-
-  &:hover,
-  &:focus-visible {
-    color: var(--base);
-    background-color: var(--hover-state-lighter);
-  }
-
-  &:active {
-    background-color: var(--hover-state);
-  }
-
-  &:focus-visible {
-    outline-offset: calc(var(--squire-focus-width) * -2);
-  }
+.inputButton:focus-visible {
+  outline-offset: calc(var(--squire-focus-width) * -2);
 }
 
-.inputUnit {
-  padding-inline: var(--squire-space-1) var(--squire-space-2);
-  font: var(--text-tiny);
-  color: var(--chat-text-muted);
-  pointer-events: none;
+/* A token count: Squire's input frame in this form's type, with its border as the focus mark. */
+.field .tokenInput {
+  font: var(--text-body);
+
+  &:hover {
+    border-color: color-mix(in srgb, var(--line-highlight), var(--base) 25%);
+  }
+
+  &:focus-within {
+    border-color: var(--squire-focus-color);
+    outline: none;
+  }
 }
 
 /* Repeat `.input` to override the textarea border's specificity. */
@@ -1144,16 +963,14 @@
   resize: vertical;
 }
 
-.disclosure {
+.disclosure,
+.acpDisclosure > summary {
   display: inline-flex;
-  flex-direction: row;
   min-inline-size: 0;
-
   align-self: start;
   align-items: center;
   gap: var(--squire-space-half);
-  min-block-size: var(--squire-space-4);
-  padding-inline: var(--squire-space-1);
+  padding: var(--squire-click-pad-block) var(--squire-click-pad-inline);
   font: var(--text-small);
   color: var(--shallow);
   border-radius: var(--squire-round-sm);
@@ -1162,10 +979,6 @@
     inline-size: calc(var(--squire-space-1) + var(--squire-space-quarter));
     block-size: calc(var(--squire-space-1) + var(--squire-space-quarter));
     transition: rotate var(--squire-duration-fast) var(--squire-easing-standard);
-  }
-
-  &[aria-expanded="true"] svg {
-    rotate: 90deg;
   }
 
   &:hover,
@@ -1179,6 +992,11 @@
   }
 }
 
+.disclosure[aria-expanded="true"] svg,
+.acpDisclosure[open] > summary svg {
+  rotate: 90deg;
+}
+
 /* Place the switch label on the left and control on the right. */
 .switchList {
   display: flex;
@@ -1187,15 +1005,7 @@
 }
 
 .switchRow {
-  display: flex;
   flex-wrap: wrap;
-  flex-direction: row;
-  min-inline-size: 0;
-  & > :nth-child(1) {
-    flex: 1 1 0;
-    min-inline-size: 0;
-  }
-
   align-items: center;
   gap: var(--squire-space-1) var(--squire-space-2);
 
@@ -1207,31 +1017,11 @@
 }
 
 .switchText {
-  display: flex;
-  flex-direction: column;
-  gap: var(--squire-text-gap);
-  min-width: 0;
   font: var(--text-body);
 }
 
-.switchError {
-  flex: 0 0 100%;
-  font: var(--text-small);
-  color: var(--error);
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
-
 .formFooter {
-  display: flex;
   flex-wrap: wrap;
-  flex-direction: row;
-  min-inline-size: 0;
-  & > :nth-child(1) {
-    flex: 1 1 0;
-    min-inline-size: 0;
-  }
-
   align-items: center;
   gap: var(--squire-space-1);
 
@@ -1240,28 +1030,9 @@
   }
 }
 
-.saved {
-  display: inline-flex;
-  flex-direction: row;
-  min-inline-size: 0;
-
-  justify-content: start;
-  align-items: center;
-  gap: var(--squire-space-half);
-  font: var(--text-small);
-  color: var(--success);
-
-  & svg {
-    inline-size: var(--squire-space-2);
-    block-size: var(--squire-space-2);
-  }
-}
-
 .submitButton,
 .quietButton {
-  min-block-size: var(--squire-space-5);
-  padding-block: 0;
-  padding-inline: var(--squire-space-3);
+  padding: var(--squire-click-pad-block) var(--squire-click-pad-inline);
   font: var(--text-small);
   border-radius: var(--squire-round-sm);
 }
@@ -1271,18 +1042,6 @@
 }
 
 /* Use the theme's error color for the background and contrasting page text. */
-.dangerButton:is(.dangerButton) {
-  color: var(--background);
-  background-color: var(--error);
-}
-
-.error {
-  font: var(--text-small);
-  color: var(--error);
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
-
 /* Dialogs --------------------------------------------------------------- */
 
 .dialog {
@@ -1294,14 +1053,6 @@
 }
 
 .dialogHeading {
-  display: flex;
-  flex-direction: row;
-  min-inline-size: 0;
-  & > :nth-child(1) {
-    flex: 1 1 0;
-    min-inline-size: 0;
-  }
-
   align-items: start;
   gap: var(--squire-space-2);
   padding-block-end: var(--squire-space-3);
@@ -1330,16 +1081,6 @@
   padding-block-end: 0;
 }
 
-.confirm {
-  display: flex;
-  flex-direction: column;
-  gap: var(--squire-space-2);
-
-  & .dialogHeading {
-    padding-block-end: 0;
-  }
-}
-
 /* Shared states --------------------------------------------------------- */
 
 .page button:disabled,
@@ -1350,6 +1091,20 @@
 }
 
 @container (width < 34rem) {
+  .keyRow {
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--squire-space-1);
+    & > * {
+      flex: 0 0 auto;
+      inline-size: 100%;
+    }
+  }
+
+  .emptyRow {
+    align-items: start;
+  }
+
   .pageHeader {
     flex-direction: column;
     align-items: flex-start;
@@ -1363,7 +1118,64 @@
 @media (prefers-reduced-motion: reduce) {
   .rowCaret,
   .disclosure svg,
+  .acpDisclosure > summary svg,
   .titleEditIcon {
     transition: none;
   }
+}
+
+/* Antigravity connection: one panel for the state, disclosures for the rest. */
+
+/* With no filled button in the row, line the ghost labels up with the text above. */
+.chatgptActions[data-quiet="true"] {
+  margin-inline-start: calc(-1 * var(--squire-space-2));
+}
+
+.acpTitle {
+  display: flex;
+  align-items: center;
+  gap: var(--squire-space-1);
+
+  & svg {
+    flex: none;
+    inline-size: var(--squire-space-2);
+    block-size: var(--squire-space-2);
+    color: var(--success);
+  }
+}
+
+/* Failure text can carry the agent's own multi-line output; keep its lines. */
+.chatgptHeading .acpOutput {
+  color: var(--error);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.acpDisclosure {
+  display: flex;
+  flex-direction: column;
+  min-inline-size: 0;
+
+  /* Same look as the page's other disclosures, with the caret on the content edge. */
+  & > summary {
+    margin-inline-start: calc(-1 * var(--squire-click-pad-inline));
+    list-style: none;
+    cursor: pointer;
+
+    &::-webkit-details-marker {
+      display: none;
+    }
+  }
+}
+
+.acpDisclosureBody {
+  display: flex;
+  flex-direction: column;
+  gap: var(--squire-space-2);
+  padding-block-start: var(--squire-space-2);
+}
+
+.acpKeyRow {
+  align-items: center;
+  gap: var(--squire-space-1);
 }

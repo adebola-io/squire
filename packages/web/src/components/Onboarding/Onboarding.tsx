@@ -1,6 +1,7 @@
-import { Cell, If, Switch } from "retend";
+import { Cell, Switch } from "retend";
 import { Button, Icon } from "squire-ui";
 
+import { ErrorToast } from "@/components/ui/ErrorToast";
 import { completeOnboarding } from "@/platform/desktopClient";
 import { PluginStateProvider } from "@/scopes/PluginScope";
 import { WorkspaceStateProvider } from "@/scopes/WorkspaceScope";
@@ -34,11 +35,11 @@ export function Onboarding() {
     <>
       {Switch(step, {
         welcome: () => (
-          <div class={classes.welcome} data-color-scheme="dark">
+          <div data-color-scheme="dark" class={classes.welcome}>
             <WelcomeBackdrop />
             <div class={classes.welcomeContent}>
-              <Icon name="squire" class={classes.mark} aria-hidden="true" />
-              <h1>Squire works on your computer</h1>
+              <Icon name="squire" aria-hidden="true" class={classes.mark} />
+              <h1>Squire works on your device</h1>
               <p>
                 It reads, runs and edits inside the folders you add, using the models and plugins
                 you enable.
@@ -64,13 +65,13 @@ export function Onboarding() {
         providers: () => {
           const next = () => step.set("plugins");
           return (
-            <SetupDialog id="onboarding-providers" label="Providers" onClose={next} fill>
+            <SetupDialog id="onboarding-providers" label="Providers" fill onClose={next}>
               <ProvidersContent next={next} />
             </SetupDialog>
           );
         },
         plugins: () => (
-          <SetupDialog id="onboarding-plugins" label="Plugins" onClose={finish} fill>
+          <SetupDialog id="onboarding-plugins" label="Plugins" fill onClose={finish}>
             <PluginStateProvider>
               <PluginContent finish={finish} finishing={completion.pending} />
             </PluginStateProvider>
@@ -78,11 +79,7 @@ export function Onboarding() {
         ),
         done: () => null,
       })}
-      {If(failure, (text) => (
-        <p class={classes.saveError} role="alert">
-          {text}
-        </p>
-      ))}
+      <ErrorToast error={failure} />
     </>
   );
 }

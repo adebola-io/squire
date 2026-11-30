@@ -1,5 +1,10 @@
 "use strict";
 
+// The very first synchronous step: copy the media IPC address/token into
+// private module state and delete them from process.env, before browser
+// discovery, probes or any helper spawn. No descendant ever inherits them.
+require("./browser-media.cjs").captureCredentials(process.env);
+
 // First, so every later require (playwright-core above all) sees Termux as Linux.
 const { termuxPrefix } = require("./browser-platform.cjs");
 const crypto = require("node:crypto");
@@ -10,7 +15,7 @@ const readline = require("node:readline");
 const { AsyncLocalStorage } = require("node:async_hooks");
 const { spawn, spawnSync } = require("node:child_process");
 
-const { launchOptions } = require("./browser-launch.cjs");
+const { launchOptions, launchWithSandboxFallback } = require("./browser-launch.cjs");
 const { SignInHandoff } = require("./browser-sign-in.cjs");
 const {
   directoryBytes,
@@ -33,7 +38,10 @@ const DEFAULT_INSPECT_BOXES = false;
 const DEFAULT_VIEWPORT_WIDTH = 1280;
 const DEFAULT_VIEWPORT_HEIGHT = 720;
 const BROWSER_STARTUP_MS = 20_000;
-const MAX_PAGES = 32;
+// How long a page opened in a new window has to show up in Playwright before a plain tab is used.
+const NEW_WINDOW_WAIT_MS = 5_000;
+const LOW_RAM = process.env.SQUIRE_LOW_RAM === "1";
+const MAX_PAGES = LOW_RAM ? 8 : 32;
 const MAX_QUEUE = 8;
 const MAX_SCREENSHOT_BYTES = 8 * 1024 * 1024;
 const MAX_DOWNLOAD_BYTES = 100 * 1024 * 1024;
@@ -45,7 +53,9 @@ const MAX_CONTENT_BYTES = 64 * 1024;
 const DEFAULT_LIST_BYTES = 8 * 1024;
 const MAX_LIST_BYTES = 64 * 1024;
 const MIN_OUTPUT_BYTES = 1024;
-const IDLE_EVICTION_MS = 30 * 60 * 1_000;
+const IDLE_EVICTION_MS = (LOW_RAM ? 5 : 30) * 60 * 1_000;
+// An override lets the test suite watch an idle supervisor leave without waiting three minutes.
+const SUPERVISOR_IDLE_EXIT_MS = Number(process.env.SQUIRE_BROWSER_IDLE_EXIT_MS) || 3 * 60 * 1_000;
 const PROFILE_PATTERN = /^[A-Za-z0-9._-]{1,64}$/;
 const PAGE_PATTERN = /^p[a-f0-9]{12}_[0-9]+$/;
 const SCREENSHOT_PATTERN = /^s[a-f0-9]{16}$/;
@@ -171,12 +181,25 @@ function invalid(argument, reason) {
   return new BrowserError("invalid_argument", `${argument}: ${reason}`, { argument, reason });
 }
 
+function isValidProfileName(name) {
+  return typeof name === "string" && PROFILE_PATTERN.test(name) && name !== "." && name !== "..";
+}
+
+function isValidViewport(viewport) {
+  return (
+    viewport !== null &&
+    typeof viewport === "object" &&
+    Number.isInteger(viewport.width) &&
+    Number.isInteger(viewport.height)
+  );
+}
+
 function profileName(args) {
   const profile = args.profile;
   if (typeof profile !== "string" || profile.length === 0) {
     throw invalid("profile", "is required");
   }
-  if (!PROFILE_PATTERN.test(profile) || profile === "." || profile === "..") {
+  if (!isValidProfileName(profile)) {
     throw invalid("profile", "must match [A-Za-z0-9._-]{1,64}, excluding . and ..");
   }
   return profile;
@@ -262,8 +285,8 @@ function booleanArg(args, name, defaultValue) {
   throw invalid(name, "must be boolean");
 }
 
-function choiceArg(args, name, choices) {
-  const value = args[name];
+function choiceArg(args, name, choices, defaultValue) {
+  const value = args[name] ?? defaultValue;
   if (!choices.includes(value)) throw invalid(name, `must be one of ${choices.join(", ")}`);
   return value;
 }
@@ -350,12 +373,29 @@ function rejectAfter(ms, error) {
   return new Promise((_, reject) => setTimeout(() => reject(error), ms).unref());
 }
 
+const ERROR_MESSAGE_CHARS = 1_024;
+
+/**
+ * Shortens an error for the result. Playwright's launch errors start with the full Chromium
+ * command line and end with Chromium's own reason, so that line is dropped and an overlong
+ * message keeps both its start and its end. The whole message goes to the supervisor log.
+ */
+function shortMessage(message) {
+  if (message.length <= ERROR_MESSAGE_CHARS) return message;
+  process.stderr.write(`browser error: ${message}\n`);
+  const lines = message.split("\n").filter((line) => !/^\s*<launch(ing|ed)>/.test(line));
+  const compact = lines.join("\n");
+  if (compact.length <= ERROR_MESSAGE_CHARS) return compact;
+  const head = 384;
+  return `${compact.slice(0, head)}\n…\n${compact.slice(-(ERROR_MESSAGE_CHARS - head - 3))}`;
+}
+
 function errorResult(error) {
   const known = error instanceof BrowserError;
   const code = known ? error.code : "browser_internal_error";
   const message = known ? error.message : String(error.message ?? error);
   const details = known ? error.details : {};
-  return { error: { code, message: message.slice(0, 1_024), details } };
+  return { error: { code, message: shortMessage(message), details } };
 }
 
 function compactValue(value) {
@@ -399,6 +439,29 @@ function consoleLevel(type) {
   if (type === "warning" || type === "warn") return "warning";
   if (type === "info" || type === "log") return "info";
   return "debug";
+}
+
+function boundedText(text, maxBytes) {
+  const totalContentBytes = Buffer.byteLength(text);
+  const content = truncateUtf8(text, maxBytes);
+  const contentBytes = Buffer.byteLength(content);
+  return { content, contentBytes, totalContentBytes, truncated: contentBytes < totalContentBytes };
+}
+
+async function pageMeta(page) {
+  return { url: page.url().slice(0, 4_096), title: (await page.title()).slice(0, 1_024) };
+}
+
+function resolveFrames(page, frameUrl) {
+  const filter =
+    frameUrl === undefined
+      ? undefined
+      : stringArg({ frame: frameUrl }, "frame", undefined, { allowEmpty: false });
+  const frames = candidateFrames(page, filter);
+  if (frames.length === 0) throw invalid("frame", "no frame matches the URL substring");
+  if (filter !== undefined && frames.length !== 1)
+    throw invalid("frame", "URL substring matches multiple frames; use a more specific value");
+  return { frames, filter };
 }
 
 function candidateFrames(page, frameUrl) {
@@ -465,35 +528,17 @@ function pick(value, keys) {
   return Object.fromEntries(keys.map((key) => [key, value[key]]));
 }
 
-function structuredActionResult(action, result, args = {}) {
-  if (["sign_in_start", "sign_in_state", "sign_in_finish"].includes(action))
-    return { state: result.state };
-  if (["inspect_page", "inspect_element", "click_and_inspect"].includes(action)) {
-    return {
-      url: result.url,
-      title: result.title,
-      ...(result.downloadStarted ? { downloadStarted: true } : {}),
-      content: structuredContent(result, result.contentType, result.contentTrust),
-    };
-  }
-  if (action === "create_profile") {
-    return { browser: { family: result.browserFamily, version: result.browserVersion } };
-  }
-  if (action === "start_profile") {
-    return {
-      page: result.page,
-      headless: result.headless,
-      headlessApplied: result.headlessApplied,
-      ...(result.abandonedOperation === undefined
-        ? {}
-        : { abandonedOperation: result.abandonedOperation }),
-    };
-  }
-  if (action === "list_profiles") {
-    return boundedStructuredCollection(
+const ACTION_RESULT_FORMATTERS = {
+  create_profile: (r) => ({ browser: { family: r.browserFamily, version: r.browserVersion } }),
+  start_profile: (r) => ({
+    ...pick(r, ["page", "headless", "headlessApplied"]),
+    ...(r.abandonedOperation === undefined ? {} : { abandonedOperation: r.abandonedOperation }),
+  }),
+  list_profiles: (r, args) =>
+    boundedStructuredCollection(
       {},
       "profiles",
-      result.profiles.map((item) => ({
+      r.profiles.map((item) => ({
         ...pick(item, [
           "profile",
           "state",
@@ -509,16 +554,13 @@ function structuredActionResult(action, result, args = {}) {
         browser: { family: item.browserFamily, version: item.browserVersion },
       })),
       args,
-    );
-  }
-  if (action === "list_tabs") {
-    return boundedStructuredCollection({}, "tabs", result.tabs, args);
-  }
-  if (action === "list_downloads") {
-    return boundedStructuredCollection(
+    ),
+  list_tabs: (r, args) => boundedStructuredCollection({}, "tabs", r.tabs, args),
+  list_downloads: (r, args) =>
+    boundedStructuredCollection(
       {},
       "downloads",
-      result.downloads.map((item) => ({
+      r.downloads.map((item) => ({
         ...pick(item, [
           "id",
           "state",
@@ -532,60 +574,50 @@ function structuredActionResult(action, result, args = {}) {
         ...(item.cleanupPending ? { cleanupPending: true } : {}),
       })),
       args,
-    );
-  }
-  if (action === "list_screenshots") {
-    return boundedStructuredCollection(
+    ),
+  list_screenshots: (r, args) =>
+    boundedStructuredCollection(
       {},
       "screenshots",
-      result.screenshots.map((item) => pick(item, ["id", "bytes", "createdAt"])),
+      r.screenshots.map((item) => pick(item, ["id", "bytes", "createdAt"])),
       args,
-    );
-  }
-  if (SCREENSHOT_ACTIONS.includes(action)) {
-    return { screenshotId: result.screenshotId };
-  }
-  if (action === "read_console") {
-    return boundedStructuredCollection(
-      { contentTrust: "untrusted-web" },
-      "messages",
-      result.messages,
-      args,
-    );
-  }
-  if (action === "click_and_capture_response") {
+    ),
+  read_console: (r, args) =>
+    boundedStructuredCollection({ contentTrust: "untrusted-web" }, "messages", r.messages, args),
+  click_and_capture_response: (r) => ({
+    ...(r.downloadStarted ? { downloadStarted: true } : {}),
+    response: {
+      ...pick(r.response, ["url", "method", "status"]),
+      content: structuredContent(r.response, "http-response-text", "untrusted-web"),
+    },
+  }),
+  export_cookies: (r) => ({ cookies: r.cookies }),
+  new_tab: (r) => pick(r, ["page", "url", "title"]),
+  resize: (r) => pick(r, ["profile", "width", "height"]),
+};
+
+function structuredActionResult(action, result, args = {}) {
+  const formatter = ACTION_RESULT_FORMATTERS[action];
+  if (formatter) return formatter(result, args);
+  if (action.startsWith("sign_in_")) return { state: result.state };
+  if (["inspect_page", "inspect_element", "click_and_inspect"].includes(action))
     return {
+      url: result.url,
+      title: result.title,
       ...(result.downloadStarted ? { downloadStarted: true } : {}),
-      response: {
-        url: result.response.url,
-        method: result.response.method,
-        status: result.response.status,
-        content: structuredContent(result.response, "http-response-text", "untrusted-web"),
-      },
+      content: structuredContent(result, result.contentType, result.contentTrust),
     };
-  }
-  if (["evaluate_page", "evaluate_element"].includes(action)) {
+  if (SCREENSHOT_ACTIONS.includes(action)) return { screenshotId: result.screenshotId };
+  if (action === "evaluate_page" || action === "evaluate_element")
     return { content: structuredContent(result, "javascript-result", "untrusted-web") };
-  }
-  if (action === "export_cookies") return { cookies: result.cookies };
-  if (action === "new_tab") {
-    return pick(result, ["page", "url", "title"]);
-  }
-  if (action === "resize") {
-    return pick(result, ["profile", "width", "height"]);
-  }
-  if (action === "close_tab") return {};
-  if ([...NAVIGATION_ACTIONS, "click", "click_and_wait"].includes(action)) {
+  if ([...NAVIGATION_ACTIONS, "click", "click_and_wait"].includes(action))
     return {
       url: result.url,
       title: result.title,
       ...(result.downloadStarted ? { downloadStarted: true } : {}),
     };
-  }
   if (action.startsWith("wait_for_")) return { status: result.status };
-  if (EMPTY_RESULT_ACTIONS.includes(action)) {
-    return {};
-  }
+  if (EMPTY_RESULT_ACTIONS.includes(action)) return {};
   throw invalid("action", `unknown browser action ${action}`);
 }
 
@@ -956,20 +988,24 @@ async function probeBrowser(browser, hostDeadline) {
   let context;
   try {
     context = await Promise.race([
-      chromium.launchPersistentContext(
-        path.join(probeRoot, "browser-data"),
-        launchOptions(
-          browser,
-          true,
-          { width: 800, height: 600 },
-          path.join(probeRoot, "downloads"),
-          probeBudget,
+      launchWithSandboxFallback(() =>
+        chromium.launchPersistentContext(
+          path.join(probeRoot, "browser-data"),
+          launchOptions(
+            browser,
+            true,
+            { width: 800, height: 600 },
+            path.join(probeRoot, "downloads"),
+            probeBudget,
+          ),
         ),
       ),
       rejectAfter(probeBudget, new Error("probe launch timed out")),
     ]);
     const page = context.pages()[0] ?? (await context.newPage());
-    await page.goto("data:text/html,<title>Squire Probe</title><button>Ready</button>", {
+    // Written into the blank tab rather than loaded from a data: URL, which administrator
+    // policies block in browsers that otherwise open web pages fine.
+    await page.setContent("<title>Squire Probe</title><button>Ready</button>", {
       timeout: Math.max(1, probeDeadline - Date.now()),
     });
     if ((await page.title()) !== "Squire Probe") {
@@ -1084,6 +1120,23 @@ async function selectBrowser(requested, hostDeadline) {
       );
     }
   }
+  // Browsers were found but none could be used, whether they failed discovery's checks or the
+  // probe: ask the host to install Squire's own Chromium, after which it retries once with fresh
+  // discovery. The host leaves the path empty where it has no Chromium to install, and once the
+  // path exists Squire's Chromium has had its turn, so its own failure is reported below.
+  const managed = process.env.SQUIRE_MANAGED_CHROMIUM;
+  if (
+    requested === "auto" &&
+    managed &&
+    !fs.existsSync(managed) &&
+    (allDiscovered.length > 0 || failures.length > 0)
+  ) {
+    throw new BrowserError(
+      "browser_install_required",
+      "No installed browser could be used, so Squire is installing its own Chromium.",
+      { requestedFamily: requested, probeFailures },
+    );
+  }
   throw browserNotFoundError(requested, allDiscovered, failures, probeFailures);
 }
 
@@ -1097,34 +1150,51 @@ function allowedUrl(value) {
   }
 }
 
+const CLICK_BLOCKED_ACTIONS = new Set([
+  "click",
+  "double_click",
+  "click_and_wait",
+  "click_and_inspect",
+  "click_and_capture_response",
+]);
+const INTERACTION_ERROR_ACTIONS = new Set([
+  "click",
+  "double_click",
+  "click_at",
+  "drag",
+  "wheel_at",
+  "fill",
+  "type",
+  "press",
+  "key",
+  "select_option",
+  "check",
+  "uncheck",
+  "hover",
+  "focus",
+  "scroll",
+]);
+
 function normalizeOperationError(error, profile, action, timeoutMs, pageClosed = false) {
   if (error instanceof BrowserError) return error;
   if (error?.name === "TimeoutError") {
-    const lines = String(error.message ?? "")
+    const reason = String(error.message ?? "")
       .split("\n")
-      .map((line) => line.trim());
-    const reason = lines
+      .map((line) => line.trim())
       .reverse()
       .find((line) =>
         /intercepts pointer events|not visible|not stable|outside of the viewport|not enabled/i.test(
           line,
         ),
       );
-    if (
-      reason &&
-      [
-        "click",
-        "double_click",
-        "click_and_wait",
-        "click_and_inspect",
-        "click_and_capture_response",
-      ].includes(action)
-    ) {
-      return new BrowserError(
-        "click_blocked",
-        `${action} could not reach its target: ${reason.slice(0, 320)}`,
-        { profile, action, timeoutMs, reason: reason.slice(0, 320) },
-      );
+    if (reason && CLICK_BLOCKED_ACTIONS.has(action)) {
+      const clipped = reason.slice(0, 320);
+      return new BrowserError("click_blocked", `${action} could not reach its target: ${clipped}`, {
+        profile,
+        action,
+        timeoutMs,
+        reason: clipped,
+      });
     }
     return new BrowserError("operation_timeout", `${action} timed out after ${timeoutMs}ms`, {
       profile,
@@ -1140,36 +1210,18 @@ function normalizeOperationError(error, profile, action, timeoutMs, pageClosed =
       errorCategory: error?.name ?? "Error",
     });
   }
-  let code = "browser_action_failed";
-  if (["goto", "back", "forward", "reload", "new_tab"].includes(action)) {
-    code = "navigation_failed";
-  } else if (["inspect_page", "inspect_element"].includes(action)) {
-    code = "inspection_failed";
-  } else if (["evaluate_page", "evaluate_element"].includes(action)) {
-    code = "javascript_evaluation_failed";
-  } else if (action.startsWith("screenshot_")) {
-    code = "screenshot_failed";
-  } else if (
-    [
-      "click",
-      "double_click",
-      "click_at",
-      "drag",
-      "wheel_at",
-      "fill",
-      "type",
-      "press",
-      "key",
-      "select_option",
-      "check",
-      "uncheck",
-      "hover",
-      "focus",
-      "scroll",
-    ].includes(action)
-  ) {
-    code = "interaction_failed";
-  }
+  const code =
+    NAVIGATION_ACTIONS.includes(action) || action === "new_tab"
+      ? "navigation_failed"
+      : action === "inspect_page" || action === "inspect_element"
+        ? "inspection_failed"
+        : action === "evaluate_page" || action === "evaluate_element"
+          ? "javascript_evaluation_failed"
+          : action.startsWith("screenshot_")
+            ? "screenshot_failed"
+            : INTERACTION_ERROR_ACTIONS.has(action)
+              ? "interaction_failed"
+              : "browser_action_failed";
   return new BrowserError(code, `${action} failed: ${message}`, {
     profile,
     action,
@@ -1280,12 +1332,18 @@ function withProfileLock(profile, deadline, run) {
   return withOwnedLock(lifecycleLockFile(profile), deadline, profile, "profile lifecycle", run);
 }
 
-function stateLockFile(root, name) {
+function withStateLock(root, name, deadline, profile, run) {
   const ownerRoot = path.dirname(path.dirname(root));
-  return path.join(ownerRoot, "state-locks", `${path.basename(root)}-${name}.lock`);
+  const file = path.join(ownerRoot, "state-locks", `${path.basename(root)}-${name}.lock`);
+  const purpose = name === "downloads" ? "download metadata" : "screenshot metadata";
+  return withOwnedLock(file, deadline, profile, purpose, run);
 }
 
-const { graphicalHost, NO_WINDOW_MESSAGE } = require("./browser-window.cjs");
+const {
+  graphicalHost,
+  ensureLinuxVirtualDisplayAsync,
+  NO_WINDOW_MESSAGE,
+} = require("./browser-window.cjs");
 
 class ProfileDaemon {
   constructor(owner, profile, root, metadata, limits, onStopped = () => undefined, session, view) {
@@ -1321,20 +1379,22 @@ class ProfileDaemon {
   }
 
   async recoverInterruptedDownloads() {
-    await withOwnedLock(
-      stateLockFile(this.root, "downloads"),
+    await withStateLock(
+      this.root,
+      "downloads",
       Date.now() + DOWNLOAD_METADATA_LOCK_WAIT_MS,
       this.profile,
-      "download metadata",
       async () => {
         const downloads = readJson(this.downloadsFile, []);
         let changed = false;
         for (const record of downloads) {
           if (record.state !== "in_progress") continue;
           fs.rmSync(path.join(this.root, "downloads", `.${record.id}.partial`), { force: true });
-          record.state = "failed";
-          record.error = "download_interrupted";
-          record.errorDetails = {};
+          Object.assign(record, {
+            state: "failed",
+            error: "download_interrupted",
+            errorDetails: {},
+          });
           changed = true;
         }
         if (changed) writeJson(this.downloadsFile, downloads);
@@ -1357,14 +1417,16 @@ class ProfileDaemon {
         return lease.context;
       }
       privateDirectory(path.join(this.root, "browser-data"));
-      return chromium.launchPersistentContext(
-        path.join(this.root, "browser-data"),
-        launchOptions(
-          browser,
-          this.metadata.headless,
-          this.metadata.viewport,
-          path.join(this.root, "download-staging"),
-          BROWSER_STARTUP_MS,
+      return launchWithSandboxFallback(() =>
+        chromium.launchPersistentContext(
+          path.join(this.root, "browser-data"),
+          launchOptions(
+            browser,
+            this.metadata.headless,
+            this.metadata.viewport,
+            path.join(this.root, "download-staging"),
+            BROWSER_STARTUP_MS,
+          ),
         ),
       );
     };
@@ -1572,49 +1634,48 @@ class ProfileDaemon {
     return [id, page];
   }
 
-  async locator(page, selector, pageId, frameUrl) {
-    const frameFilter =
-      frameUrl === undefined
-        ? undefined
-        : stringArg({ frame: frameUrl }, "frame", undefined, { allowEmpty: false });
-    const frames = candidateFrames(page, frameFilter);
-    if (frames.length === 0) throw invalid("frame", "no frame matches the URL substring");
-    if (frameFilter !== undefined && frames.length !== 1) {
-      throw invalid("frame", "URL substring matches multiple frames; use a more specific value");
-    }
-
+  async findSingleInFrames(page, frames, filter, query, notFound, ambiguous, onQueryError) {
     const matches = [];
     for (const frame of frames) {
-      let locator;
       try {
-        locator = frame.locator(selector);
+        const locator = query(frame);
         const count = await locator.count();
         if (count > 0) matches.push({ locator, count, url: frame.url() });
       } catch (error) {
+        if (onQueryError) onQueryError(error);
+        throw error;
+      }
+      // Prefer the main document unless a specific frame was requested.
+      if (matches.length > 0 && frame === page.mainFrame() && filter === undefined) break;
+    }
+    const matchCount = matches.reduce((total, match) => total + match.count, 0);
+    if (matchCount === 1) return matches[0].locator.first();
+    if (matchCount === 0) throw notFound();
+    throw ambiguous(matchCount, matches.map((match) => match.url).slice(0, 8));
+  }
+
+  async locator(page, selector, pageId, frameUrl) {
+    const { frames, filter } = resolveFrames(page, frameUrl);
+    const details = { profile: this.profile, page: pageId, selector };
+    return this.findSingleInFrames(
+      page,
+      frames,
+      filter,
+      (frame) => frame.locator(selector),
+      () => new BrowserError("element_not_found", "selector matched no elements", details),
+      (matchCount, matchedFrames) =>
+        new BrowserError("element_ambiguous", "selector matched multiple elements", {
+          ...details,
+          matchCount,
+          frames: matchedFrames,
+        }),
+      (error) => {
         throw invalid(
           "selector",
           `invalid Playwright selector: ${truncateUtf8(error.message, 512)}`,
         );
-      }
-      // Prefer the main document unless a specific frame was requested.
-      if (matches.length > 0 && frame === page.mainFrame() && frameFilter === undefined) break;
-    }
-    const matchCount = matches.reduce((total, match) => total + match.count, 0);
-    if (matchCount === 1) return matches[0].locator.first();
-    if (matchCount === 0) {
-      throw new BrowserError("element_not_found", "selector matched no elements", {
-        profile: this.profile,
-        page: pageId,
-        selector,
-      });
-    }
-    throw new BrowserError("element_ambiguous", "selector matched multiple elements", {
-      profile: this.profile,
-      page: pageId,
-      selector,
-      matchCount,
-      frames: matches.map((match) => match.url).slice(0, 8),
-    });
+      },
+    );
   }
 
   async snapshot(pageId, page, args, timeoutMs, selector = undefined) {
@@ -1691,33 +1752,23 @@ class ProfileDaemon {
       const replacement = selectors.get(ref);
       return replacement ? ` [selector=${JSON.stringify(replacement)}]` : "";
     });
-    const bytes = Buffer.from(snapshot);
-    const content = truncateUtf8(snapshot, maxBytes);
     return {
       profile: this.profile,
       page: pageId,
-      url: page.url().slice(0, 4_096),
-      title: (await page.title()).slice(0, 1_024),
+      ...(await pageMeta(page)),
       contentType: "playwright-aria-yaml",
       contentTrust: "untrusted-web",
-      contentBytes: Buffer.byteLength(content),
-      totalContentBytes: bytes.length,
-      truncated: bytes.length > maxBytes,
+      ...boundedText(snapshot, maxBytes),
       browser: {
         family: this.metadata.browser.family,
         version: this.metadata.browser.version,
       },
-      content,
     };
   }
 
   async listTabs() {
     const tabs = await Promise.all(
-      [...this.pages].map(async ([id, page]) => ({
-        page: id,
-        title: (await page.title()).slice(0, 1_024),
-        url: page.url().slice(0, 4_096),
-      })),
+      [...this.pages].map(async ([id, page]) => ({ page: id, ...(await pageMeta(page)) })),
     );
     return { profile: this.profile, tabs };
   }
@@ -1726,71 +1777,75 @@ class ProfileDaemon {
     const { action, args, timeoutMs } = request;
     const useDialogPlan =
       typeof args.page === "string" &&
-      !["accept_next_dialog", "dismiss_next_dialog"].includes(action) &&
+      !DIALOG_ACTIONS.includes(action) &&
       this.dialogPlans.has(args.page);
-    let result;
     try {
-      if (action === "list_tabs") result = this.listTabs();
-      else if (action === "resize") result = this.resizeViewport(args);
-      else if (["inspect_page", "inspect_element"].includes(action)) {
-        const [id, page] = this.page(args.page);
-        const selector =
-          action === "inspect_element"
-            ? stringArg(args, "selector", undefined, { allowEmpty: false })
-            : undefined;
-        result = this.snapshot(id, page, args, timeoutMs, selector);
-      } else if (action === "new_tab") result = this.newTab(args, timeoutMs, request.scope);
-      else if (action === "close_tab") result = this.closeTab(args);
-      else if (NAVIGATION_ACTIONS.includes(action)) {
-        result = this.navigate(action, args, timeoutMs);
-      } else if (INTERACTION_ACTIONS.includes(action)) {
-        result = this.interact(action, args, timeoutMs);
-      } else if (DIALOG_ACTIONS.includes(action)) {
-        result = this.armDialog(action, args);
-      } else if (action.startsWith("wait_for_")) result = this.waitFor(action, args, timeoutMs);
-      else if (action === "read_console") result = this.readConsole(args);
-      else if (action === "clear_console") result = this.clearConsole(args);
-      else if (action === "sign_in_start") {
-        const [id, page] = this.page(args.page);
-        const site = stringArg(args, "site", undefined, { allowEmpty: false });
-        const loginUrl = stringArg(args, "login_url", undefined, { allowEmpty: false });
-        if (!allowedUrl(loginUrl) || !loginUrl.startsWith("https://"))
-          throw invalid("login_url", "must be an HTTPS URL");
-        clearTimeout(this.signInShutdown);
-        const handoff = new SignInHandoff(page, {
-          plugin: request.pluginName || request.owner,
-          pluginIcon: request.pluginIcon,
-          action: request.invocationAction,
-          site,
-          loginUrl,
-          onCancelled: () => this.scheduleSignInShutdown("cancelled"),
-        });
-        await handoff.start();
-        this.signIns.set(id, handoff);
-        result = { state: handoff.state };
-      } else if (action === "sign_in_state" || action === "sign_in_finish") {
-        const id = stringArg(args, "page", undefined, { allowEmpty: false });
-        if (action === "sign_in_state" && this.closedSignIns.has(id)) {
-          result = { state: "closed" };
-        } else {
-          this.page(id);
-          const handoff = this.signIns.get(id);
-          if (!handoff) throw invalid("page", "has no active sign-in request");
-          if (action === "sign_in_finish") {
-            await handoff.finish(args.state);
-            this.scheduleSignInShutdown(args.state);
-          }
-          result = { state: handoff.state };
-        }
-      } else if (action === "evaluate_page") result = this.evaluatePage(args);
-      else if (action === "evaluate_element") result = this.evaluateElement(args);
-      else if (action === "export_cookies") result = this.exportCookies(args);
-      else if (action.startsWith("screenshot_")) result = this.screenshot(action, args, timeoutMs);
-      else throw invalid("action", `unknown browser action ${action}`);
-      return await result;
+      const dispatch = {
+        list_tabs: () => this.listTabs(),
+        resize: () => this.resizeViewport(args),
+        new_tab: () => this.newTab(args, timeoutMs, request.scope),
+        close_tab: () => this.closeTab(args),
+        read_console: () => this.readConsole(args),
+        clear_console: () => this.clearConsole(args),
+        evaluate_page: () => this.evaluatePage(args),
+        evaluate_element: () => this.evaluateElement(args),
+        export_cookies: () => this.exportCookies(args),
+        inspect_page: () => this.snapshot(...this.page(args.page), args, timeoutMs),
+        inspect_element: () =>
+          this.snapshot(
+            ...this.page(args.page),
+            args,
+            timeoutMs,
+            stringArg(args, "selector", undefined, { allowEmpty: false }),
+          ),
+        sign_in_start: () => this.signInStart(request),
+        sign_in_state: () => this.signInAccess(action, args),
+        sign_in_finish: () => this.signInAccess(action, args),
+      }[action];
+      if (dispatch) return await dispatch();
+      if (NAVIGATION_ACTIONS.includes(action)) return await this.navigate(action, args, timeoutMs);
+      if (INTERACTION_ACTIONS.includes(action)) return await this.interact(action, args, timeoutMs);
+      if (DIALOG_ACTIONS.includes(action)) return await this.armDialog(action, args);
+      if (action.startsWith("wait_for_")) return await this.waitFor(action, args, timeoutMs);
+      if (action.startsWith("screenshot_")) return await this.screenshot(action, args, timeoutMs);
+      throw invalid("action", `unknown browser action ${action}`);
     } finally {
-      if (useDialogPlan && this.dialogPlans.has(args.page)) this.dialogPlans.delete(args.page);
+      if (useDialogPlan) this.dialogPlans.delete(args.page);
     }
+  }
+
+  async signInStart(request) {
+    const { args } = request;
+    const [id, page] = this.page(args.page);
+    const site = stringArg(args, "site", undefined, { allowEmpty: false });
+    const loginUrl = stringArg(args, "login_url", undefined, { allowEmpty: false });
+    if (!allowedUrl(loginUrl) || !loginUrl.startsWith("https://"))
+      throw invalid("login_url", "must be an HTTPS URL");
+    clearTimeout(this.signInShutdown);
+    const handoff = new SignInHandoff(page, {
+      plugin: request.pluginName || request.owner,
+      pluginIcon: request.pluginIcon,
+      action: request.invocationAction,
+      site,
+      loginUrl,
+      onCancelled: () => this.scheduleSignInShutdown("cancelled"),
+    });
+    await handoff.start();
+    this.signIns.set(id, handoff);
+    return { state: handoff.state };
+  }
+
+  async signInAccess(action, args) {
+    const id = stringArg(args, "page", undefined, { allowEmpty: false });
+    if (action === "sign_in_state" && this.closedSignIns.has(id)) return { state: "closed" };
+    this.page(id);
+    const handoff = this.signIns.get(id);
+    if (!handoff) throw invalid("page", "has no active sign-in request");
+    if (action === "sign_in_finish") {
+      await handoff.finish(args.state);
+      this.scheduleSignInShutdown(args.state);
+    }
+    return { state: handoff.state };
   }
 
   trackDownloadFrames(page) {
@@ -1820,6 +1875,55 @@ class ProfileDaemon {
     return task;
   }
 
+  /**
+   * A new page. A browser with windows opens it in a window of its own: Chrome paints only the
+   * front tab of a window, so a tab behind another one gives the browser view nothing to stream
+   * until it is brought forward, which would raise the window over the person's screen. Each
+   * window's one tab is always the front one, and Playwright's own defaults keep covered windows
+   * painting. Any failure falls back to a tab in the existing window.
+   */
+  async openPage() {
+    const cdp = this.downloadCDP;
+    if (this.metadata.headless !== false || !cdp) return this.context.newPage();
+    const before = new Set(this.context.pages());
+    let targetId;
+    try {
+      ({ targetId } = await cdp.send("Target.createTarget", {
+        url: "about:blank",
+        newWindow: true,
+        ...(this.browserContextId ? { browserContextId: this.browserContextId } : {}),
+      }));
+    } catch {
+      return this.context.newPage();
+    }
+    // Playwright reports the target as a page of this context shortly after; another page (a
+    // popup) may appear meanwhile, so the new one is told apart by its target id.
+    const deadline = Date.now() + NEW_WINDOW_WAIT_MS;
+    while (Date.now() < deadline) {
+      for (const page of this.context.pages()) {
+        if (before.has(page)) continue;
+        before.add(page);
+        if ((await this.targetIdOf(page)) === targetId) return page;
+      }
+      await sleep(25);
+    }
+    await cdp.send("Target.closeTarget", { targetId }).catch(() => undefined);
+    return this.context.newPage();
+  }
+
+  /** A page's CDP target id, or null when it cannot be read. */
+  async targetIdOf(page) {
+    const session = await this.context.newCDPSession(page).catch(() => null);
+    if (!session) return null;
+    try {
+      return (await session.send("Target.getTargetInfo")).targetInfo.targetId;
+    } catch {
+      return null;
+    } finally {
+      await session.detach().catch(() => undefined);
+    }
+  }
+
   async newTab(args, timeout, scope) {
     if (this.pages.size >= MAX_PAGES) throw pageCapacityError(this.profile);
     const url = stringArg(args, "url", "about:blank", { allowEmpty: false });
@@ -1833,7 +1937,7 @@ class ProfileDaemon {
     } else {
       this.creatingOrigin = args.origin ?? "agent";
       try {
-        page = await this.context.newPage();
+        page = await this.openPage();
       } finally {
         this.creatingOrigin = undefined;
       }
@@ -1875,13 +1979,7 @@ class ProfileDaemon {
   }
 
   async pageResult(page, id, extra = {}) {
-    return {
-      profile: this.profile,
-      page: id,
-      url: page.url().slice(0, 4_096),
-      title: (await page.title()).slice(0, 1_024),
-      ...extra,
-    };
+    return { profile: this.profile, page: id, ...(await pageMeta(page)), ...extra };
   }
 
   async actionResult(page, id, selector, extra = {}) {
@@ -1910,18 +2008,11 @@ class ProfileDaemon {
 
   currentViewport() {
     const viewport = this.metadata.viewport;
-    if (
-      viewport === null ||
-      typeof viewport !== "object" ||
-      !Number.isInteger(viewport.width) ||
-      !Number.isInteger(viewport.height)
-    ) {
+    if (!isValidViewport(viewport)) {
       throw new BrowserError(
         "profile_schema_unsupported",
         "profile viewport is missing or malformed",
-        {
-          profile: this.profile,
-        },
+        { profile: this.profile },
       );
     }
     return viewport;
@@ -1936,13 +2027,16 @@ class ProfileDaemon {
     const width = boundedIntegerArg(args, "width", undefined, 320, 3840);
     const height = boundedIntegerArg(args, "height", undefined, 240, 2160);
     const viewport = { width, height };
+    const suspended = (page, run) =>
+      (this.session ?? this.view)?.withCaptureSuspended?.(page, run) ?? run();
     if (this.session) {
-      await this.page(args.page)[1].setViewportSize(viewport);
+      const page = this.page(args.page)[1];
+      await suspended(page, () => page.setViewportSize(viewport));
       return { width, height };
     }
     for (const page of this.pages.values()) {
       try {
-        await page.setViewportSize(viewport);
+        await suspended(page, () => page.setViewportSize(viewport));
         await this.view?.refresh(page);
       } catch (error) {
         if (page.isClosed()) continue;
@@ -1970,8 +2064,7 @@ class ProfileDaemon {
     }
     if (action === "click_at") {
       const { x, y } = pointerPoint(page, args, "x", "y");
-      const button =
-        args.button === undefined ? "left" : choiceArg(args, "button", ["left", "right", "middle"]);
+      const button = choiceArg(args, "button", ["left", "right", "middle"], "left");
       const clickCount = boundedIntegerArg(args, "click_count", 1, 1, 3);
       await withPointerModifiers(page, pointerModifiers(args), () =>
         page.mouse.click(x, y, { button, clickCount }),
@@ -1982,8 +2075,7 @@ class ProfileDaemon {
       const from = pointerPoint(page, args, "from_x", "from_y");
       const to = pointerPoint(page, args, "to_x", "to_y");
       const steps = boundedIntegerArg(args, "steps", 20, 1, 120);
-      const button =
-        args.button === undefined ? "left" : choiceArg(args, "button", ["left", "right", "middle"]);
+      const button = choiceArg(args, "button", ["left", "right", "middle"], "left");
       await withPointerModifiers(page, pointerModifiers(args), async () => {
         await page.mouse.move(from.x, from.y);
         await page.mouse.down({ button });
@@ -2131,19 +2223,13 @@ class ProfileDaemon {
           );
         }
         const body = await response.text();
-        const content = truncateUtf8(body, maxBytes);
-        const contentBytes = Buffer.byteLength(content);
-        const totalContentBytes = Buffer.byteLength(body);
         return this.actionResult(page, id, selector, {
           downloadStarted,
           response: {
             url: response.url().slice(0, 4_096),
             method,
             status,
-            content,
-            contentBytes,
-            totalContentBytes,
-            truncated: contentBytes < totalContentBytes,
+            ...boundedText(body, maxBytes),
           },
         });
       }
@@ -2166,32 +2252,25 @@ class ProfileDaemon {
       const details = { profile: this.profile, page: id, selector, option };
       if (await locator.evaluate((element) => element.localName === "select")) {
         const selected = await locator.selectOption({ label: option }, { timeout });
-        if (selected.length === 0) {
+        if (selected.length === 0)
           throw new BrowserError("option_not_found", "combobox option was not found", details);
-        }
         return {};
       }
       await locator.click({ timeout });
-      const choices = [];
-      const frames = candidateFrames(page, args.frame);
-      for (const frame of frames) {
-        const choice = frame.getByRole("option", { name: option, exact: true });
-        const count = await choice.count();
-        if (count > 0) choices.push({ choice, count, url: frame.url() });
-        if (count > 0 && frame === page.mainFrame() && args.frame === undefined) break;
-      }
-      const matchCount = choices.reduce((total, choice) => total + choice.count, 0);
-      if (matchCount === 0) {
-        throw new BrowserError("option_not_found", "combobox option was not found", details);
-      }
-      if (matchCount > 1) {
-        throw new BrowserError("option_ambiguous", "combobox option matched multiple elements", {
-          ...details,
-          matchCount,
-          frames: choices.map((choice) => choice.url).slice(0, 8),
-        });
-      }
-      await choices[0].choice.first().click({ timeout });
+      const choice = await this.findSingleInFrames(
+        page,
+        candidateFrames(page, args.frame),
+        args.frame,
+        (frame) => frame.getByRole("option", { name: option, exact: true }),
+        () => new BrowserError("option_not_found", "combobox option was not found", details),
+        (matchCount, matchedFrames) =>
+          new BrowserError("option_ambiguous", "combobox option matched multiple elements", {
+            ...details,
+            matchCount,
+            frames: matchedFrames,
+          }),
+      );
+      await choice.click({ timeout });
       return {};
     }
 
@@ -2239,11 +2318,7 @@ class ProfileDaemon {
     const deadline = Date.now() + timeout;
     const disappearing = state === "detached" || state === "hidden";
     for (;;) {
-      const frames = candidateFrames(page, frameUrl);
-      if (frames.length === 0) throw invalid("frame", "no frame matches the URL substring");
-      if (frameUrl !== undefined && frames.length !== 1) {
-        throw invalid("frame", "URL substring matches multiple frames; use a more specific value");
-      }
+      const { frames } = resolveFrames(page, frameUrl);
       const remaining = Math.max(1, deadline - Date.now());
       const slice = Math.min(remaining, 1_000);
       const locators = frames.map((frame) => frame.locator(selector).first());
@@ -2279,7 +2354,7 @@ class ProfileDaemon {
         await page.getByText(text, { exact: false }).first().waitFor({ timeout });
       } else if (action === "wait_for_selector") {
         const selector = stringArg(args, "selector", undefined, { allowEmpty: false });
-        const state = choiceArg({ state: args.state ?? "visible" }, "state", SELECTOR_WAIT_STATES);
+        const state = choiceArg(args, "state", SELECTOR_WAIT_STATES, "visible");
         await this.waitForSelectorAcrossFrames(page, selector, state, timeout, args.frame);
       } else if (action === "wait_for_url") {
         const substring = stringArg(args, "substring", undefined, { allowEmpty: false });
@@ -2302,8 +2377,7 @@ class ProfileDaemon {
 
   async readConsole(args) {
     const [id, page] = this.page(args.page);
-    const minimum = choiceArg({ level: args.level ?? "info" }, "level", CONSOLE_LEVELS);
-    const threshold = CONSOLE_LEVELS.indexOf(minimum);
+    const threshold = CONSOLE_LEVELS.indexOf(choiceArg(args, "level", CONSOLE_LEVELS, "info"));
     const consoleMessages = (await page.consoleMessages())
       .map((message) => {
         const type = message.type();
@@ -2335,20 +2409,12 @@ class ProfileDaemon {
   }
 
   evaluationResult(id, selector, value, args) {
-    const text = evaluationText(value);
-    const totalContentBytes = Buffer.byteLength(text);
-    const content = truncateUtf8(
-      text,
-      numberArg(args, "max_bytes", DEFAULT_CONTENT_BYTES, 1, MAX_CONTENT_BYTES),
-    );
+    const maxBytes = numberArg(args, "max_bytes", DEFAULT_CONTENT_BYTES, 1, MAX_CONTENT_BYTES);
     return {
       profile: this.profile,
       page: id,
       selector,
-      content,
-      contentBytes: Buffer.byteLength(content),
-      totalContentBytes,
-      truncated: Buffer.byteLength(content) < totalContentBytes,
+      ...boundedText(evaluationText(value), maxBytes),
     };
   }
 
@@ -2367,21 +2433,8 @@ class ProfileDaemon {
         throw invalid("urls", "must contain only http or https URLs");
     }
     const cookies = await this.context.cookies(urls.length > 0 ? urls : undefined);
-    return {
-      profile: this.profile,
-      cookies: cookies.map(
-        ({ name, value, domain, path, expires, httpOnly, secure, sameSite }) => ({
-          name,
-          value,
-          domain,
-          path,
-          expires,
-          httpOnly,
-          secure,
-          sameSite,
-        }),
-      ),
-    };
+    const fields = ["name", "value", "domain", "path", "expires", "httpOnly", "secure", "sameSite"];
+    return { profile: this.profile, cookies: cookies.map((cookie) => pick(cookie, fields)) };
   }
 
   async evaluatePage(args) {
@@ -2413,10 +2466,7 @@ class ProfileDaemon {
         this.limits.profileStorageBytes,
       );
     }
-    const ownerBytes =
-      supervisorOwnerStorage({
-        ownerDir: path.dirname(path.dirname(this.root)),
-      }) + additionalBytes;
+    const ownerBytes = ownerStorageBytes(path.dirname(path.dirname(this.root))) + additionalBytes;
     if (ownerBytes > this.limits.ownerStorageBytes) {
       throw ownerStorageError(this.owner, ownerBytes, this.limits.ownerStorageBytes);
     }
@@ -2429,16 +2479,20 @@ class ProfileDaemon {
       action === "screenshot_element"
         ? stringArg(args, "selector", undefined, { allowEmpty: false })
         : null;
-    const bytes =
+    const capture = async () =>
       action === "screenshot_element"
-        ? await (
-            await this.locator(page, selector, id, args.frame)
-          ).screenshot({ type: "png", timeout })
-        : await page.screenshot({
+        ? (await this.locator(page, selector, id, args.frame)).screenshot({ type: "png", timeout })
+        : page.screenshot({
             type: "png",
             timeout,
             fullPage: action === "screenshot_full_page",
           });
+    // Viewer capture is suspended around every screenshot route, including
+    // failures; nested shared wrappers suspend the tab only once.
+    const view = this.session ?? this.view;
+    const bytes = view?.withCaptureSuspended
+      ? await view.withCaptureSuspended(page, capture)
+      : await capture();
     if (bytes.length > MAX_SCREENSHOT_BYTES) {
       throw new BrowserError("screenshot_too_large", "screenshot exceeds the maximum size", {
         bytes: bytes.length,
@@ -2461,11 +2515,11 @@ class ProfileDaemon {
         bytes: bytes.length,
         createdAt: new Date().toISOString(),
       };
-      await withOwnedLock(
-        stateLockFile(this.root, "screenshots"),
+      await withStateLock(
+        this.root,
+        "screenshots",
         Date.now() + DEFAULT_OPERATION_TIMEOUT_MS,
         this.profile,
-        "screenshot metadata",
         async () => {
           const screenshots = readJson(this.screenshotsFile, []);
           screenshots.push(screenshotRecord);
@@ -2488,11 +2542,11 @@ class ProfileDaemon {
 
   async captureDownload(download, page) {
     const source = (this.session ?? this.view)?.source(page);
-    const record = await withOwnedLock(
-      stateLockFile(this.root, "downloads"),
+    const record = await withStateLock(
+      this.root,
+      "downloads",
       Date.now() + DOWNLOAD_METADATA_LOCK_WAIT_MS,
       this.profile,
-      "download metadata",
       async () => {
         const downloads = readJson(this.downloadsFile, []);
         const id = `d${crypto.randomBytes(16).toString("hex")}`;
@@ -2590,11 +2644,11 @@ class ProfileDaemon {
     } finally {
       if (reserved) this.reservedDownloadBytes -= MAX_DOWNLOAD_BYTES;
     }
-    return withOwnedLock(
-      stateLockFile(this.root, "downloads"),
+    return withStateLock(
+      this.root,
+      "downloads",
       Date.now() + DOWNLOAD_METADATA_LOCK_WAIT_MS,
       this.profile,
-      "download metadata",
       async () => {
         const downloads = readJson(this.downloadsFile, []);
         const current = downloads.find((item) => item.id === record.id);
@@ -2865,18 +2919,11 @@ function requireProfile(profile) {
       },
     );
   }
-  if (
-    metadata.viewport === null ||
-    typeof metadata.viewport !== "object" ||
-    !Number.isInteger(metadata.viewport.width) ||
-    !Number.isInteger(metadata.viewport.height)
-  ) {
+  if (!isValidViewport(metadata.viewport)) {
     throw new BrowserError(
       "profile_schema_unsupported",
       "profile viewport is missing or malformed",
-      {
-        profile,
-      },
+      { profile },
     );
   }
   return metadata;
@@ -2903,10 +2950,12 @@ async function createProfile(profile, args, hostDeadline) {
     if (readJson(metadataFile, null) !== null) {
       throw new BrowserError("profile_exists", "browser profile already exists", { profile });
     }
-    const requestedBrowser = choiceArg({ browser: args.browser ?? "auto" }, "browser", [
-      "auto",
-      ...FAMILIES,
-    ]);
+    const requestedBrowser = choiceArg(args, "browser", ["auto", ...FAMILIES], "auto");
+    // On headless Linux, asynchronously ensure Xvfb (auto-installing once if possible)
+    // before defaulting a new profile to headed vs headless.
+    if (args.headless === undefined || args.headless === false) {
+      await ensureLinuxVirtualDisplayAsync();
+    }
     // A window by default only where one can open (Termux has no display).
     const headless = booleanArg(args, "headless", !graphicalHost());
     const width = boundedIntegerArg(args, "width", DEFAULT_VIEWPORT_WIDTH, 320, 3840);
@@ -3008,20 +3057,57 @@ function touchProfile(root) {
   }
 }
 
-function listDownloads(profile) {
-  const root = profileRoot(profile);
-  return { profile, downloads: readJson(path.join(root, "downloads.json"), []) };
-}
-
-function listScreenshots(profile) {
-  return {
-    profile,
-    screenshots: readJson(path.join(profileRoot(profile), "screenshots.json"), []),
-  };
-}
-
 function canonicalFile(file) {
   return path.join(fs.realpathSync(path.dirname(file)), path.basename(file));
+}
+
+function validateExportDestination(destination) {
+  if (typeof destination !== "string" || destination.length === 0)
+    throw invalid("destination", "is required");
+  if (!path.isAbsolute(destination)) throw invalid("destination", "must be an absolute file path");
+  if (/[\\/]$/.test(destination))
+    throw invalid("destination", "must include the destination filename, not only a directory");
+  const parent = fs.statSync(path.dirname(destination), { throwIfNoEntry: false });
+  if (parent === undefined || !parent.isDirectory())
+    throw invalid("destination", "parent directory must already exist");
+  return canonicalFile(destination);
+}
+
+function resolveContainedFile(root, subdir, filename, onEscape) {
+  const base = fs.realpathSync(path.join(root, subdir));
+  const target = fs.realpathSync(path.join(base, filename));
+  if (!target.startsWith(`${base}${path.sep}`)) throw onEscape();
+  return target;
+}
+
+function atomicCopyVerifyLink({
+  source,
+  destination,
+  expectedBytes,
+  expectedSha256,
+  onExists,
+  mismatchMessage,
+}) {
+  const temporary = path.join(
+    path.dirname(destination),
+    `.${path.basename(destination)}.${crypto.randomBytes(8).toString("hex")}.partial`,
+  );
+  try {
+    fs.copyFileSync(source, temporary, fs.constants.COPYFILE_EXCL);
+    if (fs.statSync(temporary).size !== expectedBytes || fileSha256(temporary) !== expectedSha256) {
+      throw new Error(mismatchMessage);
+    }
+    try {
+      fs.linkSync(temporary, destination);
+    } catch (error) {
+      if (error.code === "EEXIST") throw onExists();
+      throw error;
+    }
+    fs.unlinkSync(temporary);
+  } catch (error) {
+    fs.rmSync(temporary, { force: true });
+    throw error;
+  }
 }
 
 function screenshotRecord(profile, id) {
@@ -3042,17 +3128,19 @@ function screenshotRecord(profile, id) {
 function screenshotById(profile, id) {
   const { root, screenshots, record } = screenshotRecord(profile, id);
   try {
-    const screenshotsRoot = fs.realpathSync(path.join(root, "screenshots"));
-    const source = fs.realpathSync(path.join(screenshotsRoot, record.filename));
-    if (!source.startsWith(`${screenshotsRoot}${path.sep}`)) {
-      throw new BrowserError(
-        "screenshot_source_invalid",
-        "private screenshot source escaped its profile",
-        {
-          screenshotId: id,
-        },
-      );
-    }
+    const source = resolveContainedFile(
+      root,
+      "screenshots",
+      record.filename,
+      () =>
+        new BrowserError(
+          "screenshot_source_invalid",
+          "private screenshot source escaped its profile",
+          {
+            screenshotId: id,
+          },
+        ),
+    );
     return { root, record, source, screenshots };
   } catch (error) {
     if (error instanceof BrowserError) throw error;
@@ -3070,99 +3158,55 @@ async function exportScreenshot(profile, args, deadline = Date.now() + 30_000) {
     requireProfile(profile);
     const id = stringArg(args, "id", undefined, { allowEmpty: false });
     const destination = stringArg(args, "destination", undefined, { allowEmpty: false });
-    if (!path.isAbsolute(destination))
-      throw invalid("destination", "must be an absolute file path");
-    if (/[\\/]$/.test(destination)) {
-      throw invalid("destination", "must include the destination filename, not only a directory");
-    }
-    const parent = fs.statSync(path.dirname(destination), { throwIfNoEntry: false });
-    if (parent === undefined || !parent.isDirectory()) {
-      throw invalid("destination", "parent directory must already exist");
-    }
-    const canonicalDestination = canonicalFile(destination);
-    if (fs.existsSync(canonicalDestination)) {
-      throw new BrowserError(
-        "screenshot_destination_exists",
-        "screenshot destination already exists",
-        {
-          screenshotId: id,
-          destination: canonicalDestination,
-        },
-      );
-    }
+    const canonicalDestination = validateExportDestination(destination);
+    const existsError = () =>
+      new BrowserError("screenshot_destination_exists", "screenshot destination already exists", {
+        screenshotId: id,
+        destination: canonicalDestination,
+      });
+    if (fs.existsSync(canonicalDestination)) throw existsError();
     const { source, record } = screenshotById(profile, id);
-    const temporary = path.join(
-      path.dirname(canonicalDestination),
-      `.${path.basename(canonicalDestination)}.${crypto.randomBytes(8).toString("hex")}.partial`,
-    );
-    try {
-      fs.copyFileSync(source, temporary, fs.constants.COPYFILE_EXCL);
-      if (
-        fs.statSync(temporary).size !== record.bytes ||
-        fileSha256(temporary) !== fileSha256(source)
-      ) {
-        throw new Error("exported screenshot content did not match private source");
-      }
-      try {
-        fs.linkSync(temporary, canonicalDestination);
-      } catch (error) {
-        if (error.code === "EEXIST") {
-          throw new BrowserError(
-            "screenshot_destination_exists",
-            "screenshot destination already exists",
-            {
-              screenshotId: id,
-              destination: canonicalDestination,
-            },
-          );
-        }
-        throw error;
-      }
-      fs.unlinkSync(temporary);
-      return { profile, screenshotId: id, destination: canonicalDestination };
-    } catch (error) {
-      fs.rmSync(temporary, { force: true });
-      throw error;
-    }
+    atomicCopyVerifyLink({
+      source,
+      destination: canonicalDestination,
+      expectedBytes: record.bytes,
+      expectedSha256: fileSha256(source),
+      onExists: existsError,
+      mismatchMessage: "exported screenshot content did not match private source",
+    });
+    return { profile, screenshotId: id, destination: canonicalDestination };
   });
 }
 
 async function deleteScreenshot(profile, args, deadline = Date.now() + 30_000) {
   return withProfileLock(profile, deadline, async () => {
     requireProfile(profile);
-    return withOwnedLock(
-      stateLockFile(profileRoot(profile), "screenshots"),
-      deadline,
-      profile,
-      "screenshot metadata",
-      async () => {
-        const id = stringArg(args, "id", undefined, { allowEmpty: false });
-        const { root, screenshots, record } = screenshotRecord(profile, id);
-        const screenshotsRoot = fs.realpathSync(path.join(root, "screenshots"));
-        const candidate = path.join(screenshotsRoot, record.filename);
-        let source = null;
-        try {
-          source = fs.realpathSync(candidate);
-        } catch (error) {
-          if (error.code !== "ENOENT") throw error;
-        }
-        if (source !== null && !source.startsWith(`${screenshotsRoot}${path.sep}`)) {
-          throw new BrowserError(
-            "screenshot_source_invalid",
-            "private screenshot source escaped its profile",
-            {
-              screenshotId: id,
-            },
-          );
-        }
-        if (source !== null) fs.rmSync(source, { force: true });
-        writeJson(
-          path.join(root, "screenshots.json"),
-          screenshots.filter((item) => item.id !== record.id),
+    return withStateLock(profileRoot(profile), "screenshots", deadline, profile, async () => {
+      const id = stringArg(args, "id", undefined, { allowEmpty: false });
+      const { root, screenshots, record } = screenshotRecord(profile, id);
+      let source = null;
+      try {
+        source = resolveContainedFile(
+          root,
+          "screenshots",
+          record.filename,
+          () =>
+            new BrowserError(
+              "screenshot_source_invalid",
+              "private screenshot source escaped its profile",
+              { screenshotId: id },
+            ),
         );
-        return { profile, screenshotId: id, deleted: true };
-      },
-    );
+      } catch (error) {
+        if (error.code !== "ENOENT") throw error;
+      }
+      if (source !== null) fs.rmSync(source, { force: true });
+      writeJson(
+        path.join(root, "screenshots.json"),
+        screenshots.filter((item) => item.id !== record.id),
+      );
+      return { profile, screenshotId: id, deleted: true };
+    });
   });
 }
 
@@ -3198,25 +3242,10 @@ function movedDownload(profile, id, destination) {
 
 function moveDownloadLocked(profile, args) {
   const id = args.id;
-  const destination = args.destination;
   if (!/^d(?:[0-9]+|[a-f0-9]{32})$/.test(id ?? "")) {
     throw invalid("id", "must be a download ID returned by list_downloads");
   }
-  if (typeof destination !== "string" || destination.length === 0) {
-    throw invalid("destination", "is required");
-  }
-  if (!path.isAbsolute(destination)) {
-    throw invalid("destination", "must be an absolute file path");
-  }
-  if (/[\\/]$/.test(destination)) {
-    throw invalid("destination", "must include the destination filename, not only a directory");
-  }
-  const destinationParent = path.dirname(destination);
-  const parentStat = fs.statSync(destinationParent, { throwIfNoEntry: false });
-  if (parentStat === undefined || !parentStat.isDirectory()) {
-    throw invalid("destination", "parent directory must already exist");
-  }
-  const requestedDestination = canonicalFile(destination);
+  const requestedDestination = validateExportDestination(args.destination);
 
   const root = profileRoot(profile);
   const downloadsFile = path.join(root, "downloads.json");
@@ -3225,25 +3254,22 @@ function moveDownloadLocked(profile, args) {
   if (record === undefined) {
     throw invalid("id", `unknown download ${id}`);
   }
-  const downloadsRoot = fs.realpathSync(path.join(root, "downloads"));
-  const sourcePath = path.join(downloadsRoot, record.filename);
 
   const resolveSource = () => {
     try {
-      const source = fs.realpathSync(sourcePath);
-      if (!source.startsWith(`${downloadsRoot}${path.sep}`)) {
-        throw new Error("private download source escaped its profile");
-      }
-      return source;
+      return resolveContainedFile(
+        root,
+        "downloads",
+        record.filename,
+        () => new Error("private download source escaped its profile"),
+      );
     } catch (error) {
-      if (error.code === "ENOENT") {
-        return null;
-      }
+      if (error.code === "ENOENT") return null;
       throw downloadMoveError(
         id,
         `private download source is unavailable: ${error.message}`,
         "source_validation",
-        record.destination ?? destination,
+        record.destination ?? args.destination,
         record.state === "moved",
       );
     }
@@ -3288,7 +3314,7 @@ function moveDownloadLocked(profile, args) {
       throw invalid("destination", "must match the in-progress download move destination");
     }
   } else {
-    canonicalDestination = canonicalFile(destination);
+    canonicalDestination = requestedDestination;
     if (fs.existsSync(canonicalDestination)) {
       throw downloadDestinationExists(id, canonicalDestination);
     }
@@ -3328,29 +3354,17 @@ function moveDownloadLocked(profile, args) {
     );
   }
 
-  const temporary = path.join(
-    path.dirname(canonicalDestination),
-    `.${path.basename(canonicalDestination)}.${crypto.randomBytes(8).toString("hex")}.partial`,
-  );
   try {
     if (!committed) {
-      fs.copyFileSync(source, temporary, fs.constants.COPYFILE_EXCL);
-      const temporaryMatches =
-        fs.statSync(temporary).size === record.moveBytes &&
-        fileSha256(temporary) === record.moveSha256;
-      if (!temporaryMatches) {
-        throw new Error("copied download content did not match source");
-      }
-      try {
-        fs.linkSync(temporary, canonicalDestination);
-      } catch (error) {
-        if (error.code === "EEXIST") {
-          throw downloadDestinationExists(id, canonicalDestination);
-        }
-        throw error;
-      }
+      atomicCopyVerifyLink({
+        source,
+        destination: canonicalDestination,
+        expectedBytes: record.moveBytes,
+        expectedSha256: record.moveSha256,
+        onExists: () => downloadDestinationExists(id, canonicalDestination),
+        mismatchMessage: "copied download content did not match source",
+      });
       committed = true;
-      fs.unlinkSync(temporary);
     }
 
     record.state = "moved";
@@ -3377,7 +3391,6 @@ function moveDownloadLocked(profile, args) {
     }
     return movedDownload(profile, id, canonicalDestination);
   } catch (error) {
-    fs.rmSync(temporary, { force: true });
     if (!committed && record.state === "moving")
       resetDownloadMove(record, downloadsFile, downloads);
     if (error instanceof BrowserError) throw error;
@@ -3394,12 +3407,8 @@ function moveDownloadLocked(profile, args) {
 async function moveDownload(profile, args, deadline = Date.now() + 30_000) {
   return withProfileLock(profile, deadline, async () => {
     requireProfile(profile);
-    return withOwnedLock(
-      stateLockFile(profileRoot(profile), "downloads"),
-      deadline,
-      profile,
-      "download metadata",
-      async () => moveDownloadLocked(profile, args),
+    return withStateLock(profileRoot(profile), "downloads", deadline, profile, async () =>
+      moveDownloadLocked(profile, args),
     );
   });
 }
@@ -3505,21 +3514,11 @@ function supervisorOwnerRunning(owner) {
   return [...SUPERVISOR_PROFILES.values()].filter((entry) => entry.owner === owner).length;
 }
 
-function supervisorOwnerStorage(request) {
-  return ownerStorageBytes(request.ownerDir);
-}
-
 function supervisorProfileDirectoryCount(request) {
   try {
     return fs
       .readdirSync(path.join(request.ownerDir, "profiles"), { withFileTypes: true })
-      .filter(
-        (entry) =>
-          entry.isDirectory() &&
-          PROFILE_PATTERN.test(entry.name) &&
-          entry.name !== "." &&
-          entry.name !== "..",
-      ).length;
+      .filter((entry) => entry.isDirectory() && isValidProfileName(entry.name)).length;
   } catch (error) {
     if (error.code === "ENOENT") return 0;
     throw error;
@@ -3538,13 +3537,9 @@ async function supervisorCreateProfile(request) {
         maximum: limits.maxProfilesPerOwner,
       });
     }
-    const bytes = supervisorOwnerStorage(request);
+    const bytes = ownerStorageBytes(request.ownerDir);
     if (bytes >= limits.ownerStorageBytes) {
-      throw new BrowserError("owner_storage_exceeded", "browser owner storage limit is exhausted", {
-        owner: request.owner,
-        current: bytes,
-        maximum: limits.ownerStorageBytes,
-      });
+      throw ownerStorageError(request.owner, bytes, limits.ownerStorageBytes);
     }
     return createProfile(request.profile, request.args, Date.now() + 30_000);
   });
@@ -3555,6 +3550,9 @@ async function supervisorStartProfile(request) {
     ensureSupervisorRequestActive(request);
     const key = request.profileDir;
     const existing = SUPERVISOR_PROFILES.get(key);
+    if (request.args.headless === "auto" || request.args.headless === false) {
+      await ensureLinuxVirtualDisplayAsync();
+    }
     const requestedHeadless =
       request.args.headless === "auto" ? !graphicalHost() : request.args.headless;
     if (existing !== undefined && existing.daemon !== undefined && !existing.daemon.closing) {
@@ -3565,7 +3563,7 @@ async function supervisorStartProfile(request) {
           )?.[0]
         : existing.daemon.pages.keys().next().value;
       if (page === undefined && !request.sharedSession) {
-        const created = await existing.daemon.context.newPage();
+        const created = await existing.daemon.openPage();
         page = existing.daemon.pageIds.get(created) ?? existing.daemon.registerPage(created);
         // A new conversation gets its own viewable page. Registering at
         // context-level creation would leak it to an unrelated prior scope.
@@ -3730,19 +3728,11 @@ async function supervisorListProfiles(request) {
   const profiles = [];
   try {
     for (const profile of fs.readdirSync(profilesRoot).sort()) {
-      if (!PROFILE_PATTERN.test(profile) || profile === "." || profile === "..") continue;
+      if (!isValidProfileName(profile)) continue;
       const root = path.join(profilesRoot, profile);
       const metadata = readJson(path.join(root, "profile.json"), null);
-      if (metadata === null) continue;
+      if (metadata === null || !isValidViewport(metadata.viewport)) continue;
       const entry = SUPERVISOR_PROFILES.get(root);
-      if (
-        metadata.viewport === null ||
-        typeof metadata.viewport !== "object" ||
-        !Number.isInteger(metadata.viewport.width) ||
-        !Number.isInteger(metadata.viewport.height)
-      ) {
-        continue;
-      }
       profiles.push({
         profile,
         state: entry === undefined || entry.daemon?.closing ? "idle" : "running",
@@ -3879,40 +3869,36 @@ async function supervisorExecuteRunning(request) {
   return supervisorPage(entry, page, execute);
 }
 
-async function supervisorStorageAction(request) {
-  if (request.action === "list_downloads") {
-    requireProfile(request.profile);
-    return listDownloads(request.profile);
-  }
-  if (request.action === "move_download") {
-    return moveDownload(request.profile, request.args, Date.now() + 30_000);
-  }
-  if (request.action === "list_screenshots") {
-    requireProfile(request.profile);
-    return listScreenshots(request.profile);
-  }
-  if (request.action === "export_screenshot") {
-    return exportScreenshot(request.profile, request.args, Date.now() + 30_000);
-  }
-  if (request.action === "delete_screenshot") {
-    return deleteScreenshot(request.profile, request.args, Date.now() + 30_000);
-  }
-  return undefined;
-}
+const SUPERVISOR_PROFILE_ACTIONS = {
+  create_profile: (r) => supervisorCreateProfile(r),
+  start_profile: (r) => supervisorStartProfile(r),
+  stop_profile: (r) => supervisorStopProfile(r, false),
+  delete_profile: (r) => supervisorStopProfile(r, true),
+  list_downloads: (r) => {
+    requireProfile(r.profile);
+    return {
+      profile: r.profile,
+      downloads: readJson(path.join(profileRoot(r.profile), "downloads.json"), []),
+    };
+  },
+  move_download: (r) => moveDownload(r.profile, r.args, Date.now() + 30_000),
+  list_screenshots: (r) => {
+    requireProfile(r.profile);
+    return {
+      profile: r.profile,
+      screenshots: readJson(path.join(profileRoot(r.profile), "screenshots.json"), []),
+    };
+  },
+  export_screenshot: (r) => exportScreenshot(r.profile, r.args, Date.now() + 30_000),
+  delete_screenshot: (r) => deleteScreenshot(r.profile, r.args, Date.now() + 30_000),
+};
 
 async function supervisorAction(request) {
-  if (!SUPPORTED_ACTIONS.has(request.action)) {
+  if (!SUPPORTED_ACTIONS.has(request.action))
     throw invalid("action", `unknown browser action ${request.action}`);
-  }
   if (request.action === "list_profiles") return supervisorListProfiles(request);
   profileName({ profile: request.profile });
-  if (request.action === "create_profile") return supervisorCreateProfile(request);
-  if (request.action === "start_profile") return supervisorStartProfile(request);
-  if (request.action === "stop_profile") return supervisorStopProfile(request, false);
-  if (request.action === "delete_profile") return supervisorStopProfile(request, true);
-  const storage = await supervisorStorageAction(request);
-  if (storage !== undefined) return storage;
-  return supervisorExecuteRunning(request);
+  return (SUPERVISOR_PROFILE_ACTIONS[request.action] ?? supervisorExecuteRunning)(request);
 }
 
 function killRecordedBrowserProcesses(records) {
@@ -3939,32 +3925,29 @@ async function supervisorHardKillEntry(entry) {
 
 async function supervisorRemoveOwner(owner) {
   const controls = [...SUPERVISOR_REQUESTS.values()].filter((control) => control.owner === owner);
-  for (const control of controls) {
-    control.cancelled = true;
-    if (control.phase === "active" && control.entry !== undefined) {
-      control.entry.abandonedOperation = {
-        action: control.action,
-        startedAt: new Date(control.startedAt).toISOString(),
-        outcome: "in_progress",
-      };
+  for (const control of controls) supervisorCancel(control.id);
+  const purge = async () => {
+    for (const [key, entry] of [...SUPERVISOR_PROFILES]) {
+      if (entry.owner !== owner) continue;
+      await supervisorHardKillEntry(entry);
+      SUPERVISOR_PROFILES.delete(key);
     }
-  }
-  for (const [key, entry] of [...SUPERVISOR_PROFILES]) {
-    if (entry.owner !== owner) continue;
-    await supervisorHardKillEntry(entry);
-    SUPERVISOR_PROFILES.delete(key);
-  }
+  };
+  await purge();
   await Promise.allSettled(controls.map((control) => control.task));
   // An operation that was starting a profile may have published it while
   // cancellation was draining. Discard those contexts before acknowledging.
-  for (const [key, entry] of [...SUPERVISOR_PROFILES]) {
-    if (entry.owner !== owner) continue;
-    await supervisorHardKillEntry(entry);
-    SUPERVISOR_PROFILES.delete(key);
-  }
+  await purge();
 }
 
+// The host may close its end of the pipe while this process is still alive (it does when a
+// conversation owning a tab is deleted and the tab is closed afterwards). Writing then raises
+// EPIPE as an event on the stream, which is fatal when unhandled, so a write that cannot land is
+// dropped instead of ending the supervisor.
+process.stdout.on("error", () => {});
+
 function supervisorWrite(value) {
+  if (process.stdout.destroyed || !process.stdout.writable) return;
   process.stdout.write(`${JSON.stringify(value)}\n`);
 }
 
@@ -3992,13 +3975,15 @@ function recordNewBrowserProcesses(before) {
 const privateBrowsers = new (require("./browser-private.cjs").PrivateBrowsers)(async (metadata) => {
   const { chromium } = require("playwright-core");
   const before = new Set(directChildPids(process.pid));
-  const browser = await chromium.launch(
-    launchOptions(
-      metadata.browser,
-      metadata.headless,
-      metadata.viewport,
-      undefined,
-      BROWSER_STARTUP_MS,
+  const browser = await launchWithSandboxFallback(() =>
+    chromium.launch(
+      launchOptions(
+        metadata.browser,
+        metadata.headless,
+        metadata.viewport,
+        undefined,
+        BROWSER_STARTUP_MS,
+      ),
     ),
   );
   const processes = recordNewBrowserProcesses(before);
@@ -4101,6 +4086,18 @@ const sharedBrowser = new (require("./browser-shared.cjs").SharedBrowser)({
   write: writeJson,
 });
 
+const VIEWER_ERROR_CODES = new Set([
+  "too_many_browser_viewers",
+  "tab_busy",
+  "input_owned",
+  "input_busy",
+  "input_order",
+  "input_transferred",
+  "invalid_input",
+  "stale_geometry",
+  "stream_inactive",
+]);
+
 async function supervisorMain() {
   // Detect installed browsers before serving, so no Settings read waits on it.
   try {
@@ -4109,7 +4106,32 @@ async function supervisorMain() {
     // Detection failures surface on the requests that need a browser.
   }
   const lines = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+  let lastActivityAt = Date.now();
+  const idleExitTimer = setInterval(
+    () => {
+      if (Date.now() - lastActivityAt < SUPERVISOR_IDLE_EXIT_MS) return;
+      if (
+        SUPERVISOR_REQUESTS.size > 0 ||
+        SUPERVISOR_PROFILES.size > 0 ||
+        sharedBrowser.sessions.size > 0 ||
+        sharedBrowser.starting.size > 0 ||
+        sharedBrowser.active.size > 0 ||
+        sharedBrowser.tabs.live.size > 0
+      ) {
+        return;
+      }
+      // Closing readline stops reading stdin but leaves this process alive while a socket, child or
+      // watchdog still holds the event loop, which turns the supervisor into a black hole: the host
+      // keeps writing requests that nobody reads and only ever sees a timeout. Leave for real.
+      lines.close();
+      process.stdin.destroy();
+      process.exit(0);
+    },
+    Math.min(60_000, SUPERVISOR_IDLE_EXIT_MS),
+  );
+  idleExitTimer.unref();
   lines.on("line", (line) => {
+    lastActivityAt = Date.now();
     let request;
     try {
       request = JSON.parse(line);
@@ -4118,6 +4140,12 @@ async function supervisorMain() {
     }
     if (Number.isSafeInteger(request.cancel)) {
       supervisorCancel(request.cancel);
+      return;
+    }
+    if (request.control === "remove_scope") {
+      // A deleted conversation/thread loses every tab; Rust has already
+      // terminated its viewer leases and sees the resulting events.
+      if (typeof request.scope === "string") sharedBrowser.tabs.removeScope(request.scope);
       return;
     }
     if (request.control === "remove_owner") {
@@ -4141,10 +4169,8 @@ async function supervisorMain() {
           supervisorWrite({
             id: request.id,
             ok: false,
-            error:
-              error?.code === "too_many_browser_viewers"
-                ? error.code
-                : "browser_viewer_unavailable",
+            // Only stable, typed viewer codes leave the supervisor.
+            error: VIEWER_ERROR_CODES.has(error?.code) ? error.code : "browser_viewer_unavailable",
           }),
         );
       return;
@@ -4195,6 +4221,7 @@ async function supervisorMain() {
     control.task = task;
   });
   await new Promise((resolve) => lines.once("close", resolve));
+  clearInterval(idleExitTimer);
   await sharedBrowser.shutdown();
   await Promise.allSettled([...SUPERVISOR_PROFILES.values()].map((entry) => entry.daemon.stop()));
 }

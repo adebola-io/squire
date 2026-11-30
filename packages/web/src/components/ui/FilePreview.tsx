@@ -1,5 +1,6 @@
 import { For } from "retend";
 
+import { CodeLine } from "./CodeTokens";
 import type { FilePreviewModel, PreviewLine } from "./previewRows";
 
 import classes from "./FileToolDetails.module.css";
@@ -20,15 +21,17 @@ interface FilePreviewProps {
 export function FilePreview(props: FilePreviewProps) {
   const { preview } = props;
   return (
-    <pre class={classes.code} data-mode={preview.mode}>
+    <pre data-mode={preview.mode} class={classes.code}>
       <code>
         {For(preview.lines, (line) => (
-          <span class={classes.codeLine} data-kind={line.kind}>
+          <span data-kind={line.kind} class={classes.codeLine}>
             <span class={classes.codeNumber}>{line.label}</span>
-            <span class={classes.codeMarker} aria-hidden="true">
+            <span aria-hidden="true" class={classes.codeMarker}>
               {MARKERS[line.kind]}
             </span>
-            <span class={classes.codeText} dangerouslySetInnerHTML={{ __html: line.html }} />
+            <span class={classes.codeText}>
+              <CodeLine spans={line.tokens} />
+            </span>
           </span>
         ))}
       </code>

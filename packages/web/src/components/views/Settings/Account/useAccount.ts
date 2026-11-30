@@ -1,4 +1,5 @@
-import { Cell, onSetup } from "retend";
+import { Cell } from "retend";
+import { useLiveDate } from "retend-utils/hooks";
 
 import {
   connectAccount,
@@ -9,7 +10,9 @@ import {
   type AccountState,
   type AccountStatus,
 } from "@/platform/desktopClient";
+import { openExternalUrl } from "@/platform/host";
 import { onDesktopEvent } from "@/scopes/DesktopEventsScope";
+import { useWindowReturn } from "@/utils/hooks";
 import { debounce } from "@/utils/misc";
 
 /**
@@ -58,7 +61,7 @@ export function useAccount() {
   // Connecting only requests a code. The approval page opens when the person chooses
   // "Open the approval page", after the code is on screen: the browser asks them to check that
   // the codes match, which only works if Squire showed its code first.
-  const connectTask = Cell.task(async (_: null) => {
+  const connectTask = Cell.task(async () => {
     const next = await connectAccount();
     await settle();
     return next;
@@ -67,7 +70,7 @@ export function useAccount() {
   // Keep a remote-disconnection warning until the next attempt if Squire could not be reached.
   const disconnectWarning = Cell.source<string | null>(null);
 
-  const disconnectTask = Cell.task(async (_: null) => {
+  const disconnectTask = Cell.task(async () => {
     const result = await disconnectAccount();
     await settle();
     disconnectWarning.set(result.warning ?? null);
@@ -109,7 +112,7 @@ export function useAccount() {
   const openApproval = async () => {
     const url = (await status.get())?.approvalUrl;
     if (url) {
-      window.open(url, "_blank", "noopener");
+      openExternalUrl(url);
     }
   };
 
@@ -121,37 +124,20 @@ export function useAccount() {
   });
 
   // Recheck remote revocation when the app regains focus instead of polling continuously.
-  onSetup(() => {
-    let checkedAt = Date.now();
-    const onVisible = () => {
-      if (document.visibilityState !== "visible") {
-        return;
-      }
-      // Recover the latest approval status after returning from the website, even if an
-      // account event was missed while the browser tab was in the background.
-      refresh();
-      if (Date.now() - checkedAt < PROFILE_RECHECK_MS) {
-        return;
-      }
-      checkedAt = Date.now();
-      profile.revalidate();
-    };
-    document.addEventListener("visibilitychange", onVisible);
-    window.addEventListener("focus", onVisible);
-    return () => {
-      document.removeEventListener("visibilitychange", onVisible);
-      window.removeEventListener("focus", onVisible);
-    };
+  let checkedAt = Date.now();
+  useWindowReturn(() => {
+    // Recover the latest approval status after returning from the website, even if an
+    // account event was missed while the browser tab was in the background.
+    refresh();
+    if (Date.now() - checkedAt < PROFILE_RECHECK_MS) {
+      return;
+    }
+    checkedAt = Date.now();
+    profile.revalidate();
   });
 
   // Update the expiry countdown without network requests.
-  const now = Cell.source(Date.now());
-  onSetup(() => {
-    const timer = window.setInterval(() => now.set(Date.now()), CLOCK_TICK_MS);
-    return () => {
-      window.clearInterval(timer);
-    };
-  });
+  const now = useLiveDate(CLOCK_TICK_MS);
   const expiresInMs = Cell.derivedAsync(async (get) => {
     const expiresAt = (await get(status))?.expiresAt;
     if (expiresAt === undefined) {

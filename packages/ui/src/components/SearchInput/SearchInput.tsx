@@ -1,5 +1,5 @@
 import { Input } from "innate-ui";
-import { Cell, If, type SourceCell } from "retend";
+import { Cell, If, onConnected, type SourceCell } from "retend";
 import type { JSX } from "retend/jsx-runtime";
 
 import { Icon } from "../../icons";
@@ -12,12 +12,18 @@ interface SearchInputProps {
   label: string;
   class?: JSX.ValueOrCellOrPromise<string | undefined>;
   onSearch?: () => void;
+  /** Focus the field when it appears, so opening the view and typing is one motion. */
+  autofocus?: boolean;
 }
 
 export function SearchInput(props: SearchInputProps) {
-  const { model, placeholder, label, class: className, onSearch } = props;
+  const { model, placeholder, label, class: className, onSearch, autofocus = false } = props;
   const input = Cell.source<HTMLInputElement | null>(null);
   const hasValue = Cell.derived(() => model.get() !== "");
+
+  onConnected(input, (element) => {
+    if (autofocus) element.focus();
+  });
 
   // The renderer binds the value attribute, which stops updating a dirty input. Copy
   // programmatic changes to the live value property.

@@ -76,12 +76,8 @@ pub struct ManagedProcessInfo {
     pub working_directory: Option<String>,
     pub environment: Vec<(String, String)>,
 }
-/// Grace period between `SIGTERM` and `SIGKILL` on stop.
 #[cfg(unix)]
-const STOP_GRACE: Duration = Duration::from_secs(2);
-/// Settle time after `SIGKILL` before giving up.
-#[cfg(unix)]
-const KILL_SETTLE: Duration = Duration::from_secs(1);
+use crate::proc::{KILL_SETTLE, STOP_GRACE};
 
 #[derive(Debug, Default)]
 struct LogBuffer {
@@ -411,39 +407,32 @@ impl ProcessManager {
         Ok(())
     }
 
-    /// Tree-kills every running process owned by a plugin. Used on deletion.
-    pub fn remove_plugin(&self, plugin_id: &str) {
-        let running_pids: Vec<u32> = {
-            let inner = self.inner.lock().unwrap();
-            inner
-                .values()
-                .filter(|proc| proc.plugin_id == plugin_id && proc.shared.running())
-                .map(|proc| proc.pid)
-                .collect()
-        };
+    fn kill_and_remove(&self, predicate: impl Fn(&ManagedProcess) -> bool) {
+        let running_pids: Vec<u32> = self
+            .inner
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|proc| predicate(proc) && proc.shared.running())
+            .map(|proc| proc.pid)
+            .collect();
         for pid in running_pids {
             kill_tree_now(pid);
         }
         self.inner
             .lock()
             .unwrap()
-            .retain(|_, proc| proc.plugin_id != plugin_id);
+            .retain(|_, proc| !predicate(proc));
+    }
+
+    /// Tree-kills every running process owned by a plugin. Used on deletion.
+    pub fn remove_plugin(&self, plugin_id: &str) {
+        self.kill_and_remove(|proc| proc.plugin_id == plugin_id);
     }
 
     /// Tree-kills every running process. Used on server shutdown.
     pub fn shutdown(&self) {
-        let running_pids: Vec<u32> = {
-            let inner = self.inner.lock().unwrap();
-            inner
-                .values()
-                .filter(|proc| proc.shared.running())
-                .map(|proc| proc.pid)
-                .collect()
-        };
-        for pid in running_pids {
-            kill_tree_now(pid);
-        }
-        self.inner.lock().unwrap().clear();
+        self.kill_and_remove(|_| true);
     }
 
     fn reap_expired(&self) {
@@ -778,28 +767,23 @@ fn parse_lsof_listeners(stdout: &str) -> HashMap<u32, Vec<u16>> {
 fn terminate_tree_graceful(pid: u32) {
     #[cfg(unix)]
     {
-        let Ok(pgid) = i32::try_from(pid) else { return };
-        if process_alive(pid) {
-            unsafe {
-                libc::kill(-pgid, libc::SIGTERM);
+        let Some(pgid) = i32::try_from(pid).ok().filter(|&p| p > 0) else {
+            return;
+        };
+        for (signal, wait) in [(libc::SIGTERM, STOP_GRACE), (libc::SIGKILL, KILL_SETTLE)] {
+            if !group_alive(pid) {
+                return;
             }
-            let deadline = Instant::now() + STOP_GRACE;
+            unsafe {
+                libc::kill(-pgid, signal);
+            }
+            let deadline = Instant::now() + wait;
             while Instant::now() < deadline {
-                if !process_alive(pid) {
+                if !group_alive(pid) {
                     return;
                 }
                 std::thread::sleep(Duration::from_millis(50));
             }
-        }
-        unsafe {
-            libc::kill(-pgid, libc::SIGKILL);
-        }
-        let deadline = Instant::now() + KILL_SETTLE;
-        while Instant::now() < deadline {
-            if !process_alive(pid) {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(50));
         }
     }
     #[cfg(not(unix))]
@@ -834,24 +818,69 @@ pub(crate) fn kill_tree_now(pid: u32) {
 }
 
 #[cfg(unix)]
-fn process_alive(pid: u32) -> bool {
-    let Ok(pid_i32) = i32::try_from(pid) else {
-        return false;
-    };
-    // kill(pid, 0) reports existence. ESRCH means gone; EPERM means alive but
-    // not signalable by us, which still counts as alive.
+fn unix_signal_alive(target: i32) -> bool {
+    // kill(target, 0) checks existence (negative = process group).
+    // ESRCH means gone; EPERM means alive but not signalable by us.
     unsafe {
-        if libc::kill(pid_i32, 0) == 0 {
-            return true;
+        libc::kill(target, 0) == 0
+            || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    }
+}
+
+#[cfg(unix)]
+pub(crate) fn group_alive(pgid: u32) -> bool {
+    i32::try_from(pgid)
+        .ok()
+        .filter(|&p| p > 0)
+        .is_some_and(|p| unix_signal_alive(-p))
+}
+
+pub(crate) fn process_alive(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        i32::try_from(pid)
+            .ok()
+            .filter(|&p| p > 0)
+            .is_some_and(unix_signal_alive)
+    }
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+        use windows::Win32::System::Threading::{
+            GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+        if pid == 0 {
+            return false;
         }
-        std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+        unsafe {
+            let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+                return false;
+            };
+            let mut exit_code: u32 = 0;
+            let alive = GetExitCodeProcess(handle, &mut exit_code).is_ok()
+                && exit_code == STILL_ACTIVE.0 as u32;
+            let _ = CloseHandle(handle);
+            alive
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+        let target = Pid::from_u32(pid);
+        let mut system = System::new();
+        system.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&[target]),
+            true,
+            ProcessRefreshKind::nothing(),
+        );
+        system.process(target).is_some()
     }
 }
 
 /// Environment that turns known interactive prompts into immediate failures.
 /// `CI` is deliberately absent: it changes tool behavior beyond prompting
 /// (pnpm, for one, defaults to a frozen lockfile under CI).
-const NONINTERACTIVE_ENV: [(&str, &str); 5] = [
+pub(crate) const NONINTERACTIVE_ENV: [(&str, &str); 5] = [
     ("GIT_TERMINAL_PROMPT", "0"),
     ("GCM_INTERACTIVE", "never"),
     ("COREPACK_ENABLE_DOWNLOAD_PROMPT", "0"),

@@ -2,6 +2,7 @@ import { Await, Cell, For, If } from "retend";
 import { Button, EmptyScreen, ViewHeader } from "squire-ui";
 
 import { LoadingState } from "@/components/ui/LoadingState";
+import { useSettings } from "@/components/views/Settings/SettingsScope";
 import { useWorkspaceState, WorkspaceStateProvider } from "@/scopes/WorkspaceScope";
 
 import { AddWorkspaceButton } from "./AddWorkspaceButton";
@@ -13,7 +14,7 @@ import classes from "./Workspaces.module.css";
 function WorkspaceError() {
   const { error, revalidate } = useWorkspaceState();
   return If(error, (message) => (
-    <div class={classes.error} role="alert">
+    <div role="alert" class={classes.error}>
       <p title={message}>{message}</p>
       <Button variant="outline" type="button" onClick={revalidate}>
         Retry
@@ -33,7 +34,7 @@ function WorkspacesContent() {
 
   return If(hasRoots, {
     true: () => (
-      <section class={classes.page} aria-busy={addIsBusy}>
+      <section aria-busy={addIsBusy} class={classes.page}>
         <div class={classes.workspaces}>
           <header class={classes.header}>
             <ViewHeader
@@ -48,7 +49,7 @@ function WorkspacesContent() {
       </section>
     ),
     false: () => (
-      <div class={classes.emptyWorkspaces} aria-busy={addIsBusy}>
+      <div aria-busy={addIsBusy} class={classes.emptyWorkspaces}>
         <EmptyScreen icon="grid" text="No workspace folders configured." />
         <div class={classes.emptyActions}>
           <AddWorkspaceButton class={classes.addButton} />
@@ -61,15 +62,20 @@ function WorkspacesContent() {
 
 function WorkspaceLoading() {
   const { roots, error, revalidate } = useWorkspaceState();
-  const loadError = Cell.derived(() => error.get() ?? roots.error.get()?.message ?? null);
+  const { failure } = useSettings();
+  const loadError = Cell.derived(() => {
+    const cause = roots.error.get();
+    return cause === null ? error.get() : failure(cause);
+  });
   return (
     <LoadingState screen label="Fetching workspaces…" error={loadError} onRetry={revalidate} />
   );
 }
 
 export function Workspaces() {
+  const { device } = useSettings();
   return (
-    <WorkspaceStateProvider>
+    <WorkspaceStateProvider device={device}>
       <Await fallback={<WorkspaceLoading />}>
         <WorkspacesContent />
       </Await>

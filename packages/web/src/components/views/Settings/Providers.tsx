@@ -3,11 +3,11 @@ import { useCurrentRoute } from "retend/router";
 
 import { LoadingState } from "@/components/ui/LoadingState";
 import { PendingPage } from "@/components/ui/PendingPage";
-import { useChat } from "@/scopes/ChatScope";
 import { usePageSwitch } from "@/utils/pageSwitch";
 
 import { ProviderDetail } from "./ProviderDetail";
 import { ProviderList } from "./ProviderList";
+import { useSettings } from "./SettingsScope";
 
 const LIST = "list";
 const PROVIDER = "provider:";
@@ -19,8 +19,11 @@ const PROVIDER = "provider:";
  */
 export function Providers() {
   const route = useCurrentRoute();
-  const { providers, refreshProviders } = useChat();
-  const loadError = Cell.derived(() => providers.error.get()?.message ?? null);
+  const { providers, refreshProviders, failure } = useSettings();
+  const loadError = Cell.derived(() => {
+    const cause = providers.error.get();
+    return cause === null ? null : failure(cause);
+  });
   const key = Cell.derived(() => {
     const providerId = route.get().params.get("providerId") ?? null;
     return providerId === null ? LIST : `${PROVIDER}${providerId}`;

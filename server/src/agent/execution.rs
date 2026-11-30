@@ -11,17 +11,22 @@
 use super::{context, finish_or_drain, tools, ExecutionHandle};
 use crate::{
     conversations::{
-        self, events, ExecutionStatus, NewToolCall, StoredMessage, ToolCallRecord, ToolCallStatus,
+        self, events, Consumed, ExecutionStatus, NewToolCall, StoredMessage, ToolCallRecord,
+        ToolCallStatus,
     },
     providers::types::{
-        ContentPart, Message, ModelEvent, ModelProvider, ModelRef, Role, StopReason, Usage,
+        retry_hint, ContentPart, Message, ModelEvent, ModelProvider, ModelRef, PrematureStreamEnd,
+        RetryHint, Role, StopReason, Usage,
     },
     state::AppState,
 };
 use anyhow::{bail, Result};
 use futures_util::{future::join_all, StreamExt};
 use serde_json::Value;
-use std::{sync::Arc, time::Instant};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 use tokio_util::sync::CancellationToken;
 
 const SKIPPED_AFTER_FAILURE: &str =
@@ -34,7 +39,7 @@ const INVALID_ARGUMENTS: &str = "Tool arguments were not valid JSON.";
 /// Why model generation was abandoned. Either way the incomplete response is
 /// discarded; after `Send now` the queue joins context before the next call.
 #[derive(Debug, PartialEq)]
-enum Interrupt {
+pub(crate) enum Interrupt {
     Stopped,
     Preempted,
 }
@@ -72,11 +77,15 @@ pub(super) async fn run(
     provider: Arc<dyn ModelProvider>,
     mut native_options: Value,
     handle: ExecutionHandle,
+    run: Option<crate::routines::types::RunContext>,
 ) {
     let id = conversation_id.as_str();
+    let mut last_error: Option<String>;
+    let mut stopped: bool;
     loop {
-        // New user input can name an untitled conversation before the reply.
-        crate::auto_title::schedule(&state, id);
+        if run.is_none() {
+            crate::auto_title::schedule(&state, id);
+        }
         let outcome = execute(
             &state,
             id,
@@ -84,43 +93,142 @@ pub(super) async fn run(
             provider.clone(),
             &mut native_options,
             &handle,
+            run.clone(),
         )
-        .await;
-        let drained = outcome
-            .and_then(|finished| finish_or_drain(&state, id, &model).map(|next| (finished, next)));
-        let next = match drained {
-            Ok((finished, next)) => {
-                events::execution_finished(
-                    &state,
-                    id,
-                    "completed",
-                    Some(stop_reason_name(&finished.stop_reason)),
-                    Some(finished.usage),
-                    None,
-                );
-                next
-            }
-            Err(error) if interrupted(&error, Interrupt::Stopped) => {
-                conclude(&state, id, ExecutionStatus::Stopped, None);
-                None
-            }
-            Err(error) => {
-                let message = format!("{error:#}");
-                conclude(&state, id, ExecutionStatus::Error, Some(&message));
-                None
-            }
+        .await
+        .map(|finished| {
+            (
+                stop_reason_name(&finished.stop_reason).to_string(),
+                Some(finished.usage),
+            )
+        });
+        stopped = matches!(&outcome, Err(error) if interrupted(error, Interrupt::Stopped));
+        last_error = match &outcome {
+            Err(error) if !stopped => Some(format!("{error:#}")),
+            _ => None,
         };
-        // Queued Messages drain together into one new execution.
-        let Some(consumed) = next else { break };
+        // If the turn finished and queued messages would push past the model's
+        // context budget, compact seamlessly before draining them into the next turn.
+        let prepared = if outcome.is_ok()
+            && !state.agent.is_acp_profile(&model.profile_id)
+            && conversations::has_queued(&state, id).unwrap_or(false)
+            && !super::switching::fits(&state, id, &model, "", &[]).unwrap_or(true)
+        {
+            match super::switching::prepare_for_run(
+                &state,
+                id,
+                &model,
+                &handle.cancel,
+                super::switching::TailPolicy::DropIfNeeded,
+            )
+            .await
+            {
+                Ok(prepared) => prepared,
+                Err(_) => {
+                    // Stopped while compacting before draining the queue: the turn
+                    // itself already succeeded, so end it cleanly without draining.
+                    if let Ok((stop_reason, usage)) = outcome {
+                        let _ =
+                            conversations::set_execution(&state, id, ExecutionStatus::Idle, None);
+                        state.agent.release(id);
+                        events::execution_finished(
+                            &state,
+                            id,
+                            "completed",
+                            Some(&stop_reason),
+                            usage,
+                            None,
+                        );
+                    }
+                    break;
+                }
+            }
+        } else {
+            None
+        };
+        let Some(consumed) = settle_turn_with_compaction(
+            &state,
+            id,
+            &model,
+            outcome,
+            prepared.as_ref(),
+            run.as_ref(),
+        ) else {
+            break;
+        };
         native_options = consumed.native_options;
-        for message in &consumed.messages {
-            events::message_appended(&state, id, &message.id, "user");
-        }
-        events::queue_updated(&state, id);
-        events::conversation_updated(&state, id);
-        events::execution_started(&state, id, &model);
     }
-    events::conversation_updated(&state, id);
+    crate::routines::dispatch::settle_execution(&state, id, run, stopped, last_error);
+}
+
+/// Ends a turn that reported its stop reason and usage, or failed
+/// (`Interrupt::Stopped` when the user stopped it). After a completed turn
+/// the Conversation goes idle, or its queue drains into the next turn, whose
+/// Messages are returned. Squire's own agent and ACP agents both end turns here.
+pub(crate) fn settle_turn(
+    state: &AppState,
+    id: &str,
+    model: &ModelRef,
+    outcome: Result<(String, Option<Usage>)>,
+    run: Option<&crate::routines::types::RunContext>,
+) -> Option<Consumed> {
+    settle_turn_with_compaction(state, id, model, outcome, None, run)
+}
+
+fn settle_turn_with_compaction(
+    state: &AppState,
+    id: &str,
+    model: &ModelRef,
+    outcome: Result<(String, Option<Usage>)>,
+    compaction: Option<&conversations::remember::PreparedCompaction>,
+    run: Option<&crate::routines::types::RunContext>,
+) -> Option<Consumed> {
+    let drained = outcome.and_then(|finished| {
+        finish_or_drain(state, id, model, compaction, run.map(|run| run.run_id))
+            .map(|next| (finished, next))
+    });
+    let (consumed, compacted) = match drained {
+        Ok(((stop_reason, usage), Some((consumed, compacted)))) => {
+            events::execution_finished(state, id, "completed", Some(&stop_reason), usage, None);
+            (Some(consumed), compacted)
+        }
+        Ok(((stop_reason, usage), None)) => {
+            if compaction.is_some() {
+                events::compaction_updated(state, id, "cancelled", None);
+            }
+            events::execution_finished(state, id, "completed", Some(&stop_reason), usage, None);
+            (None, false)
+        }
+        Err(error) => {
+            if compaction.is_some() {
+                events::compaction_updated(state, id, "cancelled", None);
+            }
+            if interrupted(&error, Interrupt::Stopped) {
+                conclude(state, id, ExecutionStatus::Stopped, None);
+            } else {
+                conclude(
+                    state,
+                    id,
+                    ExecutionStatus::Error,
+                    Some(&format!("{error:#}")),
+                );
+            }
+            (None, false)
+        }
+    };
+    let consumed = consumed?;
+    if compaction.is_some() {
+        let status = if compacted { "completed" } else { "cancelled" };
+        events::compaction_updated(state, id, status, None);
+    }
+    // Queued Messages drain together into one new execution.
+    for message in &consumed.messages {
+        events::message_appended(state, id, &message.id, "user");
+    }
+    events::queue_updated(state, id);
+    events::conversation_updated(state, id);
+    events::execution_started(state, id, model);
+    Some(consumed)
 }
 
 /// Records how an execution ended and releases the Conversation. If even
@@ -166,26 +274,49 @@ fn add_usage(total: &mut Usage, step: Option<Usage>) {
     }
 }
 
-/// Consumes the queued Messages into the transcript at a tool boundary and
-/// returns the native options to use from now on, or `None` when nothing was
-/// queued. Called after every tool batch, so a Message sent while a call ran
-/// joins the conversation as soon as that call finishes instead of waiting
-/// for the turn to end; it also satisfies a `Send now` request. An oversized
-/// accumulated queue is never consumed.
-fn drain_queue(
+/// Consumes the queued Messages into the transcript at a tool boundary,
+/// automatically compacting the active epoch first if appending the queue
+/// would exceed the model's context budget. Returns `(native_options, compacted)`
+/// when messages were consumed, or `None` when nothing was queued.
+async fn drain_queue(
     state: &AppState,
     conversation_id: &str,
     model: &ModelRef,
     handle: &ExecutionHandle,
-) -> Result<Option<Value>> {
+) -> Result<Option<(Value, bool)>> {
     handle.reset_send_now();
     if !conversations::has_queued(state, conversation_id)? {
         return Ok(None);
     }
-    if !super::switching::fits(state, conversation_id, model, "", &[])? {
-        return Err(super::AgentError::ContextTooLarge.into());
+    let prepared = if !super::switching::fits(state, conversation_id, model, "", &[])? {
+        super::switching::prepare_for_run(
+            state,
+            conversation_id,
+            model,
+            &handle.cancel,
+            super::switching::TailPolicy::DropIfNeeded,
+        )
+        .await?
+    } else {
+        None
+    };
+    let (consumed, compacted) = match conversations::consume_queue_with_compaction(
+        state,
+        conversation_id,
+        prepared.as_ref(),
+    ) {
+        Ok(pair) => pair,
+        Err(error) => {
+            if prepared.is_some() {
+                events::compaction_updated(state, conversation_id, "cancelled", None);
+            }
+            return Err(error);
+        }
+    };
+    if prepared.is_some() {
+        let status = if compacted { "completed" } else { "cancelled" };
+        events::compaction_updated(state, conversation_id, status, None);
     }
-    let consumed = conversations::consume_queue(state, conversation_id)?;
     if consumed.messages.is_empty() {
         // Removed between the check above and here: nothing joined context.
         return Ok(None);
@@ -194,11 +325,21 @@ fn drain_queue(
         events::message_appended(state, conversation_id, &message.id, "user");
     }
     events::queue_updated(state, conversation_id);
-    Ok(Some(consumed.native_options))
+    Ok(Some((consumed.native_options, compacted)))
 }
 
-/// No step limit: the loop runs until the model stops calling tools, the
-/// user presses Stop, or an error ends it (plan 008).
+fn load_context(
+    state: &AppState,
+    conversation_id: &str,
+    model: &ModelRef,
+    vision: bool,
+) -> Result<(conversations::ActiveContext, usize)> {
+    let ctx = conversations::active_context_for_model(state, conversation_id, Some(model), vision)?;
+    let tokens = super::switching::estimate(&ctx.system_prompt, &ctx.messages);
+    Ok((ctx, tokens))
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn execute(
     state: &AppState,
     conversation_id: &str,
@@ -206,15 +347,78 @@ async fn execute(
     provider: Arc<dyn ModelProvider>,
     native_options: &mut Value,
     handle: &ExecutionHandle,
+    run: Option<crate::routines::types::RunContext>,
 ) -> Result<Finished> {
     let cancel = &handle.cancel;
     let mut usage = Usage::default();
     let vision = state.agent.metadata(model)?.vision;
-    let mut cached_context =
-        conversations::active_context_for_model(state, conversation_id, Some(model), vision)?;
-    let mut context_tokens =
-        super::switching::estimate(&cached_context.system_prompt, &cached_context.messages);
+    let (mut cached_context, mut context_tokens) =
+        load_context(state, conversation_id, model, vision)?;
+    let mut compacted_for_seq: Option<i64> = None;
     loop {
+        if compacted_for_seq != Some(cached_context.last_seq)
+            && context_tokens > super::switching::budget(state, model, "", &[])?
+        {
+            compacted_for_seq = Some(cached_context.last_seq);
+            let prepared = match super::switching::prepare_for_run(
+                state,
+                conversation_id,
+                model,
+                cancel,
+                super::switching::TailPolicy::KeepLatest,
+            )
+            .await
+            {
+                Ok(prepared) => prepared,
+                Err(error) => {
+                    if !cancel.is_cancelled() {
+                        let msg = format!("{error:#}");
+                        let _ = conversations::set_compaction_status(
+                            state,
+                            conversation_id,
+                            Some("error"),
+                        );
+                        events::compaction_updated(state, conversation_id, "error", Some(&msg));
+                    }
+                    return Err(error);
+                }
+            };
+            if let Some(prepared) = prepared {
+                match conversations::commit_compaction(state, conversation_id, &prepared) {
+                    Ok(()) => {
+                        let _ = conversations::set_compaction_status(state, conversation_id, None);
+                        events::compaction_updated(state, conversation_id, "completed", None);
+                        (cached_context, context_tokens) =
+                            load_context(state, conversation_id, model, vision)?;
+                    }
+                    Err(error) => {
+                        let msg = format!("{error:#}");
+                        let _ = conversations::set_compaction_status(
+                            state,
+                            conversation_id,
+                            Some("error"),
+                        );
+                        events::compaction_updated(state, conversation_id, "error", Some(&msg));
+                        return Err(error);
+                    }
+                }
+            }
+            if handle.send_now_token().is_cancelled() {
+                drain_and_refresh(
+                    state,
+                    conversation_id,
+                    model,
+                    vision,
+                    handle,
+                    native_options,
+                    false,
+                    &mut cached_context,
+                    &mut context_tokens,
+                    &mut compacted_for_seq,
+                )
+                .await?;
+            }
+        }
         let send_now = handle.send_now_token();
         let step = match model_step(
             state,
@@ -230,20 +434,19 @@ async fn execute(
         {
             Ok(step) => step,
             Err(error) if interrupted(&error, Interrupt::Preempted) => {
-                if let Some(options) = drain_queue(state, conversation_id, model, handle)? {
-                    *native_options = options;
-                }
-                let appended = conversations::context_since(
+                drain_and_refresh(
                     state,
                     conversation_id,
-                    Some(model),
+                    model,
                     vision,
-                    cached_context.last_seq,
-                    conversations::UnfinishedCalls::Reject,
-                )?;
-                cached_context.last_seq = appended.last_seq;
-                context_tokens += super::switching::estimate("", &appended.messages);
-                cached_context.messages.extend(appended.messages);
+                    handle,
+                    native_options,
+                    true,
+                    &mut cached_context,
+                    &mut context_tokens,
+                    &mut compacted_for_seq,
+                )
+                .await?;
                 continue;
             }
             Err(error) => return Err(error),
@@ -272,6 +475,7 @@ async fn execute(
             &step.message.tool_calls,
             cancel,
             &send_now,
+            run.clone(),
         )
         .await?;
         events::conversation_updated(state, conversation_id);
@@ -280,22 +484,65 @@ async fn execute(
         }
         // Whatever was queued while this batch ran joins context now, before
         // the next model call, rather than waiting for the turn to end.
-        if let Some(options) = drain_queue(state, conversation_id, model, handle)? {
-            *native_options = options;
-        }
-        let appended = conversations::context_since(
+        drain_and_refresh(
+            state,
+            conversation_id,
+            model,
+            vision,
+            handle,
+            native_options,
+            true,
+            &mut cached_context,
+            &mut context_tokens,
+            &mut compacted_for_seq,
+        )
+        .await?;
+        super::background_compaction::schedule(state, conversation_id, model, context_tokens);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn drain_and_refresh(
+    state: &AppState,
+    conversation_id: &str,
+    model: &ModelRef,
+    vision: bool,
+    handle: &ExecutionHandle,
+    native_options: &mut Value,
+    always_refresh: bool,
+    cached_context: &mut conversations::ActiveContext,
+    context_tokens: &mut usize,
+    compacted_for_seq: &mut Option<i64>,
+) -> Result<()> {
+    let drained = drain_queue(state, conversation_id, model, handle).await?;
+    let reloaded = if let Some((options, compacted)) = drained {
+        *native_options = options;
+        compacted
+    } else if !always_refresh {
+        return Ok(());
+    } else {
+        false
+    };
+    if reloaded {
+        (*cached_context, *context_tokens) = load_context(state, conversation_id, model, vision)?;
+        *compacted_for_seq = None;
+    } else {
+        let prev_len = cached_context.messages.len();
+        let recut = conversations::refresh_context(
             state,
             conversation_id,
             Some(model),
             vision,
-            cached_context.last_seq,
-            conversations::UnfinishedCalls::Reject,
+            cached_context,
         )?;
-        cached_context.last_seq = appended.last_seq;
-        context_tokens += super::switching::estimate("", &appended.messages);
-        cached_context.messages.extend(appended.messages);
-        super::background_compaction::schedule(state, conversation_id, model, context_tokens);
+        if recut {
+            *context_tokens =
+                super::switching::estimate(&cached_context.system_prompt, &cached_context.messages);
+        } else {
+            *context_tokens += super::switching::estimate("", &cached_context.messages[prev_len..]);
+        }
     }
+    Ok(())
 }
 
 struct Response {
@@ -322,7 +569,11 @@ async fn collect_response(
     let mut stream = tokio::select! {
         _ = cancel.cancelled() => return Err(Interrupt::Stopped.into()),
         _ = send_now.cancelled() => return Err(Interrupt::Preempted.into()),
-        stream = provider.stream(request, cancel.clone()) => stream?,
+        stream = provider.stream(request, cancel.clone()) => match stream {
+            Ok(stream) => stream,
+            Err(_) if cancel.is_cancelled() => return Err(Interrupt::Stopped.into()),
+            Err(error) => return Err(error),
+        },
     };
     let mut text = String::new();
     let mut reasoning = String::new();
@@ -350,7 +601,7 @@ async fn collect_response(
             Some(Ok(ModelEvent::ToolCall { id, name, args })) => calls.push((id, name, args)),
             Some(Ok(ModelEvent::Done { stop_reason })) => break stop_reason,
             Some(Err(error)) => return Err(error),
-            None => bail!("Provider stream ended before the model finished its response"),
+            None => return Err(PrematureStreamEnd.into()),
         }
     };
     Ok(Response {
@@ -370,6 +621,31 @@ async fn collect_response(
 const EMPTY_RESPONSE_RETRIES: usize = 2;
 const EMPTY_RESPONSE_NUDGE: &str =
     "Your previous response was empty. Reply now with the answer as text.";
+
+/// Maximum automatic retries for transient transport, stream, rate-limit, and
+/// 5xx provider failures before ending the turn in error.
+pub(super) const TRANSIENT_RETRIES: usize = 4;
+const RETRY_BASE_DELAY: Duration = Duration::from_secs(1);
+const RETRY_MAX_DELAY: Duration = Duration::from_secs(30);
+/// If a provider asks us to wait longer than this (e.g. a long quota reset),
+/// surface the error immediately instead of stalling the conversation.
+const MAX_RETRY_AFTER: Duration = Duration::from_secs(60);
+
+/// Computes the backoff delay for 1-based retry `attempt`, honoring
+/// `Retry-After` up to `MAX_RETRY_AFTER`. Returns `None` if the provider asked
+/// to wait longer than `MAX_RETRY_AFTER`.
+pub(super) fn retry_delay(attempt: usize, hint: RetryHint) -> Option<Duration> {
+    let exp = 1u32
+        .checked_shl(attempt.saturating_sub(1).min(10) as u32)
+        .unwrap_or(u32::MAX);
+    let base = RETRY_BASE_DELAY.saturating_mul(exp).min(RETRY_MAX_DELAY);
+    let jittered = base.mul_f64(0.75 + rand::random::<f64>() * 0.5);
+    match hint.retry_after {
+        Some(after) if after > MAX_RETRY_AFTER => None,
+        Some(after) => Some(after.max(jittered).min(MAX_RETRY_AFTER)),
+        None => Some(jittered),
+    }
+}
 
 #[allow(clippy::too_many_arguments)]
 async fn model_step(
@@ -393,7 +669,8 @@ async fn model_step(
         request.tools.clear();
     }
     let model_started_at = Instant::now();
-    let mut attempts: usize = 0;
+    let mut empty_attempts: usize = 0;
+    let mut transient_attempts: usize = 0;
     let (response, model_call) = loop {
         events::model_started(state, conversation_id, model);
         let started = chrono::Utc::now().timestamp_millis();
@@ -433,12 +710,41 @@ async fn model_step(
             break (response?, call);
         }
         events::model_finished(state, conversation_id, status, reported_usage, None, None);
-        let response = response?;
-        attempts += 1;
-        if attempts > EMPTY_RESPONSE_RETRIES {
-            if response.stop_reason == StopReason::MaxTokens {
-                bail!("The model ran out of output tokens before answering. Try a shorter conversation or a model with a larger output budget.");
+        let response = match response {
+            Ok(response) => response,
+            Err(error) => {
+                let retry = (!interrupted(&error, Interrupt::Stopped)
+                    && !interrupted(&error, Interrupt::Preempted)
+                    && transient_attempts < TRANSIENT_RETRIES)
+                    .then(|| retry_hint(&error))
+                    .flatten()
+                    .and_then(|hint| retry_delay(transient_attempts + 1, hint));
+                if let Some(delay) = retry {
+                    transient_attempts += 1;
+                    tracing::warn!(
+                        conversation = conversation_id,
+                        attempt = transient_attempts,
+                        max_retries = TRANSIENT_RETRIES,
+                        delay_ms = delay.as_millis() as u64,
+                        error = %format!("{error:#}"),
+                        "Transient model error; retrying",
+                    );
+                    tokio::select! {
+                        biased;
+                        _ = cancel.cancelled() => return Err(Interrupt::Stopped.into()),
+                        _ = send_now.cancelled() => return Err(Interrupt::Preempted.into()),
+                        _ = tokio::time::sleep(delay) => {}
+                    }
+                    continue;
+                }
+                return Err(error);
             }
+        };
+        if response.stop_reason == StopReason::MaxTokens {
+            bail!("The model ran out of output tokens before answering. Try a shorter conversation or a model with a larger output budget.");
+        }
+        empty_attempts += 1;
+        if empty_attempts > EMPTY_RESPONSE_RETRIES {
             bail!("The model returned an empty response");
         }
         request
@@ -468,11 +774,13 @@ async fn model_step(
         .calls
         .into_iter()
         .map(|(call_id, name, args)| {
-            let (label, mutative) = tools::metadata(state, &name, &args);
+            let meta = tools::metadata(state, &name, &args);
             NewToolCall {
                 call_id,
-                label,
-                mutative,
+                label: meta.label,
+                plugin_id: meta.plugin_id,
+                action: meta.action,
+                mutative: meta.mutative,
                 tool: name,
                 args,
             }
@@ -526,6 +834,7 @@ async fn run_batch(
     calls: &[ToolCallRecord],
     cancel: &CancellationToken,
     send_now: &CancellationToken,
+    run: Option<crate::routines::types::RunContext>,
 ) -> Result<()> {
     let has_mutation = calls.iter().any(|call| call.mutative);
     let mut halted: Option<&str> = None;
@@ -554,7 +863,7 @@ async fn run_batch(
         let outcomes = join_all(
             calls[index..end]
                 .iter()
-                .map(|call| run_one(state, conversation_id, call, cancel)),
+                .map(|call| run_one(state, conversation_id, call, cancel, run.clone())),
         )
         .await
         .into_iter()
@@ -592,9 +901,10 @@ async fn run_one(
     conversation_id: &str,
     call: &ToolCallRecord,
     cancellation: &CancellationToken,
+    run: Option<crate::routines::types::RunContext>,
 ) -> Result<bool> {
-    use crate::tools::recorder::{ConversationRecorder, ToolCallRecorder};
-    let recorder = ConversationRecorder {
+    use crate::tools::recorder::CallRecorder;
+    let recorder = CallRecorder::Conversation {
         conversation: conversation_id,
         call,
     };
@@ -610,11 +920,56 @@ async fn run_one(
                 &call.tool,
                 call.args.clone(),
                 cancellation.clone(),
+                run.clone(),
             )
             .await
         }
         _ => crate::tools::ProducedResult::error(INVALID_ARGUMENTS),
     };
     let result = recorder.finish(state, produced, started.elapsed().as_millis() as i64)?;
-    Ok(crate::connections::result_error(&result.result).is_none())
+    Ok(call_succeeded(&call.tool, &result.result))
+}
+
+/// Returns whether a completed call succeeded for batch fail-fast purposes.
+/// A `shell` command with a non-zero exit code records a normal (non-error)
+/// tool result so the model reads its output as data, yet still halts later
+/// calls in the same mutative batch.
+fn call_succeeded(tool: &str, result: &Value) -> bool {
+    crate::connections::result_error(result).is_none()
+        && !(tool == "shell"
+            && crate::shell::result_exit_code(result).is_some_and(|exit_code| exit_code != 0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn shell_non_zero_exit_is_non_error_yet_fails_batch() {
+        let failed_shell = json!({
+            "structuredContent": {
+                "stdout": "build failed\n",
+                "exitCode": 1
+            }
+        });
+        assert!(crate::connections::result_error(&failed_shell).is_none());
+        assert!(!call_succeeded("shell", &failed_shell));
+
+        let ok_shell = json!({
+            "structuredContent": {
+                "stdout": "ok\n",
+                "exitCode": 0
+            }
+        });
+        assert!(call_succeeded("shell", &ok_shell));
+
+        let promoted_shell = json!({
+            "structuredContent": {
+                "job": { "id": "j1", "action": "shell", "state": "running", "elapsedMs": 50000 },
+                "message": "shell is still running"
+            }
+        });
+        assert!(call_succeeded("shell", &promoted_shell));
+    }
 }

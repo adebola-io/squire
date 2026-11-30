@@ -51,11 +51,11 @@ function QueuedRow(props: QueuedRowProps) {
     <>
       <button
         type="button"
-        class={classes.actionButton}
         disabled={busy}
-        onClick={remove}
         title="Remove queued message"
         aria-label="Remove queued message"
+        class={classes.actionButton}
+        onClick={remove}
       >
         <Icon name="trash" aria-hidden="true" />
       </button>
@@ -63,11 +63,11 @@ function QueuedRow(props: QueuedRowProps) {
         return (
           <button
             type="button"
-            class={classes.actionButton}
             disabled={busy}
-            onClick={() => void sendNow()}
             title="Send queued messages now"
             aria-label="Send queued messages now"
+            class={classes.actionButton}
+            onClick={() => void sendNow()}
           >
             <Icon name="arrow" aria-hidden="true" />
           </button>

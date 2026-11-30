@@ -10,11 +10,11 @@ use serde_json::{json, Map, Value};
 use std::{
     collections::HashMap,
     ffi::OsString,
-    fs::{File, OpenOptions, TryLockError},
+    fs::OpenOptions,
     path::{Path, PathBuf},
     process::Stdio,
     sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
         Arc, Mutex,
     },
 };
@@ -66,12 +66,13 @@ impl BrowserSettingsError {
 }
 
 fn browser_limits() -> Value {
+    let low_ram = crate::util::low_ram_host();
     json!({
         "profileStorageBytes": PROFILE_STORAGE_BYTES,
         "ownerStorageBytes": OWNER_STORAGE_BYTES,
         "maxProfilesPerOwner": MAX_PROFILES_PER_OWNER,
-        "maxRunningProfilesPerOwner": MAX_RUNNING_PROFILES_PER_OWNER,
-        "maxActiveProfiles": MAX_ACTIVE_PROFILES
+        "maxRunningProfilesPerOwner": if low_ram { 1 } else { MAX_RUNNING_PROFILES_PER_OWNER },
+        "maxActiveProfiles": if low_ram { 2 } else { MAX_ACTIVE_PROFILES }
     })
 }
 
@@ -90,6 +91,90 @@ enum SetupState {
         reason: String,
         retry_after: std::time::Instant,
     },
+}
+
+struct Provisioner {
+    state: Mutex<SetupState>,
+    updates: watch::Sender<SetupState>,
+}
+
+impl Provisioner {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(SetupState::Unknown),
+            updates: watch::channel(SetupState::Unknown).0,
+        }
+    }
+
+    fn set(&self, state: SetupState) {
+        *self.state.lock().unwrap() = state.clone();
+        self.updates.send_replace(state);
+    }
+
+    fn finish(&self, outcome: Result<()>) {
+        self.set(match outcome {
+            Ok(()) => SetupState::Ready,
+            Err(error) => SetupState::Failed {
+                reason: format!("{error:#}"),
+                retry_after: std::time::Instant::now() + std::time::Duration::from_secs(30),
+            },
+        });
+    }
+
+    async fn wait(
+        &self,
+        deadline: std::time::Instant,
+        cancellation: &CancellationToken,
+        failure_code: &str,
+        pending_message: &str,
+        precheck: impl FnOnce() -> std::result::Result<bool, String>,
+        start: impl FnOnce(),
+    ) -> std::result::Result<(), String> {
+        let mut updates = self.updates.subscribe();
+        {
+            let mut state = self.state.lock().unwrap();
+            match &*state {
+                SetupState::Ready => return Ok(()),
+                SetupState::Failed {
+                    reason,
+                    retry_after,
+                } if std::time::Instant::now() < *retry_after => {
+                    return Err(browser_err(failure_code, reason));
+                }
+                SetupState::Installing => {}
+                SetupState::Unknown | SetupState::Failed { .. } => {
+                    if precheck()? {
+                        *state = SetupState::Ready;
+                        self.updates.send_replace(SetupState::Ready);
+                        return Ok(());
+                    }
+                    *state = SetupState::Installing;
+                    self.updates.send_replace(SetupState::Installing);
+                    drop(state);
+                    start();
+                }
+            }
+        }
+        loop {
+            match updates.borrow_and_update().clone() {
+                SetupState::Ready => return Ok(()),
+                SetupState::Failed { reason, .. } => {
+                    return Err(browser_err(failure_code, &reason))
+                }
+                SetupState::Unknown | SetupState::Installing => {}
+            }
+            tokio::select! {
+                _ = cancellation.cancelled() => return Err("invocation cancelled".into()),
+                _ = tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)) =>
+                    return Err(browser_err("browser_installing", pending_message)),
+                changed = updates.changed() => {
+                    if changed.is_err() {
+                        return Err(browser_err(failure_code, "installer stopped unexpectedly"));
+                    }
+                }
+            }
+        }
+    }
 }
 
 type BrowserProcesses = Arc<Mutex<HashMap<(String, String), Vec<BrowserProcess>>>>;
@@ -162,17 +247,17 @@ pub struct BrowserService {
     squire_home: PathBuf,
     store: Arc<crate::store::Store>,
     command_path: OsString,
-    owner_lock: Mutex<Option<File>>,
+    ownership_init: Mutex<()>,
     initialized: AtomicBool,
-    setup: Mutex<SetupState>,
-    setup_updates: watch::Sender<SetupState>,
-    chromium_setup: Mutex<SetupState>,
-    chromium_updates: watch::Sender<SetupState>,
+    setup: Provisioner,
+    chromium_setup: Provisioner,
     supervisor: AsyncMutex<Option<Arc<Supervisor>>>,
     next_request: AtomicU64,
     browser_processes: BrowserProcesses,
     shutting_down: AtomicBool,
     frames: crate::browser_viewer::FrameChannels,
+    sessions: Arc<crate::browser_viewer::SessionRegistry>,
+    media_budget: Arc<crate::browser_media::MemoryBudget>,
     desktop_events: tokio::sync::broadcast::Sender<Arc<str>>,
 }
 
@@ -187,17 +272,17 @@ impl BrowserService {
             squire_home,
             store,
             command_path,
-            owner_lock: Mutex::new(None),
+            ownership_init: Mutex::new(()),
             initialized: AtomicBool::new(false),
-            setup: Mutex::new(SetupState::Unknown),
-            setup_updates: watch::channel(SetupState::Unknown).0,
-            chromium_setup: Mutex::new(SetupState::Unknown),
-            chromium_updates: watch::channel(SetupState::Unknown).0,
+            setup: Provisioner::new(),
+            chromium_setup: Provisioner::new(),
             supervisor: AsyncMutex::new(None),
             next_request: AtomicU64::new(1),
             browser_processes: Arc::new(Mutex::new(HashMap::new())),
             shutting_down: AtomicBool::new(false),
             frames: Arc::new(Mutex::new(HashMap::new())),
+            sessions: Arc::default(),
+            media_budget: Arc::default(),
             desktop_events,
         }
     }
@@ -321,8 +406,22 @@ impl BrowserService {
     /// provision a runtime, start a profile, or accept guest-selected owners.
     pub(crate) async fn viewer_request(
         &self,
-        mut request: Value,
+        request: Value,
     ) -> std::result::Result<Value, String> {
+        let response = self.viewer_submit(request).await?;
+        let value = tokio::time::timeout(std::time::Duration::from_secs(10), response)
+            .await
+            .map_err(|_| "invocation deadline expired".to_string())?
+            .map_err(|_| "browser supervisor response channel closed".to_string())??;
+        parse_supervisor_output(value).map(|output| output.structured)
+    }
+
+    /// Writes one viewer request now and returns its pending response. Callers
+    /// that await each submission keep Node's enqueue order equal to theirs.
+    pub(crate) async fn viewer_submit(
+        &self,
+        mut request: Value,
+    ) -> std::result::Result<oneshot::Receiver<std::result::Result<Value, String>>, String> {
         if self.shutting_down.load(Ordering::Acquire) {
             return Err("Browser stopped".into());
         }
@@ -335,28 +434,117 @@ impl BrowserService {
         let id = self.next_request.fetch_add(1, Ordering::Relaxed);
         request["id"] = json!(id);
         request["kind"] = json!("viewer");
-        let value = supervisor
-            .request(
-                request,
-                id,
-                std::time::Instant::now() + std::time::Duration::from_secs(10),
-                &CancellationToken::new(),
-            )
-            .await?;
-        parse_supervisor_output(value).map(|output| output.structured)
+        supervisor.submit(&request, id).await
     }
 
-    pub(crate) fn viewer_subscription(
+    pub(crate) fn viewer_sessions(&self) -> &crate::browser_viewer::SessionRegistry {
+        &self.sessions
+    }
+
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn viewer_watch(
         &self,
         tab: &str,
-        lease: crate::browser_viewer::ViewerLease,
-    ) -> Option<crate::browser_viewer::Subscription> {
+    ) -> Option<(
+        watch::Receiver<Option<Arc<crate::browser_media::MediaFrame>>>,
+        watch::Receiver<Option<Arc<Value>>>,
+        watch::Receiver<Option<String>>,
+    )> {
         let frames = self.frames.lock().expect("browser frames");
-        let channel = frames.get(tab)?;
-        Some(crate::browser_viewer::Subscription {
-            frames: channel.latest.subscribe(),
-            lease,
-        })
+        let entry = frames.get(tab)?;
+        Some((
+            entry.latest.subscribe(),
+            entry.capture.subscribe(),
+            entry.owner.subscribe(),
+        ))
+    }
+
+    pub(crate) fn viewer_tab_attached(&self, tab: &str, scope: &str) -> bool {
+        self.frames
+            .lock()
+            .expect("browser frames")
+            .get(tab)
+            .is_some_and(|entry| entry.scopes.contains(scope))
+    }
+
+    /// Returns the tab's native H.264 encoder handle, spawning it lazily on first use.
+    pub(crate) fn viewer_ensure_encoder(
+        &self,
+        tab: &str,
+    ) -> Option<Arc<crate::browser_video::EncoderShared>> {
+        let mut frames = self.frames.lock().expect("browser frames");
+        let entry = frames.get_mut(tab)?;
+        if let Some(encoder) = &entry.encoder {
+            return Some(encoder.handle());
+        }
+        let initial = entry.latest.borrow().clone();
+        let encoder = crate::browser_video::TabEncoder::spawn(tab.to_owned(), initial);
+        let handle = encoder.handle();
+        entry.encoder = Some(encoder);
+        Some(handle)
+    }
+
+    pub(crate) fn viewer_stop_encoder(&self, tab: &str) {
+        let mut frames = self.frames.lock().expect("browser frames");
+        if let Some(entry) = frames.get_mut(tab) {
+            entry.encoder = None;
+        }
+    }
+
+    pub(crate) fn with_encoder(
+        &self,
+        tab: &str,
+        f: impl FnOnce(&crate::browser_video::EncoderShared),
+    ) {
+        if let Some(encoder) = self
+            .frames
+            .lock()
+            .expect("browser frames")
+            .get(tab)
+            .and_then(|entry| entry.encoder.as_ref().map(|e| e.handle()))
+        {
+            f(&encoder);
+        }
+    }
+
+    /// A tab with no viewers has no capture demand or encoder: free resources immediately.
+    pub(crate) fn viewer_reset_inactive(&self, tab: &str) {
+        let mut frames = self.frames.lock().expect("browser frames");
+        if let Some(entry) = frames.get_mut(tab) {
+            entry.demand = None;
+            entry.encoder = None;
+        }
+    }
+
+    /// Records a capture demand; returns whether it differs from the last one.
+    pub(crate) fn viewer_set_demand(&self, tab: &str, demand: &Value) -> bool {
+        let mut frames = self.frames.lock().expect("browser frames");
+        let Some(entry) = frames.get_mut(tab) else {
+            return false;
+        };
+        if entry.demand.as_ref() == Some(demand) {
+            return false;
+        }
+        entry.demand = Some(demand.clone());
+        true
+    }
+
+    /// Revokes a deleted conversation or thread from every tab: viewer leases
+    /// end now, and Node detaches the scope from its registry.
+    pub fn remove_scope(&self, scope: &str) {
+        for entry in self.frames.lock().expect("browser frames").values_mut() {
+            entry.scopes.remove(scope);
+        }
+        self.sessions.revoke(None, scope);
+        let supervisor = self
+            .supervisor
+            .try_lock()
+            .ok()
+            .and_then(|slot| slot.clone());
+        notify_supervisor(
+            supervisor,
+            json!({"control": "remove_scope", "scope": scope}),
+        );
     }
 
     /// Desktop presence is a projection of the same tab/scope registry that
@@ -365,14 +553,17 @@ impl BrowserService {
         browser_presence(&self.frames)
     }
 
-    pub(crate) fn viewer_thumbnail(&self, scope: &str, tab: &str) -> Option<Arc<Vec<u8>>> {
+    pub(crate) fn viewer_thumbnail(
+        &self,
+        scope: &str,
+        tab: &str,
+    ) -> Option<Arc<crate::browser_media::MediaFrame>> {
         let channels = self.frames.lock().expect("browser frames");
         let entry = channels.get(tab)?;
-        if !entry.scopes.contains(scope) {
-            return None;
-        }
-        let frame = entry.latest.borrow().clone();
-        frame
+        entry
+            .scopes
+            .contains(scope)
+            .then(|| entry.latest.borrow().clone())?
     }
 
     /// One provisioner for each asset: concurrent invocations subscribe to
@@ -382,18 +573,30 @@ impl BrowserService {
         deadline: std::time::Instant,
         cancellation: &CancellationToken,
     ) -> std::result::Result<(), String> {
-        let updates = self.setup_updates.subscribe();
-        if matches!(self.ensure_runtime().await?, RuntimeReadiness::Ready) {
-            return Ok(());
-        }
-        wait_for_setup(
-            updates,
-            deadline,
-            cancellation,
-            "browser_runtime_unavailable",
-            "Browser runtime is still installing; retry the action.",
-        )
-        .await
+        self.setup
+            .wait(
+                deadline,
+                cancellation,
+                "browser_runtime_unavailable",
+                "Browser runtime is still installing; retry the action.",
+                || {
+                    crate::wasm_runtime_assets::browser_driver_path(&self.squire_home)
+                        .map_err(|error| format!("browser runtime unavailable: {error:#}"))?;
+                    Ok(crate::wasm_runtime_assets::browser_runtime_ready(
+                        &self.squire_home,
+                    ))
+                },
+                || {
+                    let service = self.clone();
+                    tokio::task::spawn_blocking(move || {
+                        let outcome = crate::wasm_runtime_assets::install_browser_runtime(
+                            &service.squire_home,
+                        );
+                        service.setup.finish(outcome);
+                    });
+                },
+            )
+            .await
     }
 
     async fn wait_chromium(
@@ -401,51 +604,25 @@ impl BrowserService {
         deadline: std::time::Instant,
         cancellation: &CancellationToken,
     ) -> std::result::Result<(), String> {
-        let updates = self.chromium_updates.subscribe();
-        {
-            let mut setup = self.chromium_setup.lock().unwrap();
-            match &*setup {
-                SetupState::Ready => return Ok(()),
-                SetupState::Failed {
-                    reason,
-                    retry_after,
-                } if std::time::Instant::now() < *retry_after => {
-                    return Err(browser_setup_error("browser_install_failed", reason));
-                }
-                SetupState::Installing => {}
-                SetupState::Unknown | SetupState::Failed { .. } => {
-                    // A new explicit request may retry a transient failure
-                    // after the cooldown, without multiplying installers.
-                    *setup = SetupState::Installing;
-                    self.chromium_updates.send_replace(SetupState::Installing);
+        self.chromium_setup
+            .wait(
+                deadline,
+                cancellation,
+                "browser_install_failed",
+                "Chromium is still downloading; retry this action when installation finishes.",
+                || Ok(false),
+                || {
                     let service = self.clone();
                     tokio::spawn(async move {
                         let outcome = crate::wasm_runtime_assets::install_managed_chromium(
                             &service.squire_home,
                         )
                         .await;
-                        let state = match outcome {
-                            Ok(()) => SetupState::Ready,
-                            Err(error) => SetupState::Failed {
-                                reason: format!("{error:#}"),
-                                retry_after: std::time::Instant::now()
-                                    + std::time::Duration::from_secs(30),
-                            },
-                        };
-                        *service.chromium_setup.lock().unwrap() = state.clone();
-                        service.chromium_updates.send_replace(state);
+                        service.chromium_setup.finish(outcome);
                     });
-                }
-            }
-        }
-        wait_for_setup(
-            updates,
-            deadline,
-            cancellation,
-            "browser_install_failed",
-            "Chromium is still downloading; retry this action when installation finishes.",
-        )
-        .await
+                },
+            )
+            .await
     }
 
     async fn request_with_chromium(
@@ -569,15 +746,10 @@ impl BrowserService {
         // Tell the supervisor to reject queued work and mark active work as
         // abandoned. Do not wait for in-flight operations while the Plugin
         // catalog mutex is held.
-        let supervisor = self.supervisor.blocking_lock().clone();
-        if let Some(supervisor) = supervisor.filter(|item| item.alive.load(Ordering::Acquire)) {
-            let request = json!({"control": "remove_owner", "owner": owner});
-            if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-                runtime.spawn(async move {
-                    let _ = supervisor.write(&request).await;
-                });
-            }
-        }
+        notify_supervisor(
+            self.supervisor.blocking_lock().clone(),
+            json!({"control": "remove_owner", "owner": owner}),
+        );
     }
 
     /// Waits for the supervisor to discard this owner's contexts and queued
@@ -602,87 +774,25 @@ impl BrowserService {
         if self.initialized.load(Ordering::Acquire) {
             return Ok(());
         }
-        let mut held = self.owner_lock.lock().unwrap();
-        if held.is_none() {
-            std::fs::create_dir_all(&self.squire_home)
-                .map_err(|error| format!("browser runtime unavailable: {error}"))?;
-            let file = OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create(true)
-                .truncate(false)
-                .open(self.squire_home.join("browser.lock"))
-                .map_err(|error| format!("browser runtime unavailable: {error}"))?;
-            match file.try_lock() {
-                Ok(()) => *held = Some(file),
-                Err(TryLockError::WouldBlock) => return Err(
-                    "error=browser_runtime_unavailable message=\"in use by another Squire server\""
-                        .into(),
-                ),
-                Err(TryLockError::Error(error)) => {
-                    return Err(format!("browser runtime unavailable: {error}"))
-                }
-            }
-            if let Err(error) = self.startup_cleanup() {
-                *held = None;
-                return Err(error);
-            }
+        // Store::open already owns the home's exclusive lock, so a second
+        // filesystem lock cannot provide any additional process isolation.
+        let _init = self.ownership_init.lock().unwrap();
+        if !self.initialized.load(Ordering::Acquire) {
+            self.startup_cleanup()?;
             self.initialized.store(true, Ordering::Release);
         }
         Ok(())
     }
 
     fn startup_cleanup(&self) -> std::result::Result<(), String> {
-        // Kill legacy daemons before moving profile directories they may still
-        // have open, then migrate and prune abandoned owner data.
-        sweep_legacy_runtime_files(&self.squire_home)?;
-        migrate_browser_profiles(&self.squire_home)?;
+        // Legacy layout migrations normally finish at Store::open under
+        // store.lock; one deferred there is retried here, and until it
+        // succeeds only the browser is unavailable.
+        self.store
+            .ensure_filesystem_layout(&self.squire_home)
+            .map_err(|error| format!("browser runtime unavailable: {error:#}"))?;
         remove_orphan_browser_data(&self.squire_home, &self.store)?;
         Ok(())
-    }
-
-    async fn ensure_runtime(self: &Arc<Self>) -> std::result::Result<RuntimeReadiness, String> {
-        let mut setup = self.setup.lock().unwrap();
-        match &*setup {
-            SetupState::Ready => return Ok(RuntimeReadiness::Ready),
-            SetupState::Installing => return Ok(RuntimeReadiness::Installing),
-            SetupState::Failed {
-                reason,
-                retry_after,
-            } => {
-                if std::time::Instant::now() < *retry_after {
-                    return Err(browser_setup_error("browser_runtime_unavailable", reason));
-                }
-                *setup = SetupState::Unknown;
-            }
-            SetupState::Unknown => {}
-        }
-
-        crate::wasm_runtime_assets::browser_driver_path(&self.squire_home)
-            .map_err(|error| format!("browser runtime unavailable: {error:#}"))?;
-        if crate::wasm_runtime_assets::browser_runtime_ready(&self.squire_home) {
-            *setup = SetupState::Ready;
-            self.setup_updates.send_replace(SetupState::Ready);
-            return Ok(RuntimeReadiness::Ready);
-        }
-        *setup = SetupState::Installing;
-        self.setup_updates.send_replace(SetupState::Installing);
-        drop(setup);
-
-        let service = self.clone();
-        tokio::task::spawn_blocking(move || {
-            let outcome = crate::wasm_runtime_assets::install_browser_runtime(&service.squire_home);
-            let state = match outcome {
-                Ok(()) => SetupState::Ready,
-                Err(error) => SetupState::Failed {
-                    reason: format!("{error:#}"),
-                    retry_after: std::time::Instant::now() + std::time::Duration::from_secs(30),
-                },
-            };
-            *service.setup.lock().unwrap() = state.clone();
-            service.setup_updates.send_replace(state);
-        });
-        Ok(RuntimeReadiness::Installing)
     }
 
     async fn supervisor(self: &Arc<Self>) -> std::result::Result<Arc<Supervisor>, String> {
@@ -702,6 +812,8 @@ impl BrowserService {
                 &self.command_path,
                 self.browser_processes.clone(),
                 self.frames.clone(),
+                self.sessions.clone(),
+                self.media_budget.clone(),
                 self.desktop_events.clone(),
             )
             .await
@@ -721,39 +833,21 @@ impl Drop for BrowserService {
     }
 }
 
-fn browser_setup_error(code: &str, message: &str) -> String {
+fn browser_err(code: &str, message: &str) -> String {
     format!(
         "error={code} message={}",
-        serde_json::to_string(message).unwrap_or_else(|_| "\"browser setup failed\"".into())
+        serde_json::to_string(message).unwrap_or_else(|_| "\"browser error\"".into())
     )
 }
 
-async fn wait_for_setup(
-    mut updates: watch::Receiver<SetupState>,
-    deadline: std::time::Instant,
-    cancellation: &CancellationToken,
-    failure_code: &str,
-    pending_message: &str,
-) -> std::result::Result<(), String> {
-    loop {
-        let state = updates.borrow_and_update().clone();
-        match state {
-            SetupState::Ready => return Ok(()),
-            SetupState::Failed { reason, .. } => {
-                return Err(browser_setup_error(failure_code, &reason));
-            }
-            SetupState::Unknown | SetupState::Installing => {}
-        }
-        tokio::select! {
-            _ = cancellation.cancelled() => return Err("invocation cancelled".into()),
-            _ = tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)) =>
-                return Err(browser_setup_error("browser_installing", pending_message)),
-            changed = updates.changed() => {
-                if changed.is_err() {
-                    return Err(browser_setup_error(failure_code, "installer stopped unexpectedly"));
-                }
-            }
-        }
+fn notify_supervisor(supervisor: Option<Arc<Supervisor>>, request: Value) {
+    let Some(supervisor) = supervisor.filter(|item| item.alive.load(Ordering::Acquire)) else {
+        return;
+    };
+    if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+        runtime.spawn(async move {
+            let _ = supervisor.write(&request).await;
+        });
     }
 }
 
@@ -761,11 +855,6 @@ fn supervisor_error_code(response: &Value) -> Option<&str> {
     response["code"]
         .as_str()
         .or_else(|| response.pointer("/error/code").and_then(Value::as_str))
-}
-
-enum RuntimeReadiness {
-    Installing,
-    Ready,
 }
 
 /// One tab belongs to each attached conversation at most once. Thread counts
@@ -809,6 +898,12 @@ fn apply_browser_tab_event(
         let mut active = frames.lock().expect("browser frames");
         if event == "tab_invalidated" {
             active.remove(tab); // Dropping the sender ends every active viewer.
+        } else if event == "tab_scope_removed" {
+            if let Some(entry) = active.get_mut(tab) {
+                for scope in &scopes {
+                    entry.scopes.remove(scope);
+                }
+            }
         } else {
             // A delayed navigation event must not resurrect a closed tab.
             if event == "tab_updated" && !active.contains_key(tab) {
@@ -842,6 +937,8 @@ struct Supervisor {
     child: Mutex<Child>,
     pending: PendingRequests,
     alive: Arc<AtomicBool>,
+    /// Consecutive requests that hit their deadline without an answer from this supervisor.
+    misses: AtomicU32,
 }
 
 impl Supervisor {
@@ -850,8 +947,15 @@ impl Supervisor {
         command_path: &OsString,
         browser_processes: BrowserProcesses,
         frames: crate::browser_viewer::FrameChannels,
+        sessions: Arc<crate::browser_viewer::SessionRegistry>,
+        media_budget: Arc<crate::browser_media::MemoryBudget>,
         desktop_events: tokio::sync::broadcast::Sender<Arc<str>>,
     ) -> Result<Self> {
+        // Bound before launch: the address, token and generation travel only
+        // through the child's environment, which Node scrubs at bootstrap.
+        let media = crate::browser_media::MediaEndpoint::bind()
+            .await
+            .context("failed to bind browser media IPC")?;
         cleanup_private_browser_artifacts(squire_home).map_err(anyhow::Error::msg)?;
         let driver = crate::wasm_runtime_assets::browser_driver_path(squire_home)?;
         let lock_helper = crate::wasm_runtime_assets::lock_helper_path()?;
@@ -865,10 +969,24 @@ impl Supervisor {
         let error_log = log.try_clone()?;
         let mut command = Command::new(node);
         crate::util::hide_console(command.as_std_mut());
+        let max_old_space = if crate::util::low_ram_host() {
+            "--max-old-space-size=192"
+        } else {
+            "--max-old-space-size=384"
+        };
         command
+            .arg(max_old_space)
             .arg(driver)
             .arg("supervisor")
             .env("PATH", command_path)
+            .env(
+                "SQUIRE_LOW_RAM",
+                if crate::util::low_ram_host() {
+                    "1"
+                } else {
+                    "0"
+                },
+            )
             .env("SQUIRE_BROWSER_LOCK_HELPER", lock_helper)
             .env(
                 "SQUIRE_MANAGED_CHROMIUM",
@@ -878,6 +996,9 @@ impl Supervisor {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::from(error_log));
+        for (key, value) in media.environment() {
+            command.env(key, value);
+        }
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;
@@ -897,6 +1018,18 @@ impl Supervisor {
             .context("browser supervisor stdout missing")?;
         let pending: PendingRequests = Arc::new(Mutex::new(HashMap::new()));
         let alive = Arc::new(AtomicBool::new(true));
+        // EOF or invalid framing on media IPC marks this supervisor's frames
+        // unavailable and cancels viewers; control IPC reports the failure
+        // and the supervisor is recovered normally (the next request starts a
+        // fresh one with a new generation).
+        let media_sessions = sessions.clone();
+        media.spawn(frames.clone(), media_budget, move |reason| {
+            tracing::warn!("Browser media IPC ended: {reason}");
+            media_sessions.close_all(1011, "browser_host_unavailable");
+            if let Some(pid) = supervisor_pid {
+                kill_owned_process_tree(pid);
+            }
+        });
         let reader_pending = pending.clone();
         let reader_alive = alive.clone();
         let reader_processes = browser_processes;
@@ -907,41 +1040,44 @@ impl Supervisor {
                     continue;
                 };
                 if let Some(event) = value.get("event").and_then(Value::as_str) {
-                    if event == "viewer_frame" {
-                        if let (Some(tab), Some(data), Some(width), Some(height)) = (
-                            value["tab"].as_str(),
-                            value["data"].as_str(),
-                            value["viewport"]["width"].as_u64(),
-                            value["viewport"]["height"].as_u64(),
-                        ) {
-                            // Only Node controls the encoded JPEG budget. Bad
-                            // frames are skipped instead of closing subscribers.
-                            use base64::Engine;
-                            if let (Ok(w), Ok(h), Ok(jpeg)) = (
-                                u32::try_from(width),
-                                u32::try_from(height),
-                                base64::engine::general_purpose::STANDARD.decode(data),
-                            ) {
-                                if w > 0 && h > 0 {
-                                    let mut bytes = Vec::with_capacity(8 + jpeg.len());
-                                    bytes.extend_from_slice(&w.to_be_bytes());
-                                    bytes.extend_from_slice(&h.to_be_bytes());
-                                    bytes.extend_from_slice(&jpeg);
-                                    if let Some(entry) =
-                                        frames.lock().expect("browser frames").get(tab)
-                                    {
-                                        entry.latest.send_replace(Some(Arc::new(bytes)));
+                    // Frame bytes never travel on stdout; these are control events.
+                    match event {
+                        "viewer_epoch" => {
+                            crate::browser_viewer::apply_capture_event(&frames, &value);
+                            continue;
+                        }
+                        "viewer_input_owner" => {
+                            crate::browser_viewer::apply_owner_event(&frames, &value);
+                            continue;
+                        }
+                        "viewer_input_complete" | "viewer_focus" | "viewer_control" => {
+                            sessions.route(&value);
+                            continue;
+                        }
+                        "viewer_capture_error" => {
+                            sessions.capture_error(&value);
+                            continue;
+                        }
+                        _ => {}
+                    }
+                    if matches!(
+                        event,
+                        "tab_registered"
+                            | "tab_scope_attached"
+                            | "tab_scope_removed"
+                            | "tab_updated"
+                            | "tab_invalidated"
+                    ) {
+                        apply_browser_tab_event(&frames, &desktop_events, event, &value);
+                        if event == "tab_scope_removed" {
+                            if let Some(tab) = value["tab"].as_str() {
+                                for scope in value["scopes"].as_array().into_iter().flatten() {
+                                    if let Some(scope) = scope.as_str() {
+                                        sessions.revoke(Some(tab), scope);
                                     }
                                 }
                             }
                         }
-                        continue;
-                    }
-                    if matches!(
-                        event,
-                        "tab_registered" | "tab_scope_attached" | "tab_updated" | "tab_invalidated"
-                    ) {
-                        apply_browser_tab_event(&frames, &desktop_events, event, &value);
                         continue;
                     }
                     if let (Some(owner), Some(profile)) = (
@@ -989,11 +1125,12 @@ impl Supervisor {
                 }
                 active.clear();
             }
+            sessions.close_all(1011, "browser_host_unavailable");
             if desktop_events.receiver_count() > 0 {
                 let _ = desktop_events.send(Arc::from(r#"{"type":"browser.tabs.changed"}"#));
             }
             if let Some(pid) = supervisor_pid {
-                kill_supervisor_tree(pid);
+                kill_owned_process_tree(pid);
             }
             let _ = kill_verified_registry(&reader_processes, None);
             // Admit a replacement only after the predecessor's browsers have
@@ -1011,6 +1148,7 @@ impl Supervisor {
             child: Mutex::new(child),
             pending,
             alive,
+            misses: AtomicU32::new(0),
         })
     }
 
@@ -1026,12 +1164,7 @@ impl Supervisor {
                 "error=daemon_unavailable message=\"browser supervisor is not running\"".into(),
             );
         }
-        let (sender, receiver) = oneshot::channel();
-        self.pending.lock().unwrap().insert(id, sender);
-        if let Err(error) = self.write(&request).await {
-            self.pending.lock().unwrap().remove(&id);
-            return Err(error);
-        }
+        let receiver = self.submit(&request, id).await?;
         tokio::select! {
             biased;
             _ = cancellation.cancelled() => {
@@ -1042,26 +1175,51 @@ impl Supervisor {
             _ = tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)) => {
                 self.pending.lock().unwrap().remove(&id);
                 let _ = self.write(&json!({"cancel": id})).await;
+                // A supervisor that misses a deadline may be busy, but one that misses twice in a
+                // row has stopped reading its pipe (an idle supervisor that never exited, say).
+                // Retire it so the next request starts a fresh one instead of waiting out every
+                // deadline until the server restarts.
+                if self.misses.fetch_add(1, Ordering::AcqRel) + 1 >= 2 {
+                    self.kill();
+                }
                 Err("invocation deadline expired".into())
             }
             result = receiver => {
+                self.misses.store(0, Ordering::Release);
                 result.map_err(|_| "error=daemon_unavailable message=\"browser supervisor response channel closed\"".to_string())?
             }
         }
     }
 
+    /// Registers the response slot and writes the request line.
+    async fn submit(
+        &self,
+        request: &Value,
+        id: u64,
+    ) -> std::result::Result<oneshot::Receiver<std::result::Result<Value, String>>, String> {
+        if !self.alive.load(Ordering::Acquire) {
+            return Err(
+                "error=daemon_unavailable message=\"browser supervisor is not running\"".into(),
+            );
+        }
+        let (sender, receiver) = oneshot::channel();
+        self.pending.lock().unwrap().insert(id, sender);
+        if let Err(error) = self.write(request).await {
+            self.pending.lock().unwrap().remove(&id);
+            return Err(error);
+        }
+        Ok(receiver)
+    }
+
     async fn write(&self, value: &Value) -> std::result::Result<(), String> {
-        let encoded = serde_json::to_vec(value).map_err(|error| error.to_string())?;
+        let mut encoded = serde_json::to_vec(value).map_err(|error| error.to_string())?;
+        encoded.push(b'\n');
         let mut pipe = self.stdin.lock().await;
         let stdin = pipe.as_mut().ok_or_else(|| {
             "error=runtime_lost message=\"Browser supervisor stopped\"".to_string()
         })?;
         stdin
             .write_all(&encoded)
-            .await
-            .map_err(|error| format!("error=daemon_unavailable message=\"failed to write browser supervisor request: {error}\""))?;
-        stdin
-            .write_all(b"\n")
             .await
             .map_err(|error| format!("error=daemon_unavailable message=\"failed to write browser supervisor request: {error}\""))?;
         stdin
@@ -1074,7 +1232,7 @@ impl Supervisor {
         self.alive.store(false, Ordering::Release);
         let mut child = self.child.lock().unwrap();
         if let Some(pid) = child.id() {
-            kill_supervisor_tree(pid);
+            kill_owned_process_tree(pid);
         }
         let _ = child.start_kill();
     }
@@ -1193,6 +1351,18 @@ fn validate_allowed_location(
     Ok(())
 }
 
+fn check_upload_meta(metadata: &std::fs::Metadata) -> std::result::Result<(), String> {
+    if !metadata.is_file() {
+        return Err("error=invalid_argument message=\"upload source must be a file\"".into());
+    }
+    if metadata.len() > MAX_UPLOAD_BYTES {
+        return Err(format!(
+            "error=upload_too_large message=\"upload source exceeds the maximum size of {MAX_UPLOAD_BYTES} bytes\""
+        ));
+    }
+    Ok(())
+}
+
 fn authorize_upload_source(
     source: &str,
     roots: &[String],
@@ -1210,14 +1380,7 @@ fn authorize_upload_source(
             "error=invalid_argument message=\"upload source must not be a symlink\"".into(),
         );
     }
-    if !metadata.is_file() {
-        return Err("error=invalid_argument message=\"upload source must be a file\"".into());
-    }
-    if metadata.len() > MAX_UPLOAD_BYTES {
-        return Err(format!(
-            "error=upload_too_large message=\"upload source exceeds the maximum size of {MAX_UPLOAD_BYTES} bytes\""
-        ));
-    }
+    check_upload_meta(&metadata)?;
     let canonical = source
         .canonicalize()
         .map_err(|error| format!("upload source is not accessible: {error}"))?;
@@ -1240,21 +1403,15 @@ fn snapshot_upload_source(
 ) -> std::result::Result<PathBuf, String> {
     authorize_upload_source(source, roots, data_dir, browser_dir)?;
     let source_path = PathBuf::from(source);
-    let mut input = std::fs::File::open(&source_path)
+    let input = std::fs::File::open(&source_path)
         .map_err(|error| format!("upload source is not accessible: {error}"))?;
     // Re-check the open file, then stream a bounded private copy so a later
     // replacement of the source pathname cannot change what is uploaded.
-    let opened = input
-        .metadata()
-        .map_err(|error| format!("upload source is not accessible: {error}"))?;
-    if !opened.is_file() {
-        return Err("error=invalid_argument message=\"upload source must be a file\"".into());
-    }
-    if opened.len() > MAX_UPLOAD_BYTES {
-        return Err(format!(
-            "error=upload_too_large message=\"upload source exceeds the maximum size of {MAX_UPLOAD_BYTES} bytes\""
-        ));
-    }
+    check_upload_meta(
+        &input
+            .metadata()
+            .map_err(|error| format!("upload source is not accessible: {error}"))?,
+    )?;
     std::fs::create_dir_all(staging_dir)
         .map_err(|error| format!("upload staging is unavailable: {error}"))?;
     let basename = source_path
@@ -1277,31 +1434,21 @@ fn snapshot_upload_source(
         .map(|duration| duration.as_nanos() as u64)
         .unwrap_or(0)
         .wrapping_add(std::process::id() as u64);
-    let candidate = staging_dir.join(format!("upload-{token:x}-{safe_basename}"));
+    let upload_dir = staging_dir.join(format!("upload-{token:x}"));
+    std::fs::create_dir(&upload_dir)
+        .map_err(|error| format!("upload staging is unavailable: {error}"))?;
+    let candidate = upload_dir.join(&safe_basename);
     let mut output = std::fs::File::create_new(&candidate)
         .map_err(|error| format!("upload staging is unavailable: {error}"))?;
-    let mut remaining = MAX_UPLOAD_BYTES;
-    let mut buffer = [0u8; 8192];
-    loop {
-        use std::io::Read;
-        let read = input
-            .read(&mut buffer)
-            .map_err(|error| format!("upload source is not accessible: {error}"))?;
-        if read == 0 {
-            break;
-        }
-        if (read as u64) > remaining {
-            drop(output);
-            let _ = std::fs::remove_file(&candidate);
-            return Err(format!(
-                "error=upload_too_large message=\"upload source exceeds the maximum size of {MAX_UPLOAD_BYTES} bytes\""
-            ));
-        }
-        use std::io::Write;
-        output
-            .write_all(&buffer[..read])
-            .map_err(|error| format!("upload staging is unavailable: {error}"))?;
-        remaining -= read as u64;
+    use std::io::Read;
+    let copied = std::io::copy(&mut input.take(MAX_UPLOAD_BYTES + 1), &mut output)
+        .map_err(|error| format!("upload staging failed: {error}"))?;
+    if copied > MAX_UPLOAD_BYTES {
+        drop(output);
+        let _ = std::fs::remove_file(&candidate);
+        return Err(format!(
+            "error=upload_too_large message=\"upload source exceeds the maximum size of {MAX_UPLOAD_BYTES} bytes\""
+        ));
     }
     #[cfg(unix)]
     {
@@ -1317,25 +1464,27 @@ fn validate_browser_namespace(
     profiles_dir: &Path,
     profile_dir: Option<&Path>,
 ) -> std::result::Result<(), String> {
-    fn reject_symlink(path: &Path) -> std::result::Result<(), String> {
+    for path in [
+        Some(data_dir),
+        Some(owner_dir),
+        Some(profiles_dir),
+        profile_dir,
+    ]
+    .into_iter()
+    .flatten()
+    {
         match std::fs::symlink_metadata(path) {
-            Ok(metadata) if metadata.file_type().is_symlink() => Err(format!(
-                "error=invalid_argument message=\"reserved browser path {} must not be a symlink\"",
-                path.display()
-            )),
-            Ok(_) => Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(format!("failed to inspect {}: {error}", path.display())),
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                return Err(format!(
+                    "error=invalid_argument message=\"reserved browser path {} must not be a symlink\"",
+                    path.display()
+                ));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("failed to inspect {}: {error}", path.display())),
         }
     }
-
-    reject_symlink(data_dir)?;
-    reject_symlink(owner_dir)?;
-    reject_symlink(profiles_dir)?;
-    if let Some(profile_dir) = profile_dir {
-        reject_symlink(profile_dir)?;
-    }
-
     Ok(())
 }
 
@@ -1346,7 +1495,7 @@ fn reject_browser_symlink(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn migrate_browser_profiles(squire_home: &Path) -> std::result::Result<(), String> {
+pub(crate) fn migrate_browser_profiles(squire_home: &Path) -> std::result::Result<(), String> {
     (|| -> Result<()> {
         let data = squire_home.join("plugin-data/browser");
         let browser = data.join(".browser");
@@ -1483,23 +1632,20 @@ fn remove_orphan_browser_data(
     squire_home: &Path,
     store: &crate::store::Store,
 ) -> std::result::Result<(), String> {
-    let installed = store
+    let (installed, initialized) = store
         .read_blocking(|db| {
-            Ok(db
+            let ids = db
                 .prepare("SELECT id FROM plugins")?
                 .query_map([], |r| r.get::<_, String>(0))?
-                .collect::<rusqlite::Result<Vec<_>>>()?)
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let init = !ids.is_empty()
+                || db
+                    .prepare("SELECT 1 FROM meta WHERE key='plugin_index_initialized'")?
+                    .exists([])?;
+            Ok((ids, init))
         })
         .map_err(|e| e.to_string())?;
-    if installed.is_empty()
-        && !store
-            .read_blocking(|db| {
-                Ok(db
-                    .prepare("SELECT 1 FROM meta WHERE key='plugin_index_initialized'")?
-                    .exists([])?)
-            })
-            .map_err(|e| e.to_string())?
-    {
+    if !initialized {
         return Ok(());
     }
     let data_root = squire_home.join("plugin-data");
@@ -1541,7 +1687,7 @@ fn remove_orphan_browser_data(
 /// current identity exactly matches the recorded value. A live PID whose
 /// identity cannot be read is left untouched and blocks startup rather than
 /// risking signaling a reused PID.
-fn sweep_legacy_runtime_files(squire_home: &Path) -> std::result::Result<(), String> {
+pub(crate) fn sweep_legacy_runtime_files(squire_home: &Path) -> std::result::Result<(), String> {
     let data_root = squire_home.join("plugin-data");
     let owners = match std::fs::read_dir(data_root) {
         Ok(owners) => owners,
@@ -1821,17 +1967,6 @@ pub(crate) fn system_process(pid: u32) -> Option<String> {
             .map(|exe| exe.display().to_string())
             .unwrap_or_default()
     ))
-}
-
-fn kill_supervisor_tree(pid: u32) {
-    #[cfg(windows)]
-    crate::wasm_processes::kill_tree_now(pid);
-    #[cfg(unix)]
-    {
-        // Walk the live parent/child tree instead of assuming Chromium remains
-        // in the supervisor's process group. Playwright may launch it detached.
-        kill_owned_process_tree(pid);
-    }
 }
 
 fn kill_owned_process_tree(pid: u32) {

@@ -1,35 +1,40 @@
 import { Cell, For, If } from "retend";
-import { useDocumentVisibility, useLiveDate } from "retend-utils/hooks";
+import { useDocumentVisibility } from "retend-utils/hooks";
 import { useRouteQuery } from "retend/router";
-import { Dialog } from "squire-ui";
 
+import { ConfirmDeleteDialog } from "@/components/ui/ConfirmDeleteDialog/ConfirmDeleteDialog";
 import { deleteConnectionThread } from "@/platform/desktopClient";
-import {
-  MAX_CONNECTION_ROWS,
-  CONNECTION_PAGE_SIZE,
-  useActivity,
-  type Thread,
-} from "@/scopes/ActivityScope";
-import { useBrowserPresence } from "@/scopes/BrowserPresenceScope";
+import { LOCAL_DEVICE } from "@/platform/deviceScope";
+import { refreshIndex } from "@/platform/remoteIndex";
+import { threadKey, useActivity, type Thread } from "@/scopes/ActivityScope";
+import { useDevicePresence } from "@/scopes/BrowserPresenceScope";
+import { useVisibleClock } from "@/utils/hooks";
 import { errorMessage } from "@/utils/misc";
 
-import { ThreadDeleteDialog } from "./ThreadDeleteDialog";
 import { ThreadsOverview } from "./ThreadsOverview";
 
 import classes from "./Activity.module.css";
 
 /** A single ordered prefix of the history; refetching it preserves every row. */
 function useConnectionThreads() {
-  const { threads, limit, refresh } = useActivity();
+  const { threads, loadMore, refresh } = useActivity();
   const routeQuery = useRouteQuery();
   const documentIsVisible = useDocumentVisibility();
-  const liveTime = useLiveDate();
-  const presence = useBrowserPresence();
+  const liveTime = useVisibleClock(1_000);
+  const { presence } = useDevicePresence();
+  // Thread IDs are only unique on their own computer, so counts are keyed like rows.
   const browserCounts = Cell.derived(
-    () => new Map(presence.get().threads.map(({ id, count }) => [id, count])),
+    () =>
+      new Map(
+        [...presence.get()].flatMap(([device, known]) =>
+          known.threads.map(({ id, count }): [string, number] => [`${device}/${id}`, count]),
+        ),
+      ),
   );
   const deleted = Cell.source(new Set<string>());
   const deleteTarget = Cell.source<Thread | null>(null);
+  const expanded = new Set<string>();
+  const frozenOrder = Cell.source<string[] | null>(null);
   const deleteOpen = Cell.derived(() => deleteTarget.get() !== null);
   // Use the shared reactive clock; compare deadlines against monotonic time.
   const clock = Cell.derived(() => {
@@ -40,34 +45,57 @@ function useConnectionThreads() {
   const rows = Cell.derivedAsync(async (get) => {
     const page = await get(threads);
     const removed = get(deleted);
-    return page.threads.filter((thread) => !removed.has(thread.id));
+    const order = get(frozenOrder);
+    const visible = page.threads.filter((thread) => !removed.has(threadKey(thread)));
+    if (order === null) return visible;
+    const positions = new Map(order.map((key, index) => [key, index]));
+    return visible.sort(
+      (a, b) =>
+        (positions.get(threadKey(a)) ?? order.length) -
+        (positions.get(threadKey(b)) ?? order.length),
+    );
   });
-  const hasMore = Cell.derivedAsync(async (get) => {
-    const page = await get(threads);
-    return page.threads.length < page.total && page.threads.length < MAX_CONNECTION_ROWS;
-  });
+  const setExpanded = async (key: string, open: boolean) => {
+    if (open) {
+      if (expanded.size === 0) frozenOrder.set((await rows.get()).map(threadKey));
+      expanded.add(key);
+    } else {
+      expanded.delete(key);
+      if (expanded.size === 0) frozenOrder.set(null);
+    }
+  };
+  const more = Cell.derivedAsync(async (get) => (await get(threads)).loadMore);
+  const hasMore = Cell.derivedAsync(async (get) => (await get(more)) !== null);
   const loading = threads.pending;
   const error = Cell.derived(() => {
     const cause = threads.error.get();
     return cause === null ? null : errorMessage(cause);
   });
-  const showMore = () => {
-    if (!loading.get())
-      limit.set(Math.min(MAX_CONNECTION_ROWS, limit.get() + CONNECTION_PAGE_SIZE));
+  const showMore = async () => {
+    if (loading.get()) return;
+    try {
+      const source = await more.get();
+      if (source !== null) loadMore(source);
+    } catch {
+      // The list could not be read; its error is shown beside this button.
+    }
   };
 
   // Revalidate when returning to the app, in case activity events were missed.
   documentIsVisible.listen((visible) => {
-    if (visible) refresh();
+    if (visible === "visible") refresh();
   });
 
   const deletion = Cell.task(async (target: Thread) => {
-    await deleteConnectionThread(target.id);
-    deleted.set(new Set([...deleted.get(), target.id]));
+    await deleteConnectionThread(target.device, target.id);
+    await setExpanded(threadKey(target), false);
+    deleted.set(new Set([...deleted.get(), threadKey(target)]));
+    // Another computer's thread leaves the index when its computer is next read: read it now.
+    if (target.device !== LOCAL_DEVICE) void refreshIndex(target.device).catch(() => {});
     refresh();
     deleteTarget.set(null);
     if (routeQuery.get("entry").get() === target.id) {
-      void routeQuery.delete("entry");
+      void routeQuery.delete("entry", "device");
     }
   });
   const deleteBusy = deletion.pending;
@@ -97,6 +125,7 @@ function useConnectionThreads() {
     error,
     showMore,
     requestDelete,
+    setExpanded,
     deleteTarget,
     deleteOpen,
     deleteBusy,
@@ -108,14 +137,20 @@ function useConnectionThreads() {
 
 export function ThreadList() {
   const state = useConnectionThreads();
+  const handleDeleteOpenChange = (next: boolean) => {
+    if (!next) state.cancelDelete();
+  };
+  const handleConfirmDelete = () => void state.confirmDelete();
   return (
     <>
-      <ul class={classes.threadList} aria-label="External agent threads" aria-busy={state.loading}>
+      <ul aria-label="External agent threads" aria-busy={state.loading} class={classes.threadList}>
         {For(
           state.rows,
           (item) => {
+            const key = threadKey(item);
             const thread = Cell.derivedAsync(async (get) => {
-              return (await get(state.rows)).find((entry) => entry.id === item.id) ?? item;
+              const rows = await get(state.rows);
+              return rows.find((entry) => threadKey(entry) === key) ?? item;
             });
             return (
               <ThreadsOverview
@@ -123,17 +158,18 @@ export function ThreadList() {
                 clock={state.clock}
                 browserCounts={state.browserCounts}
                 onDeleteRequest={state.requestDelete}
+                onExpandedChange={(open) => state.setExpanded(key, open)}
               />
             );
           },
-          { key: "id" },
+          { key: threadKey },
         )}
         {If(state.hasMore, () => (
           <li class={classes.seeOlder}>
             <button
               type="button"
-              class={classes.olderLink}
               disabled={state.loading}
+              class={classes.olderLink}
               onClick={state.showMore}
             >
               {If(state.loading, { true: () => "Loading…", false: () => "Show more" })}
@@ -147,23 +183,17 @@ export function ThreadList() {
         ))}
       </ul>
       {If(state.deleteTarget, (target) => (
-        <Dialog
+        <ConfirmDeleteDialog
           id="delete-connection-thread"
           open={state.deleteOpen}
-          onOpenChange={(next) => {
-            if (!next) state.cancelDelete();
-          }}
-        >
-          <Dialog.Content size="medium" ariaLabel="Delete thread">
-            <ThreadDeleteDialog
-              title={target.title}
-              busy={state.deleteBusy}
-              error={state.deleteError}
-              onCancel={state.cancelDelete}
-              onConfirm={state.confirmDelete}
-            />
-          </Dialog.Content>
-        </Dialog>
+          title="Delete thread?"
+          message={`“${target.title}” and its recorded tool calls will be permanently removed.`}
+          busy={state.deleteBusy}
+          error={state.deleteError}
+          onOpenChange={handleDeleteOpenChange}
+          onCancel={state.cancelDelete}
+          onConfirm={handleConfirmDelete}
+        />
       ))}
     </>
   );

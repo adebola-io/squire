@@ -2,10 +2,10 @@ import { Cell, If } from "retend";
 import { Icon } from "squire-ui";
 
 import type { ModelInfo } from "@/platform/desktopClient";
-import { useChat } from "@/scopes/ChatScope";
 
 import { InstantSwitch } from "./InstantSwitch";
 import { formatTokens, modelName, saveSwitch, type CommonCapabilities } from "./modelStore";
+import { useSettings } from "./SettingsScope";
 
 import classes from "./Providers.module.css";
 
@@ -23,7 +23,7 @@ interface ModelRowProps {
 /** Model summary row with a picker-visibility toggle and a settings-dialog trigger. */
 export function ModelRow(props: ModelRowProps) {
   const { profileId, initial, rows, common, onOpen, onSaved } = props;
-  const { refreshProviders } = useChat();
+  const { device, refreshProviders } = useSettings();
   const model = Cell.derived(() => {
     const current = rows.get().find((candidate) => {
       return candidate.id === initial.id;
@@ -53,27 +53,27 @@ export function ModelRow(props: ModelRowProps) {
     onOpen(model.get().id, event.currentTarget as HTMLElement);
   };
   const savePicker = async (next: boolean) => {
-    const saved = await saveSwitch(profileId, model.get(), { hidden: !next });
+    const saved = await saveSwitch(device.get(), profileId, model.get(), { hidden: !next });
     onSaved(saved);
     refreshProviders();
   };
 
   return (
-    <li class={classes.modelItem} data-model-id={id}>
+    <li data-model-id={id} class={classes.modelItem}>
       <button
         type="button"
-        class={classes.modelRow}
         aria-haspopup="dialog"
         title={settingsTitle}
+        class={classes.modelRow}
         onClick={open}
       >
         <span class={classes.modelText}>
-          <span class={classes.modelName} title={name}>
+          <span title={name} class={classes.modelName}>
             {name}
           </span>
           {If(subtitle, (value) => {
             return (
-              <span class={classes.modelId} title={value}>
+              <span title={value} class={classes.modelId}>
                 {value}
               </span>
             );
@@ -106,12 +106,12 @@ export function ModelTraits(props: ModelTraitsProps) {
 
   return (
     <span class={classes.chips}>
-      <span class={classes.chip} title="Context window, in tokens">
+      <span title="Context window, in tokens" class={classes.chip}>
         {context}
       </span>
       {If(tools, () => {
         return (
-          <span class={classes.chip} title="Tool use">
+          <span title="Tool use" class={classes.chip}>
             <Icon name="bolt" aria-hidden="true" />
             Tools
           </span>
@@ -119,7 +119,7 @@ export function ModelTraits(props: ModelTraitsProps) {
       })}
       {If(vision, () => {
         return (
-          <span class={classes.chip} title="Image input">
+          <span title="Image input" class={classes.chip}>
             <Icon name="eye" aria-hidden="true" />
             Vision
           </span>

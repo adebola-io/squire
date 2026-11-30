@@ -143,11 +143,13 @@ pub enum ModelEvent {
 }
 
 /// An error from the provider's HTTP API, kept structured so callers can
-/// tell transient failures (429, 5xx) from permanent ones.
+/// tell transient failures (408, 425, 429, 5xx) from permanent ones.
 #[derive(Debug)]
 pub struct ProviderHttpError {
     pub status: u16,
     pub body: String,
+    pub retryable: bool,
+    pub retry_after: Option<std::time::Duration>,
 }
 
 impl std::fmt::Display for ProviderHttpError {
@@ -157,6 +159,90 @@ impl std::fmt::Display for ProviderHttpError {
 }
 
 impl std::error::Error for ProviderHttpError {}
+
+/// The provider stream closed without sending a terminal completion event.
+#[derive(Debug)]
+pub struct PrematureStreamEnd;
+
+impl std::fmt::Display for PrematureStreamEnd {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Provider stream ended before the model finished its response")
+    }
+}
+
+impl std::error::Error for PrematureStreamEnd {}
+
+/// Retry metadata for a transient provider failure.
+#[derive(Clone, Copy, Debug)]
+pub struct RetryHint {
+    pub retry_after: Option<std::time::Duration>,
+}
+
+/// Parses `retry-after-ms` or `retry-after` (seconds or RFC 7231 HTTP-date)
+/// from provider response headers.
+pub fn parse_retry_after(headers: &reqwest::header::HeaderMap) -> Option<std::time::Duration> {
+    if let Some(ms) = headers
+        .get("retry-after-ms")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u64>().ok())
+    {
+        return Some(std::time::Duration::from_millis(ms));
+    }
+    let raw = headers
+        .get(reqwest::header::RETRY_AFTER)?
+        .to_str()
+        .ok()?
+        .trim();
+    if let Ok(secs) = raw.parse::<u64>() {
+        return Some(std::time::Duration::from_secs(secs));
+    }
+    if let Ok(secs) = raw.parse::<f64>() {
+        return std::time::Duration::try_from_secs_f64(secs).ok();
+    }
+    if let Ok(date) = chrono::DateTime::parse_from_rfc2822(raw) {
+        let delta = date
+            .with_timezone(&chrono::Utc)
+            .signed_duration_since(chrono::Utc::now());
+        return Some(delta.to_std().unwrap_or(std::time::Duration::ZERO));
+    }
+    None
+}
+
+/// Returns retry metadata when `error` is a transient transport, stream,
+/// rate-limit, or server failure worth retrying.
+pub fn retry_hint(error: &anyhow::Error) -> Option<RetryHint> {
+    for cause in error.chain() {
+        if let Some(http) = cause.downcast_ref::<ProviderHttpError>() {
+            return http.retryable.then_some(RetryHint {
+                retry_after: http.retry_after,
+            });
+        }
+        if let Some(provider) = cause.downcast_ref::<rig_core::error::ProviderError>() {
+            if !provider.is_retryable() {
+                return None;
+            }
+            let retry_after = provider
+                .provider_response()
+                .and_then(|reply| reply.headers.as_ref())
+                .and_then(parse_retry_after);
+            return Some(RetryHint { retry_after });
+        }
+        if cause.downcast_ref::<PrematureStreamEnd>().is_some() {
+            return Some(RetryHint { retry_after: None });
+        }
+        if let Some(reqwest_err) = cause.downcast_ref::<reqwest::Error>() {
+            let retryable = reqwest_err.is_connect()
+                || reqwest_err.is_timeout()
+                || reqwest_err.is_body()
+                || reqwest_err.is_request()
+                || reqwest_err
+                    .status()
+                    .is_some_and(|s| rig_core::error::retryable_status(Some(s.as_u16())));
+            return retryable.then_some(RetryHint { retry_after: None });
+        }
+    }
+    None
+}
 
 pub type ModelStream = BoxStream<'static, Result<ModelEvent>>;
 

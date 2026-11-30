@@ -2,6 +2,12 @@ import { Menu } from "innate-ui";
 import { Cell, For, If } from "retend";
 import { Icon } from "squire-ui";
 
+import { ErrorToast } from "@/components/ui/ErrorToast";
+import {
+  OptionsMenuContent,
+  OptionsMenuLabel,
+  OptionsMenuRadioItem,
+} from "@/components/ui/OptionsMenu";
 import { saveModelPrefs } from "@/platform/desktopClient";
 import { useChat } from "@/scopes/ChatScope";
 
@@ -17,24 +23,31 @@ import classes from "./Chat.module.css";
 
 interface ModelPickerReasoningProps {
   onSelect?: () => void;
+  open: Cell<boolean>;
+  onOpenChange: (open: boolean) => void;
 }
 
 /** Reasoning-effort menu in the model-picker footer. */
 export function ModelPickerReasoning(props: ModelPickerReasoningProps) {
-  const { onSelect } = props;
-  const { selectedModel, modelDiscovery, nativeOptions, busy, snapshot } = useChat();
-  const open = Cell.source(false);
+  const { onSelect, open, onOpenChange } = props;
+  const { activeDevice, selectedModel, modelDiscovery, nativeOptions, busy, snapshot } = useChat();
   const selected = useSelectedEffort();
 
   const save = Cell.task(async (next: Effort) => {
+    const device = activeDevice.get();
     const current = await selected.get();
-    if (current === null) return;
+    if (current === null || activeDevice.get() !== device) return;
     const options = withEffort(nativeOptions.get() ?? current.info.prefs.nativeOptions, next);
-    await saveModelPrefs(current.model, {
+    await saveModelPrefs(device, current.model, {
       ...current.info.prefs,
       nativeOptions: options,
     });
     const active = await selectedModel.get();
+    // A selection change while saving must not transfer options to another computer.
+    if (activeDevice.get() !== device) {
+      modelDiscovery.invalidate();
+      return;
+    }
     if (active?.profileId === current.model.profileId && active.modelId === current.model.modelId) {
       nativeOptions.set(options);
     }
@@ -51,27 +64,24 @@ export function ModelPickerReasoning(props: ModelPickerReasoningProps) {
     await save.runWith(next);
     if (save.error.get() === null) onSelect?.();
   };
+  const handleEffortChange = (effort: Effort) => {
+    void commit(effort);
+    onOpenChange(false);
+  };
 
   return If(selected, (current) => (
     <>
-      <Menu
-        open={open}
-        onOpenChange={(next) => {
-          open.set(next);
-        }}
-        side="left"
-        align="end"
-      >
+      <Menu open={open} side="left" align="end" onOpenChange={onOpenChange}>
         <Menu.Trigger>
           <button
             type="button"
-            class={classes.modelPickerReasoningTrigger}
             disabled={blocked}
             aria-busy={save.pending}
+            class={classes.modelPickerReasoningTrigger}
           >
             <Icon name="brain" aria-hidden="true" />
             <span>Effort</span>
-            <span class={classes.modelPickerReasoningValue} aria-live="polite">
+            <span aria-live="polite" class={classes.modelPickerReasoningValue}>
               {If(save.pending, {
                 true: () => "Saving…",
                 false: () => effortLabel(current.effort),
@@ -81,40 +91,30 @@ export function ModelPickerReasoning(props: ModelPickerReasoningProps) {
               true: () => (
                 <Icon
                   name="loading"
-                  class={classes.modelPickerReasoningSpinner}
                   aria-hidden="true"
+                  class={classes.modelPickerReasoningSpinner}
                 />
               ),
               false: () => (
-                <Icon name="caret" class={classes.modelPickerReasoningCaret} aria-hidden="true" />
+                <Icon name="caret" aria-hidden="true" class={classes.modelPickerReasoningCaret} />
               ),
             })}
           </button>
         </Menu.Trigger>
-        <Menu.Content class={classes.modelPickerReasoningMenu} aria-label="Reasoning effort">
-          <Menu.Label class={classes.reasoningHint}>
+        <OptionsMenuContent aria-label="Reasoning effort" class={classes.modelPickerReasoningMenu}>
+          <OptionsMenuLabel class={classes.reasoningHint}>
             More effort may help, but takes longer.
-          </Menu.Label>
-          <Menu.RadioGroup<Effort>
-            value={current.effort}
-            onChange={(effort) => {
-              void commit(effort);
-              open.set(false);
-            }}
-          >
+          </OptionsMenuLabel>
+          <Menu.RadioGroup<Effort> value={current.effort} onChange={handleEffortChange}>
             {For(current.supported, (level) => (
-              <Menu.RadioItem value={level} disabled={blocked}>
+              <OptionsMenuRadioItem value={level} disabled={blocked}>
                 {LABELS[level]}
-              </Menu.RadioItem>
+              </OptionsMenuRadioItem>
             ))}
           </Menu.RadioGroup>
-        </Menu.Content>
+        </OptionsMenuContent>
       </Menu>
-      {If(save.error, (failure) => (
-        <p class={classes.reasoningError} role="alert">
-          {failure.message}
-        </p>
-      ))}
+      <ErrorToast error={save.error} />
     </>
   ));
 }

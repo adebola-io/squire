@@ -17,6 +17,8 @@ export function PluginModalActions(props: PluginModalActionsProps) {
   const cancelDisabled = Cell.derived(() => isBusy.get() && step.get() !== "mcp-authorize");
   const idleLabel = Cell.derived(() => {
     switch (step.get()) {
+      case "devices":
+        return "Continue";
       case "secrets":
         return "Add all";
       case "mcp-authorize":
@@ -30,6 +32,8 @@ export function PluginModalActions(props: PluginModalActionsProps) {
   // Show progress in the active button label.
   const busyLabel = Cell.derived(() => {
     switch (step.get()) {
+      case "devices":
+        return "Continue";
       case "secrets":
         return "Installing…";
       case "mcp-authorize":
@@ -46,23 +50,23 @@ export function PluginModalActions(props: PluginModalActionsProps) {
     <div class={classes.modalActions}>
       <Button
         variant="outline"
-        class={classes.modalActionButton}
         type="button"
         disabled={cancelDisabled}
+        class={classes.modalActionButton}
         onClick={onCancel}
       >
         Cancel
       </Button>
       <Button
-        class={classes.modalActionButton}
         type="submit"
         disabled={isBusy}
         data-busy={isBusy}
         aria-busy={isBusy}
+        class={classes.modalActionButton}
       >
-        <span class={classes.modalActionContent} title={submitLabel}>
+        <span title={submitLabel} class={classes.modalActionContent}>
           {If(isBusy, () => (
-            <Loader class={classes.modalActionLoader} size="small" label={busyLabel} />
+            <Loader size="small" label={busyLabel} class={classes.modalActionLoader} />
           ))}
           <span>{submitLabel}</span>
         </span>

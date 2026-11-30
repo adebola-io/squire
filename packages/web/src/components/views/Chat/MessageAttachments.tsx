@@ -4,10 +4,13 @@ import { FadeScroll, Icon } from "squire-ui";
 import { useImageZoom, ZoomImage, zoomImageId } from "@/components/ui/ImageZoom/ImageZoom";
 import { blobAttachmentUrl } from "@/platform/desktopClient";
 import type { ConversationMessage } from "@/platform/desktopEvents";
+import { LOCAL_DEVICE, type DeviceId } from "@/platform/deviceScope";
+import { useChat } from "@/scopes/ChatScope";
 
 import classes from "./Chat.module.css";
 interface MessageAttachmentsProps {
   message: ConversationMessage;
+  device?: DeviceId;
 }
 
 interface MessageTileFileProps {
@@ -30,20 +33,25 @@ export function MessageTileFile(props: MessageTileFileProps) {
  * click on an image zooms it.
  */
 export function MessageAttachments(props: MessageAttachmentsProps) {
-  const { message } = props;
+  const { message, device: explicitDevice } = props;
   const openZoom = useImageZoom();
+  // The message's computer stores what was sent with it.
+  const { selected, attachmentPreviewUrl } = useChat();
+  const device = explicitDevice ?? selected.peek()?.device ?? LOCAL_DEVICE;
   const items = message.attachments.map((attachment) => {
     return {
       ...attachment,
       id: zoomImageId(),
-      url: blobAttachmentUrl(attachment.hash),
+      url:
+        attachmentPreviewUrl(message, attachment.index) ??
+        blobAttachmentUrl(device, attachment.hash),
       image: attachment.mimeType.startsWith("image/"),
     };
   });
   if (items.length === 0) return null;
   return (
     <FadeScroll direction="horizontal" class={classes.sentAttachmentScroll}>
-      <ul class={classes.messageAttachments} aria-label="Message attachments">
+      <ul aria-label="Message attachments" class={classes.messageAttachments}>
         {For(
           items,
           (attachment) => {
@@ -60,8 +68,8 @@ export function MessageAttachments(props: MessageAttachmentsProps) {
                   target="_blank"
                   rel="noopener noreferrer"
                   title={name}
-                  class={classes.messageTile}
                   data-image={image}
+                  class={classes.messageTile}
                   onClick={onClick}
                 >
                   {If(image, {

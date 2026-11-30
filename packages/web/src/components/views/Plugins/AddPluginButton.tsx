@@ -2,6 +2,7 @@ import { Menu } from "innate-ui";
 import { Cell, Switch } from "retend";
 import { Button, Dialog, Icon } from "squire-ui";
 
+import { OptionsMenuContent, OptionsMenuItem } from "@/components/ui/OptionsMenu";
 import { usePluginState } from "@/scopes/PluginScope";
 
 import { PluginModal, type PluginModalMode } from "./PluginModal";
@@ -22,8 +23,10 @@ export function AddPluginButton(props: AddPluginButtonProps) {
   const close = () => open.set(false);
 
   const openFlow = (nextMode: PluginModalMode) => {
-    mode.set(nextMode);
-    open.set(true);
+    Cell.batch(() => {
+      mode.set(nextMode);
+      open.set(true);
+    });
   };
 
   return (
@@ -31,29 +34,30 @@ export function AddPluginButton(props: AddPluginButtonProps) {
       <div class={classes.addPluginMenu}>
         <Menu align="end">
           <Menu.Trigger>
-            <Button variant="outline" class={[classes.addPluginTrigger, className]} type="button">
-              <span>{label}</span>
-              <Icon name="caret" aria-hidden="true" />
+            <Button type="button" aria-label={label} class={[classes.addPluginTrigger, className]}>
+              <span class={classes.addPluginLabel}>{label}</span>
+              <Icon name="caret" aria-hidden="true" class={classes.addPluginCaret} />
+              <Icon name="plus" aria-hidden="true" class={classes.addPluginPlus} />
             </Button>
           </Menu.Trigger>
-          <Menu.Content>
-            <Menu.Item onClick={() => openFlow("mcp")}>
+          <OptionsMenuContent aria-label={label}>
+            <OptionsMenuItem onClick={() => openFlow("mcp")}>
               <Menu.Item.Start>
                 <Icon name="mcp" aria-hidden="true" />
               </Menu.Item.Start>
               Add MCP connector
-            </Menu.Item>
-            <Menu.Item onClick={() => openFlow("package")}>
+            </OptionsMenuItem>
+            <OptionsMenuItem onClick={() => openFlow("package")}>
               <Menu.Item.Start>
                 <Icon name="upload" aria-hidden="true" />
               </Menu.Item.Start>
               Import ZIP file
-            </Menu.Item>
-          </Menu.Content>
+            </OptionsMenuItem>
+          </OptionsMenuContent>
         </Menu>
       </div>
       <Dialog id={dialogId} open={open} onOpenChange={(nextOpen) => open.set(nextOpen)}>
-        <Dialog.Content size="larger" class={classes.addPluginDialog} ariaLabel="Add plugins">
+        <Dialog.Content size="larger" ariaLabel="Add plugins" class={classes.addPluginDialog}>
           {Switch(mode, {
             package: () => <PluginModal mode="package" onCancel={close} onInstalled={revalidate} />,
             mcp: () => <PluginModal mode="mcp" onCancel={close} onInstalled={revalidate} />,

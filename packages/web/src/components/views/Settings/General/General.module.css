@@ -40,21 +40,4 @@
   margin-inline-start: auto;
   inline-size: calc(var(--squire-space-17) * 1.25);
   max-inline-size: 100%;
-
-  & select {
-    inline-size: 100%;
-    min-block-size: var(--squire-target-min);
-    padding: var(--squire-space-1) var(--squire-space-2);
-    background: var(--foreground);
-    border: var(--squire-surface-stroke) solid var(--fainter-stroke);
-    border-radius: var(--squire-round-sm);
-    color: var(--base);
-    font: var(--text-body);
-    cursor: pointer;
-  }
-
-  & select:focus-visible {
-    outline: var(--squire-focus-ring);
-    outline-offset: var(--squire-space-quarter);
-  }
 }

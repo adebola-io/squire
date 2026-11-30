@@ -6,6 +6,7 @@ import type { ModelRef } from "@/platform/desktopEvents";
 import { useChat } from "@/scopes/ChatScope";
 
 import { modelIcon } from "./modelIcon";
+import type { ModelSource } from "./modelSource";
 
 /** Tracked getter supplied by an async derived cell. */
 type Track = <T>(cell: Cell<T | Promise<T>>) => T | Promise<T>;
@@ -19,8 +20,8 @@ function usable(ref: ModelRef | null): ModelRef | null {
 }
 
 /** Resolve the model-family icon, then provider icon, then the supplied fallback. */
-export function useModelMark(read: ModelRead, fallback: IconName) {
-  const { providers } = useChat();
+export function useModelMark(read: ModelRead, fallback: IconName, source?: ModelSource) {
+  const { providers } = source ?? useChat();
   return Cell.derivedAsync(async (get) => {
     const current = usable(await read(get));
     if (current === null) return fallback;
@@ -40,8 +41,8 @@ export function useModelMark(read: ModelRead, fallback: IconName) {
  * Resolve the alias, catalog name, or model ID, in that order. Use the fallback when no model
  * is selected.
  */
-export function useModelName(read: ModelRead, fallback: string) {
-  const { modelDiscovery } = useChat();
+export function useModelName(read: ModelRead, fallback: string, source?: ModelSource) {
+  const { modelDiscovery } = source ?? useChat();
   return Cell.derivedAsync(async (get) => {
     const current = usable(await read(get));
     if (current === null) return fallback;

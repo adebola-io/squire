@@ -30,7 +30,7 @@ export function RemoteActions(props: RemoteActionsProps) {
     <>
       {If(connecting, () => (
         <>
-          <div class={classes.progress} role="progressbar" aria-label="Connecting" />
+          <div role="progressbar" aria-label="Connecting" class={classes.progress} />
           <div class={classes.foot}>
             <span>{attempt}</span>
             <button type="button" class={classes.footAction} onClick={cancel}>
@@ -58,7 +58,7 @@ export function RemoteActions(props: RemoteActionsProps) {
       ))}
       {If(incompatible, () => (
         <div class={classes.actions}>
-          <a class={classes.linkButton} href={UPDATE_URL} target="_blank" rel="noopener">
+          <a href={UPDATE_URL} target="_blank" rel="noopener" class={classes.linkButton}>
             How to update
           </a>
         </div>

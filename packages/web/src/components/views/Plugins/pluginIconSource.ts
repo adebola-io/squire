@@ -29,20 +29,6 @@ export function iconProblem(type: string, bytes: number) {
   return null;
 }
 
-/** Read a blob as a base64 data URI. */
-export function readDataUrl(blob: Blob) {
-  return new Promise<string>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      resolve(String(reader.result));
-    };
-    reader.onerror = () => {
-      reject(reader.error ?? new Error("The image could not be read."));
-    };
-    reader.readAsDataURL(blob);
-  });
-}
-
 /** Add a missing SVG namespace to pasted markup so it renders as an image. */
 export function svgBlob(markup: string) {
   const text = markup.trim();

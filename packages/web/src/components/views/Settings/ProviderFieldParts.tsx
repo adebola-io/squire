@@ -1,15 +1,19 @@
-import { Cell, If, type SourceCell } from "retend";
+import { Cell, If } from "retend";
+import { Field, Input } from "squire-ui";
 
 import { AppLink } from "@/components/ui/AppLink";
-import { useChat } from "@/scopes/ChatScope";
+
+import { providerPath } from "./settingsDevice";
+import { useSettings } from "./SettingsScope";
 
 import classes from "./Providers.module.css";
 
 interface CheckedFieldProps {
   id: string;
   label: string;
-  value: SourceCell<string>;
+  value: Cell<string>;
   error: Cell<string | null>;
+  onValueChange: (value: string) => void;
   onCheck: () => boolean;
   placeholder: string;
   type?: "text" | "url";
@@ -17,39 +21,28 @@ interface CheckedFieldProps {
 
 /** Required text input with validation on blur. */
 export function CheckedField(props: CheckedFieldProps) {
-  const { id, label, value, error, onCheck, placeholder, type = "text" } = props;
-  const errorId = `${id}-error`;
+  const { id, label, value, error, onValueChange, onCheck, placeholder, type = "text" } = props;
   const invalid = Cell.derived(() => {
     return error.get() !== null;
   });
-  const setValue = (event: Event) => {
-    value.set((event.currentTarget as HTMLInputElement).value);
-  };
   const check = () => {
     onCheck();
   };
 
   return (
-    <label class={classes.field}>
-      <span class={classes.fieldLabel}>{label}</span>
-      <input
-        id={id}
-        class={classes.input}
+    <Field id={id} invalid={invalid} class={classes.field}>
+      <Field.Label class={classes.fieldLabel}>{label}</Field.Label>
+      <Input
         type={type}
         value={value}
         required
-        aria-invalid={invalid}
-        aria-describedby={errorId}
         placeholder={placeholder}
-        onInput={setValue}
+        class={classes.input}
+        onChange={onValueChange}
         onBlur={check}
       />
-      <span id={errorId} class={classes.fieldError} role="alert">
-        {If(error, (message) => {
-          return message;
-        })}
-      </span>
-    </label>
+      <Field.ErrorMessage class={classes.fieldError}>{error}</Field.ErrorMessage>
+    </Field>
   );
 }
 
@@ -63,17 +56,20 @@ interface BuiltinHintProps {
  */
 export function BuiltinHint(props: BuiltinHintProps) {
   const { kind } = props;
-  const { providers } = useChat();
+  const { device, providers } = useSettings();
   const match = Cell.derivedAsync(async (get) => {
     const chosen = get(kind);
+    const target = get(device);
     const found = (await get(providers)).profiles.find((profile) => {
       return profile.builtin && profile.kind === chosen;
     });
-    return found ?? null;
+    // The link names the chosen computer, and opens that provider's connection tab.
+    return found === undefined
+      ? null
+      : { profile: found, href: providerPath(found.id, target, "connection") };
   });
 
-  return If(match, (profile) => {
-    const href = `/settings/providers/${encodeURIComponent(profile.id)}?tab=connection`;
+  return If(match, ({ profile, href }) => {
     return (
       <p class={classes.fieldHint}>
         {profile.displayName} is already in your providers.{" "}

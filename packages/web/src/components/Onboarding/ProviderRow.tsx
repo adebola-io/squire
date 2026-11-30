@@ -36,19 +36,19 @@ export function ProviderRow(props: ProviderRowProps) {
   return (
     <li>
       <button type="button" onClick={select}>
-        <span class={classes.customMark} aria-hidden="true">
+        <span aria-hidden="true" class={classes.customMark}>
           {mark}
         </span>
         <span class={classes.rowText}>
           <strong>{profile.displayName}</strong>
           <span>{description}</span>
         </span>
-        <span class={classes.rowAction} data-connected={connected}>
+        <span data-connected={connected} class={classes.rowAction}>
           {If(connected, () => (
             <Icon name="checkmark" aria-hidden="true" />
           ))}
           {action}
-          <Icon name="caret" class={classes.rowCaret} aria-hidden="true" />
+          <Icon name="caret" aria-hidden="true" class={classes.rowCaret} />
         </span>
       </button>
     </li>

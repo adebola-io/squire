@@ -3,7 +3,7 @@ import type { JSX } from "retend/jsx-runtime";
 import { Icon } from "squire-ui";
 
 import type { ConversationMessage } from "@/platform/desktopEvents";
-import { useChat } from "@/scopes/ChatScope";
+import { isOptimisticMessage, useChat } from "@/scopes/ChatScope";
 
 import { messageText } from "./chatModel";
 import { CopyButton } from "./CopyButton";
@@ -35,7 +35,8 @@ function useMessageActions(props: UserMessageProps) {
     return snapshot.get() !== null && notRunning.get() && message.get().editable;
   });
   const canBranch = Cell.derived(() => {
-    return !queued && notRunning.get();
+    // An unconfirmed message has no server ID to branch from.
+    return !queued && notRunning.get() && !isOptimisticMessage(message.get());
   });
   const slots = Cell.derived(() => {
     const current = message.get();
@@ -46,8 +47,13 @@ function useMessageActions(props: UserMessageProps) {
   let returnFocus = false;
 
   const startEdit = () => {
-    draft.set(messageText(message.get()));
-    editing.set(true);
+    Cell.batch(() => {
+      draft.set(messageText(message.get()));
+      editing.set(true);
+    });
+  };
+  const updateDraft = (value: string) => {
+    draft.set(value);
   };
   const cancelEdit = () => {
     returnFocus = true;
@@ -85,6 +91,7 @@ function useMessageActions(props: UserMessageProps) {
     canBranch,
     slots,
     startEdit,
+    updateDraft,
     cancelEdit,
     save,
     branchHere,
@@ -110,10 +117,10 @@ export function UserMessage(props: UserMessageProps) {
 
   return (
     <div
-      class={classes.userMessage}
       data-user-id={messageId}
       data-editing={editing}
       data-queued={queued}
+      class={classes.userMessage}
     >
       {For(
         slots,
@@ -129,6 +136,7 @@ export function UserMessage(props: UserMessageProps) {
               draft={draft}
               busy={busy}
               submitLabel={submitLabel}
+              onDraftChange={actions.updateDraft}
               onSave={actions.save}
               onCancel={actions.cancelEdit}
             />
@@ -140,7 +148,8 @@ export function UserMessage(props: UserMessageProps) {
               {For(
                 slots,
                 ({ current }) => {
-                  return <UserBubble text={messageText(current)} />;
+                  const text = messageText(current);
+                  return text.trim() === "" ? null : <UserBubble text={text} />;
                 },
                 { key: "key" },
               )}
@@ -151,11 +160,11 @@ export function UserMessage(props: UserMessageProps) {
                     <button
                       ref={actions.editRef}
                       type="button"
-                      class={classes.actionButton}
                       disabled={busy}
-                      onClick={actions.startEdit}
                       title="Edit message"
                       aria-label="Edit message"
+                      class={classes.actionButton}
+                      onClick={actions.startEdit}
                     >
                       <Icon name="edit" aria-hidden="true" />
                     </button>
@@ -165,11 +174,11 @@ export function UserMessage(props: UserMessageProps) {
                   return (
                     <button
                       type="button"
-                      class={classes.actionButton}
                       disabled={busy}
-                      onClick={actions.branchHere}
                       title="Branch into a new chat from this message"
                       aria-label="Branch into a new chat from this message"
+                      class={classes.actionButton}
+                      onClick={actions.branchHere}
                     >
                       <Icon name="branch" aria-hidden="true" />
                     </button>

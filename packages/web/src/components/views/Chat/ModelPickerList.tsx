@@ -17,7 +17,7 @@ export function ModelPickerList(props: ModelPickerListProps) {
   const { picker } = props;
   return (
     <>
-      <ul class={classes.modelPickerGroups} aria-label="Models">
+      <ul aria-label="Models" class={classes.modelPickerGroups}>
         {For(
           picker.groups,
           (group) => (
@@ -59,18 +59,18 @@ function ProviderSection(props: ProviderSectionProps) {
   const error = Cell.derivedAsync(async (get) => (await get(live)).error);
   return (
     <li class={classes.modelPickerGroup}>
-      <h3 id={headingId} class={classes.modelPickerGroupHeading} title={group.name}>
+      <h3 id={headingId} title={group.name} class={classes.modelPickerGroupHeading}>
         {group.name}
       </h3>
       {If(error, (failure) => (
-        <div class={classes.modelPickerError} role="alert">
+        <div role="alert" class={classes.modelPickerError}>
           <p>{failure.message}</p>
           <Button type="button" variant="ghost" onClick={() => picker.retry(group.profileId)}>
             Retry discovery
           </Button>
         </div>
       ))}
-      <ul class={classes.modelPickerList} aria-labelledby={headingId}>
+      <ul aria-labelledby={headingId} class={classes.modelPickerList}>
         {For(
           rows,
           (model) => {
@@ -90,10 +90,10 @@ function ProviderSection(props: ProviderSectionProps) {
                 <Button
                   type="button"
                   variant="ghost"
-                  class={classes.modelPickerRow}
                   disabled={blocked}
                   aria-pressed={selected}
                   title={model.id}
+                  class={classes.modelPickerRow}
                   onClick={() => picker.chooseModel(model.profileId, model.id)}
                 >
                   <Icon name={model.icon} aria-hidden="true" />

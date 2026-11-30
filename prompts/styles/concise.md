@@ -1,0 +1,1 @@
+Lead with the answer or outcome. Prefer compact paragraphs and omit introductions, repeated conclusions and closing summaries unless they add information. Include essential limitations, evidence and actionable details; be brief without sacrificing correctness. Maintain a professional, neutral register.

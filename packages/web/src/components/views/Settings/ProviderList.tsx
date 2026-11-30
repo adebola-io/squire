@@ -3,10 +3,11 @@ import { Button, Icon } from "squire-ui";
 
 import { AppLink } from "@/components/ui/AppLink";
 import type { DesktopProviderProfile } from "@/platform/desktopClient";
-import { useChat } from "@/scopes/ChatScope";
 
 import { AddProvider } from "./AddProvider";
 import { ProviderMark } from "./ProviderMark";
+import { providerPath } from "./settingsDevice";
+import { useSettings } from "./SettingsScope";
 
 import classes from "./Providers.module.css";
 
@@ -15,24 +16,22 @@ export function isConnected(profile: DesktopProviderProfile) {
   return !profile.builtin || profile.configured;
 }
 
-export function providerPath(id: string) {
-  return `/settings/providers/${encodeURIComponent(id)}`;
-}
-
 interface ProviderRowProps {
   profile: DesktopProviderProfile;
+  /** The provider's page on the chosen computer. */
+  href: string;
 }
 
 function ProviderRow(props: ProviderRowProps) {
-  const { profile } = props;
+  const { profile, href } = props;
   return (
     <li>
-      <AppLink href={providerPath(profile.id)} class={classes.providerRow}>
+      <AppLink href={href} class={classes.providerRow}>
         <ProviderMark icon={profile.icon} name={profile.displayName} />
-        <span class={classes.cardName} title={profile.displayName}>
+        <span title={profile.displayName} class={classes.cardName}>
           {profile.displayName}
         </span>
-        <Icon name="caret" class={classes.rowCaret} aria-hidden="true" />
+        <Icon name="caret" aria-hidden="true" class={classes.rowCaret} />
       </AppLink>
     </li>
   );
@@ -47,23 +46,34 @@ interface ProviderGroupProps {
 
 function ProviderGroup(props: ProviderGroupProps) {
   const { id, heading, hint, profiles } = props;
+  const { device } = useSettings();
   const hasAny = Cell.derivedAsync(async (get) => {
     return (await get(profiles)).length > 0;
   });
+  // Each row's link names the chosen computer, so it is built with the list, and the key names
+  // the computer too: a row drawn for one computer is never reused, link and all, for another.
+  const rows = Cell.derivedAsync(async (get) => {
+    const target = get(device);
+    return (await get(profiles)).map((profile) => ({
+      key: `${target}/${profile.id}`,
+      profile,
+      href: providerPath(profile.id, target),
+    }));
+  });
   return If(hasAny, () => {
     return (
-      <section class={classes.providerGroup} aria-labelledby={id}>
+      <section aria-labelledby={id} class={classes.providerGroup}>
         <header class={classes.sectionHeader}>
           <h2 id={id}>{heading}</h2>
           <p>{hint}</p>
         </header>
         <ul class={classes.providerList}>
           {For(
-            profiles,
-            (profile) => {
-              return <ProviderRow profile={profile} />;
+            rows,
+            ({ profile, href }) => {
+              return <ProviderRow profile={profile} href={href} />;
             },
-            { key: "id" },
+            { key: "key" },
           )}
         </ul>
       </section>
@@ -73,7 +83,7 @@ function ProviderGroup(props: ProviderGroupProps) {
 
 /** Group configured providers before providers that still need credentials. */
 export function ProviderList() {
-  const { providers, refreshProviders } = useChat();
+  const { providers, refreshProviders, failure } = useSettings();
   const profiles = Cell.derivedAsync(async (get) => {
     return (await get(providers)).profiles;
   });
@@ -89,20 +99,21 @@ export function ProviderList() {
     return !get(providers.pending) && (await get(connected)).length === 0;
   });
   const providersError = Cell.derived(() => {
-    return providers.error.get();
+    const cause = providers.error.get();
+    return cause === null ? null : failure(cause);
   });
 
   return (
-    <section class={classes.page} aria-busy={providers.pending}>
+    <section aria-busy={providers.pending} class={classes.page}>
       <div class={classes.content}>
         <header class={classes.pageHeader}>
           <h1 class={classes.pageTitle}>Providers</h1>
           <AddProvider />
         </header>
-        {If(providersError, (error) => {
+        {If(providersError, (message) => {
           return (
-            <div class={classes.notice} role="alert">
-              <p title={error.message}>Couldn't load providers: {error.message}</p>
+            <div role="alert" class={classes.notice}>
+              <p title={message}>Couldn't load providers: {message}</p>
               <Button variant="outline" onClick={refreshProviders}>
                 Retry
               </Button>

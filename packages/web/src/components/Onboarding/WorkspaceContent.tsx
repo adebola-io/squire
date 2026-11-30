@@ -1,6 +1,7 @@
 import { Await, Cell, For, If } from "retend";
 import { Button, Icon } from "squire-ui";
 
+import { ErrorToast } from "@/components/ui/ErrorToast";
 import { AddWorkspaceButton } from "@/components/views/Workspaces/AddWorkspaceButton";
 import { useWorkspaceState } from "@/scopes/WorkspaceScope";
 import { pathBasename } from "@/utils/misc";
@@ -33,11 +34,7 @@ export function WorkspaceContent(props: StepProps) {
         Squire reads and edits inside these folders, and nothing outside them.
         {If(summary, (text) => ` ${text}`)}
       </p>
-      {If(error, (text) => (
-        <p class={classes.error} role="alert">
-          {text}
-        </p>
-      ))}
+      <ErrorToast error={error} />
       <Await fallback={<p role="status">Loading workspaces…</p>}>
         {If(empty, {
           true: () => (
@@ -76,7 +73,7 @@ export function WorkspaceContent(props: StepProps) {
           Retry loading folders
         </Button>
       ))}
-      <AddWorkspaceButton class={classes.addFolder} showIcon label="Add a folder" />
+      <AddWorkspaceButton showIcon label="Add a folder" class={classes.addFolder} />
       <div class={classes.actions}>
         <Button variant="outline" onClick={next}>
           Skip

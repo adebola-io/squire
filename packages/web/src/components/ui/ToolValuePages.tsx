@@ -23,7 +23,7 @@ export function valuePages<T>(
   const nextDisabled = Cell.derived(() => page.get() + 1 >= count);
   const position = Cell.derived(() => `${page.get() + 1} of ${count}`);
   const controls = If(count > 1, () => (
-    <nav class={classes.pages} aria-label={label}>
+    <nav aria-label={label} class={classes.pages}>
       <button type="button" disabled={previousDisabled} onClick={() => page.set(page.get() - 1)}>
         Previous
       </button>

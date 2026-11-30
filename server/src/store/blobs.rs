@@ -1,5 +1,5 @@
-//! Content-addressed disk bytes. The SQLite attachment tables own references;
-//! adding/removing an attachment row updates the count via schema triggers.
+//! Content-addressed disk bytes. Attachment rows determine blob reachability.
+//! The single writer stores a blob and its references transactionally.
 use super::Store;
 use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Transaction};
@@ -31,7 +31,10 @@ impl BlobStore {
     ) -> Result<String> {
         let hash = format!("{:x}", Sha256::digest(bytes));
         persist(&self.path(&hash)?, bytes)?;
-        db.execute("INSERT OR IGNORE INTO blobs(hash,mime_type,bytes,created_at,unreferenced_at) VALUES (?1,?2,?3,?4,?4)", params![hash,mime,bytes.len() as i64,now])?;
+        db.execute(
+            "INSERT OR IGNORE INTO blobs(hash,mime_type,bytes,created_at) VALUES (?1,?2,?3,?4)",
+            params![hash, mime, bytes.len() as i64, now],
+        )?;
         Ok(hash)
     }
 
@@ -62,43 +65,77 @@ impl BlobStore {
             fs::symlink_metadata(dir)?.is_dir(),
             "Attachment cache directory is not a directory"
         );
+        let source_path = self.path(hash)?;
+        let source_metadata = fs::symlink_metadata(&source_path)?;
+        ensure!(
+            source_metadata.is_file()
+                && !source_metadata.file_type().is_symlink()
+                && source_metadata.len() == bytes,
+            "Attachment blob byte count differs from stored metadata"
+        );
+        match fs::symlink_metadata(&path) {
+            // Never chmod a symlink: it could point outside the cache.
+            Ok(_meta) => {
+                #[cfg(windows)]
+                if _meta.is_file() {
+                    let mut permissions = _meta.permissions();
+                    permissions.set_readonly(false);
+                    fs::set_permissions(&path, permissions)?;
+                }
+                fs::remove_file(&path)?;
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+        // A hard link shares the source's mode, and on Windows its read-only
+        // attribute: clearing it on a stale link above may have cleared it on
+        // the blob too. Restore it only now, just before linking, so neither
+        // the cache path nor the immutable source can be modified in place.
+        let mut permissions = fs::metadata(&source_path)?.permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&source_path, permissions)?;
+        // Same-volume caches share the inode without copying the bytes.
+        if fs::hard_link(&source_path, &path).is_ok() || cache_matches(&path, bytes) {
+            return Ok(path);
+        }
+        // Cross-device or unsupported hard links fall back to an immutable
+        // copy published via an atomic temporary file.
         let mut temp = NamedTempFile::new_in(dir)?;
-        let mut source = fs::File::open(self.path(hash)?)?;
+        let mut source = fs::File::open(&source_path)?;
         let copied = io::copy(&mut source, temp.as_file_mut())?;
         ensure!(
             copied == bytes,
             "Attachment blob byte count differs from stored metadata"
         );
         temp.as_file().sync_all()?;
-        match fs::symlink_metadata(&path) {
-            // Never chmod a symlink: it could point outside the cache.
-            Ok(meta) if meta.file_type().is_symlink() => fs::remove_file(&path)?,
-            #[cfg(windows)]
-            Ok(meta) => {
-                let mut permissions = meta.permissions();
-                permissions.set_readonly(false);
-                fs::set_permissions(&path, permissions)?;
-            }
-            #[cfg(not(windows))]
-            Ok(_) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error.into()),
+        #[cfg(not(windows))]
+        {
+            let mut permissions = temp.as_file().metadata()?.permissions();
+            permissions.set_readonly(true);
+            temp.as_file().set_permissions(permissions)?;
         }
-        if let Err(error) = temp.persist(&path) {
-            // Another caller may have finished the same copy on Windows,
-            // where replacing its read-only file can fail.
-            if cache_matches(&path, bytes) {
-                let mut permissions = fs::metadata(&path)?.permissions();
-                permissions.set_readonly(true);
-                fs::set_permissions(&path, permissions)?;
-                return Ok(path);
+        match temp.persist(&path) {
+            Ok(_) => {
+                // `tempfile::persist` clears `FILE_ATTRIBUTE_READONLY` on Windows
+                // before `MoveFileExW`, so apply read-only after persisting.
+                #[cfg(windows)]
+                if let Ok(meta) = fs::metadata(&path) {
+                    let mut permissions = meta.permissions();
+                    permissions.set_readonly(true);
+                    let _ = fs::set_permissions(&path, permissions);
+                }
+                Ok(path)
             }
-            return Err(error.error.into());
+            Err(_error) if cache_matches(&path, bytes) => Ok(path),
+            Err(error) => Err(error.error.into()),
         }
-        let mut permissions = fs::metadata(&path)?.permissions();
-        permissions.set_readonly(true);
-        fs::set_permissions(&path, permissions)?;
-        Ok(path)
+    }
+
+    /// Pure path note without touching the filesystem (used for token sizing).
+    pub fn path_note(&self, hash: &str, name: &str, mime: &str) -> String {
+        self.cache_path(hash, name, mime)
+            .map(|path| format!(", read-only path {}", path.display()))
+            .unwrap_or_default()
     }
 
     /// Materialize when needed and return the path portion of a model-facing note.
@@ -111,33 +148,6 @@ impl BlobStore {
                 String::new()
             }
         }
-    }
-
-    /// Persist bytes and catalog them atomically with respect to other writes
-    /// and garbage collection. A repeated hash points to the same file.
-    pub async fn put(
-        &self,
-        store: &Store,
-        bytes: Vec<u8>,
-        mime_type: String,
-        now: i64,
-    ) -> Result<String> {
-        let hash = format!("{:x}", Sha256::digest(&bytes));
-        let path = self.path(&hash)?;
-        let size = bytes.len() as i64;
-        let saved_hash = hash.clone();
-        store
-            .write(move |db| {
-                persist(&path, &bytes)?;
-                db.execute(
-                "INSERT OR IGNORE INTO blobs(hash,mime_type,bytes,refs,created_at,unreferenced_at)
-                 VALUES (?1,?2,?3,0,?4,?4)",
-                params![saved_hash, mime_type, size, now],
-            )?;
-                Ok(())
-            })
-            .await?;
-        Ok(hash)
     }
 
     /// Prune unreferenced blobs and their derived cache copies.
@@ -258,33 +268,34 @@ impl BlobStore {
     }
 
     fn remove_cache_best_effort(&self, hash: &str) {
-        if !valid_hash(hash) {
-            return;
-        }
-        let dir = self.cache.join(hash);
-        let result = (|| -> Result<()> {
-            match fs::symlink_metadata(&dir) {
-                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-                Err(error) => return Err(error.into()),
-                Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => {
-                    fs::remove_file(&dir)?;
-                    return Ok(());
-                }
-                Ok(_) => {}
-            }
-            #[cfg(windows)]
-            for entry in fs::read_dir(&dir)? {
-                let entry = entry?;
-                let mut permissions = entry.metadata()?.permissions();
-                permissions.set_readonly(false);
-                fs::set_permissions(entry.path(), permissions)?;
-            }
-            fs::remove_dir_all(dir)?;
-            Ok(())
-        })();
-        if let Err(error) = result {
+        if let Err(error) = self.remove_cache(hash) {
             tracing::warn!(%hash, %error, "Could not remove attachment cache");
         }
+    }
+
+    fn remove_cache(&self, hash: &str) -> Result<()> {
+        if !valid_hash(hash) {
+            return Ok(());
+        }
+        let dir = self.cache.join(hash);
+        match fs::symlink_metadata(&dir) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error.into()),
+            Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => {
+                fs::remove_file(&dir)?;
+                return Ok(());
+            }
+            Ok(_) => {}
+        }
+        #[cfg(windows)]
+        for entry in fs::read_dir(&dir)? {
+            let entry = entry?;
+            let mut permissions = entry.metadata()?.permissions();
+            permissions.set_readonly(false);
+            fs::set_permissions(entry.path(), permissions)?;
+        }
+        fs::remove_dir_all(dir)?;
+        Ok(())
     }
 }
 
@@ -339,12 +350,15 @@ fn cache_file_name(name: &str, mime: &str) -> String {
     while !stem.is_char_boundary(end) {
         end -= 1;
     }
-    let stem = stem[..end].trim_end_matches('.');
-    format!(
-        "{}{}",
-        if stem.is_empty() { "attachment" } else { stem },
-        extension
-    )
+    let stem = stem[..end].trim_end_matches(['.', ' ']);
+    let stem = if stem.is_empty() {
+        "attachment".to_string()
+    } else if crate::util::is_windows_reserved_device_name(stem) {
+        format!("_{stem}")
+    } else {
+        stem.to_string()
+    };
+    format!("{stem}{extension}")
 }
 
 fn persist(path: &Path, bytes: &[u8]) -> Result<()> {
@@ -356,8 +370,22 @@ fn persist(path: &Path, bytes: &[u8]) -> Result<()> {
     let mut tmp = NamedTempFile::new_in(parent)?;
     io::Write::write_all(&mut tmp, bytes)?;
     tmp.as_file().sync_all()?;
+    #[cfg(not(windows))]
+    {
+        let mut permissions = tmp.as_file().metadata()?.permissions();
+        permissions.set_readonly(true);
+        tmp.as_file().set_permissions(permissions)?;
+    }
     match tmp.persist_noclobber(path) {
-        Ok(_) => Ok(()),
+        Ok(_) => {
+            #[cfg(windows)]
+            if let Ok(meta) = fs::metadata(path) {
+                let mut permissions = meta.permissions();
+                permissions.set_readonly(true);
+                let _ = fs::set_permissions(path, permissions);
+            }
+            Ok(())
+        }
         Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
         Err(e) => Err(e.error.into()),
     }
@@ -367,7 +395,13 @@ fn sweep(db: &Transaction<'_>, store: &BlobStore, now: i64) -> Result<usize> {
     let cutoff = now - GRACE_PERIOD_MS;
     let hashes: Vec<String> = {
         let mut stmt = db.prepare(
-            "SELECT hash FROM blobs WHERE refs = 0 AND unreferenced_at <= ?1 LIMIT 1000",
+            "SELECT b.hash FROM blobs b INDEXED BY blobs_gc
+             WHERE b.created_at <= ?1
+               AND NOT EXISTS (SELECT 1 FROM message_attachments m
+                               WHERE m.blob_hash=b.hash)
+               AND NOT EXISTS (SELECT 1 FROM result_attachments r
+                               WHERE r.blob_hash=b.hash)
+             LIMIT 1000",
         )?;
         let rows = stmt
             .query_map([cutoff], |r| r.get(0))?
@@ -376,12 +410,23 @@ fn sweep(db: &Transaction<'_>, store: &BlobStore, now: i64) -> Result<usize> {
     };
     for hash in &hashes {
         let path = store.path(hash)?;
+        // A cache copy that cannot be removed now is pruned by the stale-cache
+        // pass of a later sweep, once its blob row is gone.
+        store.remove_cache_best_effort(hash);
+        #[cfg(windows)]
+        if let Ok(meta) = fs::symlink_metadata(&path) {
+            if meta.is_file() {
+                let mut permissions = meta.permissions();
+                permissions.set_readonly(false);
+                fs::set_permissions(&path, permissions)?;
+            }
+        }
         match fs::remove_file(path) {
             Ok(()) => {}
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(e.into()),
         }
-        db.execute("DELETE FROM blobs WHERE hash = ?1 AND refs = 0", [hash])?;
+        db.execute("DELETE FROM blobs WHERE hash = ?1", [hash])?;
     }
     Ok(hashes.len())
 }
@@ -392,4 +437,23 @@ pub fn copy_payload(db: &rusqlite::Connection, source: i64) -> Result<i64> {
     let id = db.last_insert_rowid();
     db.execute("INSERT INTO result_attachments SELECT ?2,idx,name,mime_type,bytes,width,height,blob_hash FROM result_attachments WHERE payload_id=?1", params![source,id])?;
     Ok(id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cache_file_name_avoids_windows_reserved_device_names_and_trailing_dots() {
+        assert_eq!(cache_file_name("CON.txt", "text/plain"), "_CON.txt");
+        assert_eq!(
+            cache_file_name("nul", "application/x-squire-unknown"),
+            "_nul"
+        );
+        assert_eq!(cache_file_name("nul.txt", "text/plain"), "_nul.txt");
+        assert_eq!(cache_file_name("com1.log", "text/plain"), "_com1.log");
+        assert_eq!(cache_file_name("LPT9.png", "image/png"), "_LPT9.png");
+        assert_eq!(cache_file_name("report. .txt", "text/plain"), "report.txt");
+        assert_eq!(cache_file_name("console.txt", "text/plain"), "console.txt");
+    }
 }

@@ -1,7 +1,8 @@
-import { Cell, If, onSetup } from "retend";
+import { Cell, If } from "retend";
 import { Button, Icon } from "squire-ui";
 
 import type { AccountModel } from "@/components/views/Settings/Account/useAccount";
+import { useCopyFeedback } from "@/utils/hooks";
 
 import classes from "./Onboarding.module.css";
 
@@ -12,22 +13,13 @@ interface ApprovalWaitingProps {
 /** Keep the code visible while the person compares it with the website. */
 function ApprovalCode(props: ApprovalWaitingProps) {
   const { account } = props;
-  const copied = Cell.source(false);
+  const { copied, copy: write } = useCopyFeedback(1600);
   const copyLabel = Cell.derived(() => (copied.get() ? "Copied" : "Copy code"));
-  let timer: number | undefined;
   const copy = async () => {
     const code = await account.userCode.get();
     if (!code) return;
-    try {
-      await navigator.clipboard.writeText(code);
-      copied.set(true);
-      window.clearTimeout(timer);
-      timer = window.setTimeout(() => copied.set(false), 1600);
-    } catch {
-      copied.set(false);
-    }
+    await write(code);
   };
-  onSetup(() => () => window.clearTimeout(timer));
   return (
     <>
       <p class={classes.codeLabel}>Code shown in Squire</p>
@@ -35,9 +27,9 @@ function ApprovalCode(props: ApprovalWaitingProps) {
         <strong class={classes.code}>{account.userCode}</strong>
         <button
           type="button"
-          class={classes.copyCode}
           title={copyLabel}
           aria-label={copyLabel}
+          class={classes.copyCode}
           onClick={() => void copy()}
         >
           {If(copied, {
@@ -57,25 +49,31 @@ export function ApprovalWaiting(props: ApprovalWaitingProps) {
   const approvalUrl = Cell.derivedAsync(
     async (get) => (await get(account.status))?.approvalUrl ?? null,
   );
+  const handleOpenApproval = (event: MouseEvent) => {
+    if (opened.get()) {
+      event.preventDefault();
+    } else {
+      opened.set(true);
+    }
+  };
 
   return (
     <>
-      <h1>Approve this computer</h1>
+      <h1>Approve this device</h1>
       {If(opened, {
         true: () => (
-          <p class={classes.approvalProgress} role="status">
+          <p role="status" class={classes.approvalProgress}>
             Finish approval in your browser. Squire will continue automatically once connected.
           </p>
         ),
         false: () => (
           <>
-            <p class={classes.waiting} role="status">
-              <span class={classes.waitingDot} aria-hidden="true" />
+            <p role="status" class={classes.waiting}>
+              <span aria-hidden="true" class={classes.waitingDot} />
               Waiting for approval
             </p>
             <p>
-              Sign in in your browser, check that the code matches, then approve this computer
-              there.
+              Sign in in your browser, check that the code matches, then approve this device there.
             </p>
           </>
         ),
@@ -84,24 +82,18 @@ export function ApprovalWaiting(props: ApprovalWaitingProps) {
       <div class={classes.approvalActions}>
         {If(approvalUrl, (href) => (
           <a
-            class={classes.openApproval}
             href={href}
             target="_blank"
             rel="noopener noreferrer"
             aria-busy={opened}
             aria-disabled={opened}
-            onClick={(event) => {
-              if (opened.get()) {
-                event.preventDefault();
-              } else {
-                opened.set(true);
-              }
-            }}
+            class={classes.openApproval}
+            onClick={handleOpenApproval}
           >
             {If(opened, {
               true: () => (
                 <>
-                  <Icon name="loading" class={classes.approvalSpinner} aria-hidden="true" />
+                  <Icon name="loading" aria-hidden="true" class={classes.approvalSpinner} />
                   Connecting your device
                 </>
               ),

@@ -1,14 +1,15 @@
 import { Cell, If } from "retend";
-import { Button, Dialog, Icon } from "squire-ui";
+import { Button, Dialog, Field, Icon, Input } from "squire-ui";
 
+import { ErrorToast } from "@/components/ui/ErrorToast";
 import { saveModelPrefs } from "@/platform/desktopClient";
 import type { ModelInfo, ModelPrefs } from "@/platform/desktopClient";
-import { useChat } from "@/scopes/ChatScope";
 import { formValues, useFormDirty, type FormBaseline } from "@/utils/formBaseline";
 
 import { groupTokens, ModelCapabilities, parseTokens } from "./ModelCapabilities";
 import { blankModel, modelName, saveSwitch, type SwitchChange } from "./modelStore";
 import { ModelSwitches } from "./ModelSwitches";
+import { useSettings } from "./SettingsScope";
 
 import classes from "./Providers.module.css";
 
@@ -32,7 +33,7 @@ function useModelEditor(
   model: Cell<ModelInfo>,
   onSaved: (model: ModelInfo) => void,
 ) {
-  const { refreshProviders } = useChat();
+  const { device, refreshProviders } = useSettings();
   const start = model.get();
   // Field text as it was loaded or last saved. `dirty` and `saved` are derived from it, so no
   // field listener has to keep the indicator in step.
@@ -86,10 +87,12 @@ function useModelEditor(
       // override.
       metadata: limitsChanged ? metadata : current.prefs.metadata,
     };
-    await saveModelPrefs({ profileId, modelId: current.id }, prefs);
+    await saveModelPrefs(device.get(), { profileId, modelId: current.id }, prefs);
     // The fields now match what the server holds.
-    baseline.set(formValues(edits));
-    hasSaved.set(true);
+    Cell.batch(() => {
+      baseline.set(formValues(edits));
+      hasSaved.set(true);
+    });
     onSaved({ ...current, prefs, metadata: limitsChanged ? metadata : current.metadata });
     refreshProviders();
   });
@@ -104,7 +107,7 @@ function useModelEditor(
     void save.runWith(null);
   };
   const saveChange = async (change: SwitchChange) => {
-    const next = await saveSwitch(profileId, model.get(), change);
+    const next = await saveSwitch(device.get(), profileId, model.get(), change);
     onSaved(next);
     refreshProviders();
   };
@@ -138,7 +141,7 @@ function ModelEditorHeading(props: ModelEditorHeadingProps) {
         {If(showsId, () => {
           return (
             <Dialog.Description>
-              <span class={classes.modelId} title={modelId}>
+              <span title={modelId} class={classes.modelId}>
                 {modelId}
               </span>
             </Dialog.Description>
@@ -147,10 +150,10 @@ function ModelEditorHeading(props: ModelEditorHeadingProps) {
       </div>
       <button
         type="button"
-        class={classes.iconButton}
-        onClick={onClose}
         title="Close"
         aria-label="Close"
+        class={classes.iconButton}
+        onClick={onClose}
       >
         <Icon name="cancel" aria-hidden="true" />
       </button>
@@ -187,12 +190,12 @@ export function ModelEditor(props: ModelEditorProps) {
   const submitLabel = Cell.derived(() => {
     return save.pending.get() ? "Saving…" : "Save";
   });
-  const setAlias = (event: Event) => {
-    alias.set((event.currentTarget as HTMLInputElement).value);
+  const setAlias = (next: string) => {
+    alias.set(next);
   };
 
   return (
-    <form class={classes.modelEditor} onSubmit--prevent={editor.submit} aria-busy={save.pending}>
+    <form aria-busy={save.pending} class={classes.modelEditor} onSubmit--prevent={editor.submit}>
       <ModelEditorHeading heading={heading} modelId={modelId} showsId={showsId} onClose={onClose} />
       {If(unlisted, () => {
         return (
@@ -204,26 +207,21 @@ export function ModelEditor(props: ModelEditorProps) {
       <ModelSwitches model={model} saveChange={editor.saveChange} />
       {/* Keep the field editable to preserve focus; the task rejects duplicate submissions. */}
       <fieldset class={classes.fieldset}>
-        <label class={classes.field}>
-          <span class={classes.fieldLabel}>Display name</span>
-          <input
-            class={classes.input}
+        <Field id="model-display-name" class={classes.field}>
+          <Field.Label class={classes.fieldLabel}>Display name</Field.Label>
+          <Input
+            type="text"
             value={alias}
             placeholder="Shown in chat instead of the model ID"
-            onInput={setAlias}
+            class={classes.input}
+            onChange={setAlias}
           />
-        </label>
+        </Field>
         <ModelCapabilities fields={fields} />
       </fieldset>
       <footer class={classes.formFooter}>
-        {If(save.error, (error) => {
-          return (
-            <p class={classes.error} role="alert" title={error.message}>
-              {error.message}
-            </p>
-          );
-        })}
-        <span class={classes.saved} role="status">
+        <ErrorToast error={save.error} />
+        <span role="status" class={classes.saved}>
           {If(saved, () => {
             return (
               <>

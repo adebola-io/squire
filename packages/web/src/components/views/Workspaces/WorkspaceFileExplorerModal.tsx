@@ -1,8 +1,10 @@
 import { Cell, For, If } from "retend";
-import type { Cell as CellType } from "retend";
 import { Button, Icon, ModalHeading } from "squire-ui";
 
+import { ErrorToast } from "@/components/ui/ErrorToast";
 import { browseWorkspaceDirectories } from "@/platform/desktopClient";
+import { useWorkspaceState } from "@/scopes/WorkspaceScope";
+import { errorMessage } from "@/utils/misc";
 
 import { WorkspaceDirectoryRow } from "./WorkspaceDirectoryRow";
 import { WorkspaceLocationBar } from "./WorkspaceLocationBar";
@@ -10,23 +12,21 @@ import { WorkspaceLocationBar } from "./WorkspaceLocationBar";
 import classes from "./WorkspaceFileExplorerModal.module.css";
 
 interface WorkspaceFileExplorerModalProps {
-  addError: CellType<string | null>;
+  addError: Cell<string | null>;
   onClearError: () => void;
-  adding: CellType<boolean>;
+  adding: Cell<boolean>;
   onAdd: (path: string) => Promise<boolean>;
   onClose: () => void;
 }
 
 export type WorkspaceFileExplorer = ReturnType<typeof useWorkspaceFileExplorer>;
 
-interface WorkspaceDirectoryBrowserProps {
-  modal: WorkspaceFileExplorer;
-}
-
 /** `/Users/me`, `C:\Projects`, `D:` or `\\server\share`: a path to open, not a filter. */
 const ABSOLUTE_PATH = /^(?:\/|[a-zA-Z]:(?:[\\/]|$)|\\\\)/;
 
-const errorMessage = (error: unknown) => (error instanceof Error ? error.message : String(error));
+interface WorkspaceDirectoryBrowserProps {
+  modal: WorkspaceFileExplorer;
+}
 
 function WorkspaceDirectoryBrowser(props: WorkspaceDirectoryBrowserProps) {
   const { modal } = props;
@@ -47,13 +47,13 @@ function WorkspaceDirectoryBrowser(props: WorkspaceDirectoryBrowserProps) {
   return (
     <div class={classes.browser}>
       {If(loading, () => (
-        <div class={classes.browserState} aria-live="polite">
+        <div aria-live="polite" class={classes.browserState}>
           <Icon name="folder" aria-hidden="true" />
           <p title="Loading folders…">Loading folders…</p>
         </div>
       ))}
       {If(browseError, (message) => (
-        <div class={classes.browserState} role="alert">
+        <div role="alert" class={classes.browserState}>
           <Icon name="info" aria-hidden="true" />
           <p title={message}>{message}</p>
           <Button variant="outline" type="button" disabled={controlsBusy} onClick={retry}>
@@ -64,7 +64,7 @@ function WorkspaceDirectoryBrowser(props: WorkspaceDirectoryBrowserProps) {
       {If(showDirectories, () =>
         If(hasVisibleDirectories, {
           true: () => (
-            <ul class={classes.directoryList} aria-label="Folders">
+            <ul aria-label="Folders" class={classes.directoryList}>
               {For(visibleDirectories, (directory) => (
                 <WorkspaceDirectoryRow
                   directory={directory}
@@ -90,27 +90,18 @@ function WorkspaceDirectoryBrowser(props: WorkspaceDirectoryBrowserProps) {
 
 function useWorkspaceFileExplorer(props: WorkspaceFileExplorerModalProps) {
   const { addError, adding, onAdd, onClose, onClearError } = props;
+  const { device } = useWorkspaceState();
   const explorerRef = Cell.source<HTMLElement | null>(null);
   const requestedPath = Cell.source<string | undefined>(undefined);
-  const listing = Cell.derivedAsync(async (get, signal) => {
-    return await browseWorkspaceDirectories(get(requestedPath), signal);
-  });
-  const directories = Cell.derivedAsync(async (get) => {
-    return (await get(listing))?.directories ?? [];
-  });
-  const breadcrumbs = Cell.derivedAsync(async (get) => {
-    return (await get(listing))?.breadcrumbs ?? [];
-  });
-  const parentPath = Cell.derivedAsync(async (get) => {
-    return (await get(listing))?.parentPath ?? null;
-  });
-  const drives = Cell.derivedAsync(async (get) => {
-    return (await get(listing))?.drives ?? [];
-  });
+  const listing = Cell.derivedAsync((get, signal) =>
+    browseWorkspaceDirectories(get(device), get(requestedPath), signal),
+  );
+  const directories = Cell.derivedAsync(async (get) => (await get(listing))?.directories ?? []);
+  const breadcrumbs = Cell.derivedAsync(async (get) => (await get(listing))?.breadcrumbs ?? []);
+  const parentPath = Cell.derivedAsync(async (get) => (await get(listing))?.parentPath ?? null);
+  const drives = Cell.derivedAsync(async (get) => (await get(listing))?.drives ?? []);
   // A single drive is nothing to switch between.
-  const hasDrives = Cell.derivedAsync(async (get) => {
-    return (await get(drives)).length > 1;
-  });
+  const hasDrives = Cell.derivedAsync(async (get) => (await get(drives)).length > 1);
 
   /** Filters this folder's subfolders, or, when it is a full path, opens it on Enter. */
   const query = Cell.source("");
@@ -123,53 +114,45 @@ function useWorkspaceFileExplorer(props: WorkspaceFileExplorerModalProps) {
     const needle = text.toLowerCase();
     return all.filter((directory) => directory.name.toLowerCase().includes(needle));
   });
-  const hasVisibleDirectories = Cell.derivedAsync(async (get) => {
-    return (await get(visibleDirectories)).length > 0;
-  });
+  const hasVisibleDirectories = Cell.derivedAsync(
+    async (get) => (await get(visibleDirectories)).length > 0,
+  );
   const emptyMessage = Cell.derivedAsync(async (get) => {
     const text = get(query).trim();
-    const all = await get(directories);
-    return all.length === 0 ? "This folder has no subfolders." : `No folders match “${text}”.`;
+    return (await get(directories)).length === 0
+      ? "This folder has no subfolders."
+      : `No folders match “${text}”.`;
   });
 
   const selectedPaths = Cell.source<string[]>([]);
   const submitting = Cell.task(async (paths: string[]) => {
     for (const path of paths) {
-      const added = await onAdd(path);
-      if (!added) {
-        return;
-      }
+      if (!(await onAdd(path))) return;
     }
     onClose();
   });
   const loading = listing.pending;
-  const browseError = Cell.derived(() => {
-    return listing.error.get()?.message ?? null;
-  });
-  const showDirectories = Cell.derived(() => {
-    return !loading.get() && browseError.get() === null;
-  });
-  const controlsBusy = Cell.derived(() => {
-    return loading.get() || adding.get() || submitting.pending.get();
-  });
-  const hasSelection = Cell.derived(() => {
-    return selectedPaths.get().length > 0;
-  });
-  const addDisabled = Cell.derived(() => {
-    return controlsBusy.get() || !hasSelection.get();
-  });
+  const browseError = Cell.derived(() => listing.error.get()?.message ?? null);
+  const showDirectories = Cell.derived(() => !loading.get() && browseError.get() === null);
+  const controlsBusy = Cell.derived(
+    () => loading.get() || adding.get() || submitting.pending.get(),
+  );
+  const hasSelection = Cell.derived(() => selectedPaths.get().length > 0);
+  const addDisabled = Cell.derived(() => controlsBusy.get() || !hasSelection.get());
   /** Opens `path`, or the home folder when it is omitted. */
   const openDirectory = (path?: string) => {
     onClearError();
-    query.set("");
-    requestedPath.set(path);
+    Cell.batch(() => {
+      query.set("");
+      requestedPath.set(path);
+    });
   };
 
   // Check a typed path before leaving the current folder, so a typo shows
   // under the field instead of replacing the listing with an error.
   const openingTypedPath = Cell.task(async (path: string) => {
     try {
-      const target = await browseWorkspaceDirectories(path);
+      const target = await browseWorkspaceDirectories(device.get(), path);
       openDirectory(target.path);
     } catch (error) {
       pathError.set(errorMessage(error));
@@ -235,7 +218,7 @@ export function WorkspaceFileExplorerModal(props: WorkspaceFileExplorerModalProp
   const modal = useWorkspaceFileExplorer({ addError, adding, onAdd, onClose, onClearError });
 
   return (
-    <section ref={modal.explorerRef} class={classes.fileExplorer} aria-busy={modal.controlsBusy}>
+    <section ref={modal.explorerRef} aria-busy={modal.controlsBusy} class={classes.fileExplorer}>
       <ModalHeading
         title="Add workspaces"
         subtitle="Select folders to use as Squire workspace roots."
@@ -245,11 +228,7 @@ export function WorkspaceFileExplorerModal(props: WorkspaceFileExplorerModalProp
 
       <WorkspaceDirectoryBrowser modal={modal} />
 
-      {If(modal.addError, (message) => (
-        <p class={classes.addError} role="alert" title={message}>
-          {message}
-        </p>
-      ))}
+      <ErrorToast error={modal.addError} />
 
       <footer class={classes.footer}>
         <Button variant="outline" type="button" onClick={modal.onClose}>
@@ -257,9 +236,9 @@ export function WorkspaceFileExplorerModal(props: WorkspaceFileExplorerModalProp
         </Button>
         {If(modal.hasSelection, () => (
           <Button
-            class={classes.confirmButton}
             type="button"
             disabled={modal.addDisabled}
+            class={classes.confirmButton}
             onClick={modal.addSelectedWorkspaces}
           >
             {If(modal.submitting, {

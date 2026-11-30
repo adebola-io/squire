@@ -315,6 +315,11 @@ fn provider_error(error: rig_core::error::ProviderError) -> anyhow::Error {
             return ProviderHttpError {
                 status: status.as_u16(),
                 body: reply.body.clone(),
+                retryable: reply.is_retryable(),
+                retry_after: reply
+                    .headers
+                    .as_ref()
+                    .and_then(super::types::parse_retry_after),
             }
             .into();
         }
@@ -521,17 +526,14 @@ fn build_request(
     // keeps the frozen system prompt + stable tool order warm.
     // Responses uses a stable key per Conversation for the same.
     // User-supplied values always win over these defaults.
-    if matches!(wire, Wire::Anthropic) && !extra.contains_key("cache_control") {
-        extra.insert(
-            "cache_control".to_string(),
-            serde_json::json!({"type": "ephemeral"}),
-        );
-    }
-    if matches!(wire, Wire::Responses) && !extra.contains_key("prompt_cache_key") {
-        extra.insert(
-            "prompt_cache_key".to_string(),
-            Value::String(request.conversation_id.clone()),
-        );
+    if matches!(wire, Wire::Anthropic) {
+        extra
+            .entry("cache_control".to_string())
+            .or_insert_with(|| serde_json::json!({"type": "ephemeral"}));
+    } else if matches!(wire, Wire::Responses) {
+        extra
+            .entry("prompt_cache_key".to_string())
+            .or_insert_with(|| Value::String(request.conversation_id.clone()));
     }
     if !extra.is_empty() {
         chat = chat.additional_params(Some(Value::Object(extra)));
@@ -579,51 +581,36 @@ fn mapped_stop(reason: Option<FinishReason>, has_tools: bool) -> StopReason {
 impl ModelProvider for RigProvider {
     async fn list_models(&self) -> Result<Vec<String>> {
         let http = self.http.clone();
-        let ids: Vec<String> = match self.wire {
-            Wire::Anthropic => AnthropicConfig::new(self.api_key.clone())
-                .with_base_url(&self.base_url)
-                .connect(http)
-                .list_models()
-                .await?
-                .data
-                .into_iter()
-                .map(|model| model.id)
-                .collect(),
-            Wire::Gemini => GeminiConfig::new(self.api_key.clone())
-                .with_base_url(&self.base_url)
-                .connect(http)
-                .list_models()
-                .await?
-                .data
-                .into_iter()
-                .map(|model| model.id)
-                .collect(),
-            Wire::Responses | Wire::Chat | Wire::DeepSeek => {
-                OpenAIConfig::new(self.api_key.clone())
-                    .with_base_url(&self.base_url)
-                    .connect(http)
+        macro_rules! list_ids {
+            ($client:expr) => {
+                $client
                     .list_models()
                     .await?
                     .data
                     .into_iter()
                     .map(|model| model.id)
                     .collect()
+            };
+        }
+        let mut ids: Vec<String> = match self.wire {
+            Wire::Anthropic => list_ids!(AnthropicConfig::new(self.api_key.clone())
+                .with_base_url(&self.base_url)
+                .connect(http)),
+            Wire::Gemini => list_ids!(GeminiConfig::new(self.api_key.clone())
+                .with_base_url(&self.base_url)
+                .connect(http)),
+            Wire::Responses | Wire::Chat | Wire::DeepSeek => {
+                list_ids!(OpenAIConfig::new(self.api_key.clone())
+                    .with_base_url(&self.base_url)
+                    .connect(http))
             }
             Wire::ChatGpt => {
                 let mut config = OpenAIConfig::with_key(&chatgpt::DIALECT, self.api_key.clone())
                     .with_base_url(&self.base_url);
                 config.account_id.clone_from(&self.chatgpt_account_id);
-                config
-                    .connect(http)
-                    .list_models()
-                    .await?
-                    .data
-                    .into_iter()
-                    .map(|model| model.id)
-                    .collect()
+                list_ids!(config.connect(http))
             }
         };
-        let mut ids = ids;
         ids.sort();
         ids.dedup();
         Ok(ids)

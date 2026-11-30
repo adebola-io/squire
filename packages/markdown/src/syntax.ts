@@ -46,7 +46,6 @@ md.validateLink = (url) => /^file:/i.test(url.trim()) || defaultValidateLink(url
 
 /** Attribute containing the local path handled by the app. */
 export const LOCAL_PATH_ATTRIBUTE = "data-local-path";
-export const LOCAL_PATH_SELECTOR = `a[${LOCAL_PATH_ATTRIBUTE}]`;
 
 /** Permit HTML only in assistant replies, then sanitize the rendered output. */
 for (const type of ["html_block", "html_inline"]) {
@@ -60,7 +59,9 @@ for (const type of ["html_block", "html_inline"]) {
       .replace(/<Image\b([^<>]*?)\s*\/>/gi, "<squire-image$1></squire-image>")
       .replace(/<Image\b([^<>]*?)>/gi, "<squire-image$1>")
       .replace(/<\/Image\s*>/gi, "</squire-image>")
-      .replace(/<Icon\b([^<>]*?)\s*\/>/gi, "<Icon$1></Icon>");
+      .replace(/<Icon\b([^<>]*?)\s*\/>/gi, "<Icon$1></Icon>")
+      .replace(/<Stat\b([^<>]*?)\s*\/>/gi, "<Stat$1></Stat>")
+      .replace(/<Progress\b([^<>]*?)\s*\/>/gi, "<Progress$1></Progress>");
   };
 }
 
@@ -264,26 +265,13 @@ function codeHtml(token: CodeToken) {
   );
 }
 
-/** Attributes used by rendered code blocks and copy controls. */
+/** Marks a rendered code block; the app draws its header and copy control. */
 export const CODE_BLOCK_ATTRIBUTE = "data-code-block";
-export const CODE_COPY_ATTRIBUTE = "data-copy-code";
 
-const COPY_SVG =
-  '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">' +
-  '<rect x="9" y="9" width="11" height="11" rx="2"/>' +
-  '<path d="M5 15V6a2 2 0 0 1 2-2h9"/>' +
-  "</svg>";
-
-// Render escaped, highlighted code with a language label and copy button. Preserve the fence
-// language for styling and accessibility.
+// Frame escaped, highlighted code and record its fence language for the header.
 function codeFrame(pre: string, language: string) {
-  const label =
-    language === "" ? "" : `<span data-code-language>${md.utils.escapeHtml(language)}</span>`;
-  return (
-    `<div ${CODE_BLOCK_ATTRIBUTE}>` +
-    `<div data-code-header>${label}<button type="button" ${CODE_COPY_ATTRIBUTE} title="Copy code" aria-label="Copy code">${COPY_SVG}</button></div>` +
-    `${pre}</div>\n`
-  );
+  const label = language === "" ? "" : ` data-code-language="${md.utils.escapeHtml(language)}"`;
+  return `<div ${CODE_BLOCK_ATTRIBUTE}${label}>${pre}</div>\n`;
 }
 
 md.renderer.rules.fence = (tokens, index, _options, env) => {

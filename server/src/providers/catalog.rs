@@ -6,6 +6,7 @@
 //! catalogued provider, so `deepseek/deepseek-v4.1-flash` behind a custom
 //! endpoint gets DeepSeek's real limits instead of the generic default.
 use anyhow::{ensure, Result};
+use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -18,17 +19,10 @@ const CATALOG_URL: &str = "https://models.dev/api.json";
 const REFRESH_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 const RETRY_INTERVAL: Duration = Duration::from_secs(5 * 60);
 const MAX_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
-/// Bumped when the cached shape gains data or is derived differently, so an
-/// older cache is refetched. Stored as its own row (`VERSION_KIND`).
-const CACHE_VERSION: u32 = 12;
 /// The effort levels Squire offers, weakest first, as models.dev and rig
 /// spell them. `none` turns reasoning off; a model offers it only when its
 /// listing does, so it is never added to a model that cannot run without it.
 const EFFORTS: [&str; 7] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
-/// `model_catalog` rows that are not model metadata: the cache version, and
-/// per-provider wire packages (`WIRE_KIND_PREFIX` + provider kind).
-const VERSION_KIND: &str = "__version";
-const WIRE_KIND_PREFIX: &str = "__wire:";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -156,21 +150,34 @@ impl ModelMetadata {
 
 type Models = BTreeMap<String, BTreeMap<String, ModelMetadata>>;
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Default)]
 struct Cache {
-    #[serde(default)]
-    version: u32,
     fetched_at: u64,
+    etag: Option<String>,
     providers: Models,
     /// Every catalogued model by normalized ID, across all providers.
-    #[serde(default)]
     models: BTreeMap<String, ModelMetadata>,
-    /// The SDK package a gateway serves each model through, by provider
-    /// kind then model ID: models.dev's per-model `provider.npm`
-    /// (`@ai-sdk/openai` for Responses, `@ai-sdk/anthropic` for Messages).
-    /// Includes the upstream provider default when a model does not override it.
-    #[serde(default)]
+    /// Effective SDK packages, derived from the upstream provider document.
     wires: BTreeMap<String, BTreeMap<String, String>>,
+}
+
+impl Cache {
+    fn from_document(document: &[u8], fetched_at: u64, etag: Option<String>) -> Result<Self> {
+        let source: Value = serde_json::from_slice(document)?;
+        let providers = extract(&source)?;
+        let models = index(&source);
+        ensure!(
+            !providers.is_empty() || !models.is_empty(),
+            "Model catalog contains no models"
+        );
+        Ok(Self {
+            fetched_at,
+            etag,
+            providers,
+            models,
+            wires: extract_wires(&source),
+        })
+    }
 }
 
 /// The bare model name: lowercase, without a vendor prefix
@@ -194,47 +201,27 @@ pub struct ModelCatalog {
 impl ModelCatalog {
     pub fn load_from_store(store: std::sync::Arc<crate::store::Store>) -> Result<Self> {
         let cache = store.read_blocking(|db| {
-            let mut cache = Cache::default();
-            let rows = db
-                .prepare(
-                    "SELECT provider_kind,model_id,metadata_json,fetched_at FROM model_catalog",
-                )?
-                .query_map([], |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, String>(2)?,
-                        r.get::<_, i64>(3)?,
-                    ))
-                })?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            for (kind, id, json, at) in rows {
-                if kind == VERSION_KIND {
-                    cache.version = serde_json::from_str(&json)?;
-                    continue;
+            let stored: Option<(Vec<u8>, Option<String>, i64)> = db
+                .query_row(
+                    "SELECT document,etag,fetched_at FROM model_catalog WHERE id=1",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()?;
+            match stored {
+                Some((document, etag, at)) => {
+                    // A document this build cannot index must not stop Squire
+                    // from starting: start empty and refetch it.
+                    Ok(
+                        Cache::from_document(&document, at.max(0) as u64 / 1000, etag)
+                            .unwrap_or_else(|error| {
+                                tracing::warn!("Ignoring stored model catalog: {error:#}");
+                                Cache::default()
+                            }),
+                    )
                 }
-                if let Some(wire_kind) = kind.strip_prefix(WIRE_KIND_PREFIX) {
-                    let package: String = serde_json::from_str(&json)?;
-                    cache
-                        .wires
-                        .entry(wire_kind.to_string())
-                        .or_default()
-                        .insert(id, package);
-                    continue;
-                }
-                let metadata = serde_json::from_str(&json)?;
-                cache.fetched_at = at as u64 / 1000;
-                if kind == "__normalized" {
-                    cache.models.insert(id, metadata);
-                } else {
-                    cache
-                        .providers
-                        .entry(kind)
-                        .or_default()
-                        .insert(id, metadata);
-                }
+                None => Ok(Cache::default()),
             }
-            Ok(cache)
         })?;
         Ok(Self {
             store: Some(store),
@@ -271,15 +258,6 @@ impl ModelCatalog {
             .map(|model| model.max_output)
     }
 
-    pub fn has_wires(&self, kind: &str) -> bool {
-        self.cache
-            .read()
-            .expect("model catalog")
-            .wires
-            .get(kind)
-            .is_some_and(|models| !models.is_empty())
-    }
-
     pub fn wire(&self, kind: &str, id: &str) -> Option<String> {
         let cache = self.cache.read().expect("model catalog");
         cache.wires.get(kind)?.get(id).cloned()
@@ -300,10 +278,8 @@ impl ModelCatalog {
         let _refresh = self.refresh.lock().await;
         let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
         {
-            // A cache written by an older build lacks data this one reads,
-            // so it is refetched however recent it is.
             let cache = self.cache.read().expect("model catalog");
-            if cache.version == CACHE_VERSION
+            if cache.fetched_at != 0
                 && now.saturating_sub(cache.fetched_at) < REFRESH_INTERVAL.as_secs()
             {
                 return Ok(());
@@ -317,74 +293,47 @@ impl ModelCatalog {
             *attempt = Some(Instant::now());
         }
 
-        let response = reqwest::Client::new()
+        let previous_etag = self.cache.read().expect("model catalog").etag.clone();
+        let mut request = reqwest::Client::new()
             .get(url)
-            .timeout(Duration::from_secs(8))
-            .send()
-            .await?
-            .error_for_status()?;
-        if let Some(size) = response.content_length() {
-            ensure!(
-                size <= MAX_RESPONSE_BYTES as u64,
-                "Model catalog is too large"
-            );
+            .timeout(Duration::from_secs(8));
+        if let Some(etag) = previous_etag {
+            request = request.header(reqwest::header::IF_NONE_MATCH, etag);
         }
-        let bytes = response.bytes().await?;
-        ensure!(
-            bytes.len() <= MAX_RESPONSE_BYTES,
-            "Model catalog is too large"
-        );
-        let source: Value = serde_json::from_slice(&bytes)?;
-        let providers = extract(&source)?;
-        let models = index(&source);
-        ensure!(
-            !providers.is_empty() || !models.is_empty(),
-            "Model catalog contains no models"
-        );
-
-        let next = Cache {
-            version: CACHE_VERSION,
-            fetched_at: now,
-            providers,
-            models,
-            wires: extract_wires(&source),
-        };
-        let mut rows = Vec::new();
-        for (kind, models) in &next.providers {
-            for (id, metadata) in models {
-                rows.push((kind.clone(), id.clone(), serde_json::to_string(metadata)?));
-            }
+        let response = request.send().await?;
+        if response.status() == reqwest::StatusCode::NOT_MODIFIED {
+            store
+                .write(move |db| {
+                    db.execute(
+                        "UPDATE model_catalog SET fetched_at=?1 WHERE id=1",
+                        [now as i64 * 1000],
+                    )?;
+                    Ok(())
+                })
+                .await?;
+            self.cache.write().expect("model catalog").fetched_at = now;
+            return Ok(());
         }
-        for (id, metadata) in &next.models {
-            rows.push((
-                "__normalized".into(),
-                id.clone(),
-                serde_json::to_string(metadata)?,
-            ));
-        }
-        for (kind, packages) in &next.wires {
-            for (id, package) in packages {
-                rows.push((
-                    format!("{WIRE_KIND_PREFIX}{kind}"),
-                    id.clone(),
-                    serde_json::to_string(package)?,
-                ));
-            }
-        }
-        rows.push((
-            VERSION_KIND.into(),
-            String::new(),
-            serde_json::to_string(&CACHE_VERSION)?,
-        ));
+        let response = response.error_for_status()?;
+        let etag = response
+            .headers()
+            .get(reqwest::header::ETAG)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string);
+        let bytes =
+            crate::util::limited_bytes(response, MAX_RESPONSE_BYTES, "Model catalog is too large")
+                .await?;
+        let next = Cache::from_document(&bytes, now, etag.clone())?;
         store
             .write(move |db| {
-                db.execute("DELETE FROM model_catalog", [])?;
-                for (kind, id, json) in rows {
-                    db.execute(
-                        "INSERT INTO model_catalog VALUES (?1,?2,?3,?4)",
-                        rusqlite::params![kind, id, json, now as i64 * 1000],
-                    )?;
-                }
+                db.execute(
+                    "INSERT INTO model_catalog(id,document,etag,fetched_at) \
+                     VALUES (1,?1,?2,?3) \
+                     ON CONFLICT(id) DO UPDATE SET \
+                     document=excluded.document,etag=excluded.etag, \
+                     fetched_at=excluded.fetched_at",
+                    rusqlite::params![bytes.as_slice(), etag, now as i64 * 1000],
+                )?;
                 Ok(())
             })
             .await?;

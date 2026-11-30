@@ -20,6 +20,7 @@ const DEFAULT_TREE_MAX_RESULTS: usize = 200;
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
+    pub version: u32,
     pub ports: PortSettings,
     pub limits: LimitSettings,
     /// Host names, besides loopback, that the web UI answers on: a reverse
@@ -64,13 +65,19 @@ impl Settings {
             // path in the error if the shape is otherwise invalid.
             let mut value: serde_json::Value =
                 serde_json::from_str(&raw).context("Invalid settings.json")?;
-            migrate_zeros(&mut value);
+            let legacy = value.get("version").is_none();
+            if legacy {
+                migrate_zeros(&mut value);
+            }
             let settings: Self = serde_json::from_value(value).map_err(|e| {
                 anyhow::anyhow!(
                     "Invalid settings.json ({}); delete it to regenerate defaults",
                     e
                 )
             })?;
+            if legacy {
+                settings.save(storage)?;
+            }
             return Ok(settings);
         }
 
@@ -86,17 +93,12 @@ impl Settings {
         }
         crate::util::write_json(path, self)
     }
-
-    /// Positivity of ports and limits is enforced by NonZero* types at
-    /// deserialization time; nothing else needs checking.
-    pub fn validate(&self) -> Result<()> {
-        Ok(())
-    }
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            version: 1,
             ports: PortSettings::default(),
             limits: LimitSettings::default(),
             allowed_hosts: Vec::new(),
@@ -124,7 +126,7 @@ impl Default for LimitSettings {
                 .expect("default must be positive"),
             command_timeout_ms: NonZeroU64::new(DEFAULT_COMMAND_TIMEOUT_MS)
                 .expect("default must be positive"),
-            action_max_runtime_ms: NonZeroU64::new(20 * 60 * 1000)
+            action_max_runtime_ms: NonZeroU64::new(60 * 60 * 1000)
                 .expect("default must be positive"),
             command_output_limit_bytes: NonZeroUsize::new(DEFAULT_COMMAND_OUTPUT_LIMIT_BYTES)
                 .expect("default must be positive"),
@@ -136,8 +138,7 @@ impl Default for LimitSettings {
     }
 }
 
-/// Replace explicit `0` values for NonZero fields with defaults before
-/// deserialization, so old configs fail forward instead of failing to boot.
+/// Once-only migration for versionless settings that used zero for unset limits.
 fn migrate_zeros(value: &mut serde_json::Value) {
     let defaults = Settings::default();
     let default_value = serde_json::to_value(&defaults).expect("defaults serialize");

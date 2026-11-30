@@ -1,6 +1,7 @@
 import { Cell, If } from "retend";
-import { Button, Dialog, ModalHeading } from "squire-ui";
+import { Button, Field, Input } from "squire-ui";
 
+import { ConfirmDeleteDialog } from "@/components/ui/ConfirmDeleteDialog/ConfirmDeleteDialog";
 import {
   deleteAllConversations,
   deleteAllPlugins,
@@ -9,6 +10,7 @@ import {
 import type { BulkDeleteResult } from "@/platform/desktopClient";
 
 import { SettingRow } from "./SettingRow";
+import { useSettings } from "./SettingsScope";
 
 import classes from "./DataDeletionSettings.module.css";
 import editorClasses from "./SettingsEditor.module.css";
@@ -34,12 +36,14 @@ function DeleteSetting(props: DeleteSettingProps) {
 
   const setOpen = (next: boolean) => {
     if (deletion.pending.get()) return;
-    open.set(next);
-    confirmation.set("");
-    if (next) {
-      deletion.error.set(null);
-      success.set(null);
-    }
+    Cell.batch(() => {
+      open.set(next);
+      confirmation.set("");
+      if (next) {
+        deletion.error.set(null);
+        success.set(null);
+      }
+    });
   };
 
   const confirm = async () => {
@@ -50,6 +54,8 @@ function DeleteSetting(props: DeleteSettingProps) {
       setOpen(false);
     }
   };
+  const handleCancel = () => setOpen(false);
+  const handleConfirm = () => void confirm();
 
   return (
     <SettingRow
@@ -58,94 +64,73 @@ function DeleteSetting(props: DeleteSettingProps) {
         <>
           <p>{hint}</p>
           {If(success, (message) => (
-            <p class={classes.success} role="status">
+            <p role="status" class={classes.success}>
               {message}
             </p>
           ))}
         </>
       }
     >
-      <Dialog id={dialogId} open={open} onOpenChange={setOpen}>
-        <Dialog.Trigger>
+      <ConfirmDeleteDialog
+        id={dialogId}
+        open={open}
+        trigger={
           <Button type="button" variant="outline" class={classes.trigger}>
             {title}
           </Button>
-        </Dialog.Trigger>
-        <Dialog.Content size="medium" class={classes.dialogContent} ariaLabel={title}>
-          <form class={classes.dialog} onSubmit--prevent={confirm} aria-busy={deletion.pending}>
-            <div class={classes.intro}>
-              <ModalHeading title={`${title}?`} subtitle={warning} />
-            </div>
-            <div class={classes.field}>
-              <label class={classes.confirmLabel} for={`${dialogId}-confirm`}>
-                Type DELETE to confirm
-              </label>
-              <input
-                id={`${dialogId}-confirm`}
-                class={classes.confirmInput}
-                type="text"
-                spellcheck={false}
-                value={confirmation}
-                onInput={(event: Event) =>
-                  confirmation.set((event.currentTarget as HTMLInputElement).value)
-                }
-              />
-            </div>
-            {If(deletion.error, (failure) => (
-              <p class={classes.error} role="alert">
-                {failure.message}
-              </p>
-            ))}
-            <div class={classes.actions}>
-              <Button
-                type="button"
-                variant="outline"
-                disabled={deletion.pending}
-                onClick={() => setOpen(false)}
-              >
-                Cancel
-              </Button>
-              <Button
-                type="submit"
-                variant="danger"
-                class={classes.confirmDanger}
-                disabled={cannotDelete}
-              >
-                {submitLabel}
-              </Button>
-            </div>
-          </form>
-        </Dialog.Content>
-      </Dialog>
+        }
+        title={`${title}?`}
+        message={warning}
+        confirmLabel={submitLabel}
+        confirmDisabled={cannotDelete}
+        busy={deletion.pending}
+        error={deletion.error}
+        onOpenChange={setOpen}
+        onCancel={handleCancel}
+        onConfirm={handleConfirm}
+      >
+        <Field id={`${dialogId}-confirm`} class={classes.field}>
+          <Field.Label class={classes.confirmLabel}>Type DELETE to confirm</Field.Label>
+          <Input
+            type="text"
+            spellcheck={false}
+            value={confirmation}
+            class={classes.confirmInput}
+            onChange={(next) => confirmation.set(next)}
+          />
+        </Field>
+      </ConfirmDeleteDialog>
     </SettingRow>
   );
 }
 
 export function DataDeletionSettings() {
+  const { device } = useSettings();
+
   return (
-    <section class={editorClasses.group} aria-label="Delete data">
+    <section aria-label="Delete data" class={editorClasses.group}>
       <h2 class={editorClasses.groupHeading}>Delete data</h2>
       <div class={editorClasses.groupFields}>
         <DeleteSetting
           title="Delete all plugins"
           hint="Remove every installed plugin, its settings, credentials and stored data."
           warning="All installed plugins and their local data will be permanently removed. This cannot be undone."
-          action={deleteAllPlugins}
           unit="plugins"
+          action={() => deleteAllPlugins(device.get())}
         />
         <DeleteSetting
           title="Delete all chats"
           hint="Remove all local chats, messages and their attachments."
           warning="All chats, messages and their attachments will be permanently removed. Active chats will be stopped before deletion. This cannot be undone."
-          action={deleteAllConversations}
           unit="chats"
+          action={() => deleteAllConversations(device.get())}
         />
         <DeleteSetting
           title="Delete all threads"
           hint="Remove external-agent thread history and recorded tool calls."
           warning="All recorded connection threads, tool calls and their saved results will be permanently removed. This does not sign you out. This cannot be undone."
-          action={deleteAllThreads}
           unit="threads"
+          action={() => deleteAllThreads(device.get())}
         />
       </div>
     </section>

@@ -4,10 +4,12 @@ import { updateDesktopSettings } from "@/platform/desktopClient";
 import type { DesktopSettingsResponse } from "@/platform/desktopClient";
 import { errorMessage } from "@/utils/misc";
 
+import { BrowserSettings } from "./BrowserSettings";
 import { DataDeletionSettings } from "./DataDeletionSettings";
 import { draftChanges, fieldsOf, makeDraft, PAGES } from "./SettingsDefinitions";
 import type { DraftValues, SettingsKind, SettingsPageDefinition } from "./SettingsDefinitions";
 import { SettingsFooter, SettingsGroups } from "./SettingsFormParts";
+import { useSettings } from "./SettingsScope";
 
 import classes from "./SettingsEditor.module.css";
 
@@ -19,20 +21,23 @@ interface SettingsFormProps {
 
 function SettingsForm(props: SettingsFormProps) {
   const { initial, definition, onUpdated } = props;
+  const { device } = useSettings();
   const saved = Cell.source(initial.settings);
   const draft = Cell.source<DraftValues>(makeDraft(initial.settings, definition));
   const errors = Cell.source<Record<string, string>>({});
   const restartRequired = Cell.source(initial.restartRequired);
   const success = Cell.source(false);
   const fields = fieldsOf(definition);
-  const update = Cell.task(async (changes: Parameters<typeof updateDesktopSettings>[0]) => {
+  const update = Cell.task(async (changes: Parameters<typeof updateDesktopSettings>[1]) => {
     success.set(false);
-    const response = await updateDesktopSettings(changes);
-    saved.set(response.settings);
-    draft.set(makeDraft(response.settings, definition));
-    errors.set({});
-    restartRequired.set(response.restartRequired);
-    success.set(true);
+    const response = await updateDesktopSettings(device.get(), changes);
+    Cell.batch(() => {
+      saved.set(response.settings);
+      draft.set(makeDraft(response.settings, definition));
+      errors.set({});
+      restartRequired.set(response.restartRequired);
+      success.set(true);
+    });
     onUpdated?.(response);
   });
   const busy = update.pending;
@@ -70,13 +75,20 @@ function SettingsForm(props: SettingsFormProps) {
   };
 
   return (
-    <form class={classes.form} onSubmit--prevent={save} aria-busy={busy}>
+    <form aria-busy={busy} class={classes.form} onSubmit--prevent={save}>
       {If(restartRequired, () => (
-        <p class={classes.notice} role="status">
+        <p role="status" class={classes.notice}>
           Changes are saved. Restart Squire for them to take effect.
         </p>
       ))}
-      <SettingsGroups definition={definition} draft={draft} errors={errors} busy={busy} />
+      <SettingsGroups
+        definition={definition}
+        draft={draft}
+        errors={errors}
+        busy={busy}
+        onDraftChange={(next) => draft.set(next)}
+        onErrorsChange={(next) => errors.set(next)}
+      />
       <SettingsFooter
         error={error}
         showFooter={showFooter}
@@ -104,16 +116,19 @@ export function SettingsEditor(props: SettingsEditorProps) {
     <section class={classes.page}>
       <div class={classes.content}>
         <header class={classes.heading}>
-          <h1 class={classes.title} title={definition.title}>
+          <h1 title={definition.title} class={classes.title}>
             {definition.title}
           </h1>
           {If(definition.subtitle !== undefined, () => (
-            <p class={classes.subtitle} title={definition.subtitle}>
+            <p title={definition.subtitle} class={classes.subtitle}>
               {definition.subtitle}
             </p>
           ))}
         </header>
         <SettingsForm initial={initial} definition={definition} onUpdated={onUpdated} />
+        {If(kind === "advanced", () => (
+          <BrowserSettings />
+        ))}
         {If(kind === "privacy", () => (
           <DataDeletionSettings />
         ))}

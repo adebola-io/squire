@@ -1,0 +1,175 @@
+/* Device rows ------------------------------------------------------------ */
+
+/* One device per row: icon, name with an optional status line, then its actions. */
+.row {
+  display: grid;
+  grid-template-areas: "icon text actions";
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--squire-space-half) var(--squire-space-2);
+  min-inline-size: 0;
+  min-block-size: var(--squire-space-7);
+  padding-block: var(--squire-space-1);
+  padding-inline: var(--squire-space-2) var(--squire-space-1);
+
+  & > :first-child {
+    grid-area: icon;
+  }
+}
+
+.rowActions {
+  grid-area: actions;
+  display: flex;
+  flex-direction: row;
+  justify-content: end;
+  gap: var(--squire-space-half);
+}
+
+/* Narrow: the name keeps the full width, and the actions take a line of their own. */
+@container (width < 34rem) {
+  .row {
+    grid-template-areas:
+      "icon text"
+      ". actions";
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+}
+
+.rowText {
+  grid-area: text;
+  display: flex;
+  flex-direction: column;
+  gap: var(--squire-text-gap);
+  min-inline-size: 0;
+
+  & > * {
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+
+.rowTitle {
+  font: var(--text-body);
+  font-weight: 500;
+  color: var(--base);
+}
+
+.rowMeta {
+  font: var(--text-small);
+  color: var(--chat-text-muted);
+}
+
+/* SSH: heading and hint, with the switch at the end of the same line. */
+.setting {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: var(--squire-space-2);
+  min-inline-size: 0;
+
+  & > :first-child {
+    flex: 1 1 0;
+    min-inline-size: 0;
+  }
+}
+
+/* Add device dialog ------------------------------------------------------ */
+
+.dialogBody {
+  display: flex;
+  flex-direction: column;
+  gap: var(--squire-space-3);
+  min-inline-size: 0;
+}
+
+.panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--squire-space-1);
+  min-inline-size: 0;
+}
+
+.step {
+  font: var(--text-small);
+  color: var(--chat-text-muted);
+  white-space: normal;
+  text-wrap: pretty;
+
+  /* A later step starts a new part of the panel. */
+  &:not(:first-child) {
+    padding-block-start: var(--squire-space-2);
+  }
+}
+
+/* How long the string keeps working: sits right under it. */
+.validity {
+  font: var(--text-small);
+  color: var(--chat-text-muted);
+}
+
+.actionRow {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: var(--squire-space-2);
+  min-inline-size: 0;
+}
+
+/* Read-only values share the paste field's box, so the panels read alike. */
+.copyValue,
+.field {
+  flex: 1 1 0;
+  inline-size: 100%;
+  min-inline-size: 0;
+  min-block-size: var(--squire-space-6);
+  padding-inline: var(--squire-space-2);
+  padding-block: var(--squire-space-1);
+  background: var(--foreground);
+  border: var(--squire-surface-stroke) solid var(--line-highlight);
+  border-radius: var(--squire-round-sm);
+  box-shadow: none;
+  color: var(--base);
+}
+
+/* One line, cut with an ellipsis; the whole value is in its title and on the clipboard. */
+.copyValue {
+  display: block;
+  align-content: center;
+  overflow: hidden;
+  font: var(--log-font);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.field {
+  font: var(--text-body);
+
+  &::placeholder {
+    color: var(--chat-text-placeholder);
+  }
+
+  &:focus-visible {
+    outline: var(--squire-focus-ring);
+    outline-offset: var(--squire-space-quarter);
+  }
+
+  &[aria-invalid="true"] {
+    border-color: var(--error);
+  }
+}
+
+/* Widest label ("Copied") plus its icon, gap and padding: every action label shares an axis. */
+.action:is(.action) {
+  flex: none;
+  inline-size: var(--squire-space-15);
+  justify-content: center;
+  gap: var(--squire-space-1);
+}
+
+.actionIcon {
+  flex: none;
+  inline-size: var(--squire-space-2);
+  block-size: var(--squire-space-2);
+}

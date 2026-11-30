@@ -2,6 +2,9 @@
   display: flex;
   flex-direction: column;
   scrollbar-width: var(--squire-scrollbar-width, none);
+  /* The standard properties make Chromium paint its own scrollbar, so the track is
+     cleared here: the thumb keeps the app's tone and nothing sits behind it. */
+  scrollbar-color: var(--squire-scrollbar-thumb, transparent) transparent;
 
   &[data-direction="horizontal"] {
     --fade-scroll-direction: to right;

@@ -1,9 +1,9 @@
 // Squire Plugin Component ABI.
-//
+
 // Components are trusted native code. They run host programs and read and
 // write the host filesystem, like a child process Squire started. This world
 // is the supported surface, not a sandbox.
-//
+
 // Squire supports only the current ABI; incompatible changes require affected
 // Plugins to be rebuilt.
 
@@ -160,6 +160,9 @@ interface env {
   /// error reports a failed create. Content already in memory should be
   /// returned as `attachment-source.bytes` instead.
   staging-directory: func() -> result<string, string>;
+  /// Verified path to a marketplace-installed companion binary declared by this
+  /// Plugin, or none when no companion with that name is installed.
+  companion-path: func(name: string) -> option<string>;
 }
 
 /// Host-mediated HTTP egress.
@@ -295,6 +298,10 @@ interface status {
   /// Replaces the action's current status with one line of plain text (at
   /// most 500 bytes are kept). An empty message clears it.
   report: func(message: string);
+  /// Marks the current invocation as needing plugin account/device
+  /// reconnection before returning an error, so Squire prompts to reconnect
+  /// and retries once.
+  require-auth: func(message: string);
 }
 
 /// Host-managed persistent browser capability. The host derives profile

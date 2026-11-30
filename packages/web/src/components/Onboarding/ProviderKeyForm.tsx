@@ -1,7 +1,8 @@
 import { Cell, If } from "retend";
-import { Button, Icon } from "squire-ui";
+import { Button, Field, Icon } from "squire-ui";
 
 import { updateProvider, type DesktopProviderProfile } from "@/platform/desktopClient";
+import { LOCAL_DEVICE } from "@/platform/deviceScope";
 import { useChat } from "@/scopes/ChatScope";
 import { useSecretVisibility } from "@/utils/secretField";
 
@@ -27,9 +28,9 @@ export function KeyForm(props: KeyFormProps) {
   const { refreshProviders } = useChat();
   const secret = Cell.source("");
   const visibility = useSecretVisibility();
-  const inputId = `onboarding-key-${profile.id}`;
+  const fieldId = `onboarding-key-${profile.id}`;
   const save = Cell.task(async (_: null) => {
-    await updateProvider(profile.id, {
+    await updateProvider(LOCAL_DEVICE, profile.id, {
       displayName: profile.displayName,
       kind: profile.kind,
       baseUrl: profile.baseUrl,
@@ -40,6 +41,7 @@ export function KeyForm(props: KeyFormProps) {
   });
   const disabled = Cell.derived(() => save.pending.get() || secret.get().trim() === "");
   const failure = Cell.derived(() => save.error.get()?.message ?? null);
+  const invalid = Cell.derived(() => failure.get() !== null);
   const label = profile.keyLabel || "API key";
   const hint = profile.configured
     ? "A key is saved. Paste a new one to replace it."
@@ -48,37 +50,35 @@ export function KeyForm(props: KeyFormProps) {
     if (!disabled.get()) void save.runWith(null);
   };
   return (
-    <form class={classes.keyForm} onSubmit--prevent={submit} aria-busy={save.pending}>
-      <label class={classes.fieldLabel} for={inputId}>
-        {label}
-      </label>
-      <div class={classes.keyField}>
-        <input
-          id={inputId}
-          type={visibility.inputType}
-          {...{ autocomplete: "new-password" }}
-          placeholder="Paste your API key"
-          onInput={(event: Event) => secret.set((event.currentTarget as HTMLInputElement).value)}
-        />
-        <button
-          type="button"
-          title={visibility.label}
-          aria-label={visibility.label}
-          onClick={visibility.toggle}
-        >
-          <Icon name={visibility.icon} aria-hidden="true" />
-        </button>
-      </div>
-      <p class={classes.hint}>{hint}</p>
+    <form aria-busy={save.pending} class={classes.keyForm} onSubmit--prevent={submit}>
+      <Field id={fieldId} invalid={invalid}>
+        <Field.Label class={classes.fieldLabel}>{label}</Field.Label>
+        <div class={classes.keyField}>
+          <input
+            id={`${fieldId}-control`}
+            type={visibility.inputType}
+            aria-invalid={invalid}
+            aria-describedby={`${fieldId}-description ${fieldId}-error`}
+            {...{ autocomplete: "new-password" }}
+            placeholder="Paste your API key"
+            onInput={(event: Event) => secret.set((event.currentTarget as HTMLInputElement).value)}
+          />
+          <button
+            type="button"
+            title={visibility.label}
+            aria-label={visibility.label}
+            onClick={visibility.toggle}
+          >
+            <Icon name={visibility.icon} aria-hidden="true" />
+          </button>
+        </div>
+        <Field.Description class={classes.hint}>{hint}</Field.Description>
+        <Field.ErrorMessage class={classes.error}>{failure}</Field.ErrorMessage>
+      </Field>
       {If(profile.docUrl !== "", () => (
-        <a class={classes.docLink} href={profile.docUrl} target="_blank" rel="noopener noreferrer">
+        <a href={profile.docUrl} target="_blank" rel="noopener noreferrer" class={classes.docLink}>
           Get an API key
         </a>
-      ))}
-      {If(failure, (message) => (
-        <p class={classes.error} role="alert">
-          {message}
-        </p>
       ))}
       <Footnote />
       <div class={classes.actions}>

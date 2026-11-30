@@ -1,7 +1,7 @@
 use crate::{
-    account, agent, config::Config, connections, conversations, marketplace,
-    marketplace_operations, mcp_runtime, mcp_transform, plugins, providers::ProviderRegistry,
-    remote, roots, wasm,
+    account, acp, agent, config::Config, conversations, marketplace, marketplace_operations,
+    mcp_polling, mcp_runtime, mcp_transform, plugin_connections, plugins,
+    providers::ProviderRegistry, remote, roots, wasm,
 };
 use anyhow::Result;
 use serde_json::json;
@@ -33,14 +33,31 @@ pub struct AppState {
     pub plugins: Shared<()>,
     pub plugin_catalog: Arc<RwLock<Option<Arc<plugins::PluginCatalog>>>>,
     pub plugin_credentials: Arc<plugins::PluginCredentials>,
+    pub plugin_connections: Arc<plugin_connections::PluginConnectionManager>,
     pub roots: Arc<RwLock<Option<Arc<roots::RootSet>>>>,
     pub store: Arc<crate::store::Store>,
+    /// Identity of this server process; stale persisted work belongs to a prior boot.
+    pub boot_id: Arc<str>,
     pub account: Arc<account::AccountManager>,
     pub remote: Arc<remote::Manager>,
+    pub pairing: Arc<remote::pairing::Pairing>,
+    /// Controller side of paired control: one pinned tunnel per target.
+    pub proxy: Arc<remote::proxy::Proxy>,
+    /// The controller's own copy of every paired computer's summaries.
+    pub remote_index: Arc<remote::index::RemoteIndex>,
+    /// How many local windows are visible, which is what keeps the index and
+    /// its long-polls running (plan 041, section 3).
+    pub local_viewers: tokio::sync::watch::Sender<usize>,
+    /// What a local `squire remote ssh-proxy` shows to use [`Self::proxy`] for SSH.
+    pub ssh_token: Arc<remote::SshToken>,
+    #[cfg(unix)]
+    pub ssh: Arc<remote::ssh::SshManager>,
     /// Revisions and live activity behind Conversation events.
     pub conversation_live: Arc<conversations::events::LiveState>,
     pub agent: Arc<agent::AgentRuntime>,
+    pub acp: Arc<acp::AcpRuntime>,
     pub jobs: Arc<crate::jobs::JobManager>,
+    pub shell: Arc<crate::shell::ShellRuntime>,
     pub marketplace_operations: Arc<marketplace_operations::Operations>,
     pub marketplace_catalog: Arc<RwLock<marketplace::CatalogState>>,
     pub marketplace_client: reqwest::Client,
@@ -50,8 +67,13 @@ pub struct AppState {
     pub(crate) mcp_candidates: Arc<Mutex<HashMap<String, plugins::McpCandidate>>>,
     pub mcp_runtime: Arc<mcp_runtime::McpRuntime>,
     pub mcp_transform: Arc<mcp_transform::McpTransformRuntime>,
+    pub mcp_polling: Arc<mcp_polling::McpPollingRuntime>,
     pub wasm: Arc<wasm::WasmRuntime>,
     pub title_jobs: Arc<crate::auto_title::TitleJobs>,
+    pub routines: Arc<crate::routines::RoutinesRuntime>,
+    pub update: Arc<crate::update::UpdateManager>,
+    /// Cancelled when server shutdown begins so long-polls return immediately.
+    pub shutdown: tokio_util::sync::CancellationToken,
 }
 
 impl AppState {
@@ -90,7 +112,26 @@ impl AppState {
         let (desktop_events, _) = broadcast::channel(DESKTOP_EVENT_CAPACITY);
         crate::logging::init(&config.storage.squire_home);
         let store = Arc::new(crate::store::Store::open(&config.storage)?);
-        let providers = ProviderRegistry::from_store(store.clone())?;
+        let pairing = remote::pairing::Pairing::new(store.clone(), desktop_events.clone())?;
+        let boot_id = uuid::Uuid::new_v4().to_string();
+        let shell = Arc::new(crate::shell::ShellRuntime::new(
+            &boot_id,
+            &config.storage.squire_home,
+        )?);
+        let boot = boot_id.clone();
+        store.write_blocking(move |db| {
+            db.execute(
+                "INSERT INTO meta(key,value) VALUES ('current_boot',?1) \
+                 ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                [boot],
+            )?;
+            Ok(())
+        })?;
+        let acp = Arc::new(acp::AcpRuntime::new(
+            store.clone(),
+            config.storage.squire_home.clone(),
+        )?);
+        let providers = ProviderRegistry::from_store(store.clone(), acp.clone())?;
         let account = Arc::new(account::AccountManager::new(
             store.clone(),
             config.service_url.clone(),
@@ -101,13 +142,50 @@ impl AppState {
             account.clone(),
             desktop_events.clone(),
         )?);
+        let proxy = remote::proxy::Proxy::new(store.clone(), account.clone())?;
+        // A local events socket is visible until its window says otherwise, so
+        // the index starts working as soon as a window opens.
+        let (local_viewers, local_window_count) = tokio::sync::watch::channel(0usize);
+        let remote_index = remote::index::RemoteIndex::new(
+            store.clone(),
+            proxy.clone(),
+            desktop_events.clone(),
+            local_window_count,
+        );
+        let ssh_token = Arc::new(remote::SshToken::issue(&config.storage.squire_home)?);
+        #[cfg(unix)]
+        let ssh = remote::ssh::SshManager::new(
+            store.clone(),
+            config.command_path.clone(),
+            desktop_events.clone(),
+        )?;
         let component_cache = config.storage.squire_home.join("cache").join("components");
+        let transform_cache = config
+            .storage
+            .squire_home
+            .join("cache")
+            .join("mcp-transforms");
+        let wasm = Arc::new(wasm::WasmRuntime::new(component_cache)?);
+        let mcp_transform = Arc::new(mcp_transform::McpTransformRuntime::new(
+            wasm.engine().clone(),
+            wasm.epoch(),
+            transform_cache,
+        )?);
+        let mcp_polling = Arc::new(mcp_polling::McpPollingRuntime::new(
+            wasm.engine().clone(),
+            wasm.epoch(),
+            config.storage.squire_home.join("cache").join("mcp-pollers"),
+        )?);
         let browser = Arc::new(crate::browser::BrowserService::new(
             config.storage.squire_home.clone(),
             config.command_path.clone(),
             store.clone(),
             desktop_events.clone(),
         ));
+        let update = Arc::new(crate::update::UpdateManager::new(
+            &config.service_url,
+            desktop_events.clone(),
+        )?);
         let marketplace_cached = marketplace::load_cached(&config.storage.squire_home);
         let state = Self {
             config: Arc::new(config),
@@ -131,22 +209,35 @@ impl AppState {
             plugins: shared(()),
             plugin_catalog: Arc::new(RwLock::new(None)),
             plugin_credentials: Arc::new(plugins::PluginCredentials::default()),
+            plugin_connections: Arc::new(plugin_connections::PluginConnectionManager::default()),
             roots: Arc::new(RwLock::new(None)),
             store,
+            boot_id: Arc::from(boot_id),
             account,
             remote: remote.clone(),
+            pairing,
+            proxy,
+            remote_index,
+            local_viewers,
+            ssh_token,
+            #[cfg(unix)]
+            ssh,
             conversation_live: Arc::new(conversations::events::LiveState::default()),
             agent: Arc::new(agent::AgentRuntime::new(providers)),
+            acp,
             jobs: Arc::new(crate::jobs::JobManager::default()),
+            shell,
             browser,
             mcp_candidates: Arc::new(Mutex::new(HashMap::new())),
             mcp_runtime: Arc::new(mcp_runtime::McpRuntime::default()),
-            mcp_transform: Arc::new(mcp_transform::McpTransformRuntime::new()?),
-            wasm: Arc::new(wasm::WasmRuntime::new(component_cache)?),
+            mcp_transform,
+            mcp_polling,
+            wasm,
             title_jobs: Arc::default(),
+            routines: Arc::default(),
+            update,
+            shutdown: tokio_util::sync::CancellationToken::new(),
         };
-        connections::interrupt_running(&state)?;
-        conversations::interrupt_running(&state)?;
         remote.attach(state.clone());
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             let store = Arc::downgrade(&state.store);
@@ -157,7 +248,11 @@ impl AppState {
                 .connection_payload_retention_days
                 .get();
             runtime.spawn(async move {
-                let mut interval = tokio::time::interval(std::time::Duration::from_secs(3600));
+                let period = std::time::Duration::from_secs(3600);
+                // Delay the first maintenance sweep so startup is not contending
+                // with full blob/attachment directory scans on disk.
+                let start = tokio::time::Instant::now() + std::time::Duration::from_secs(300);
+                let mut interval = tokio::time::interval_at(start, period);
                 loop {
                     interval.tick().await;
                     let Some(store) = store.upgrade() else { break };
@@ -169,4 +264,18 @@ impl AppState {
         }
         Ok(state)
     }
+}
+
+#[cfg(test)]
+pub(crate) fn test_state() -> (tempfile::TempDir, AppState) {
+    let dir = tempfile::TempDir::new().unwrap();
+    let mut config = Config::load_from_storage(crate::storage::StoragePaths::from_home(
+        dir.path().to_path_buf(),
+    ))
+    .unwrap();
+    config.web_port = 0;
+    let state = AppState::from_config(config).unwrap();
+    // A visible window: notifications stay in the app instead of reaching the OS.
+    state.local_viewers.send_replace(1);
+    (dir, state)
 }

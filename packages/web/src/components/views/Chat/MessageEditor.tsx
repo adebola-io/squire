@@ -1,12 +1,15 @@
 import { Textarea } from "innate-ui";
-import { Cell, onConnected, type SourceCell } from "retend";
+import { Cell } from "retend";
+
+import { useAutoFocus } from "@/utils/hooks";
 
 import classes from "./Chat.module.css";
 
 interface MessageEditorProps {
-  draft: SourceCell<string>;
+  draft: Cell<string>;
   busy: Cell<boolean>;
   submitLabel: string;
+  onDraftChange: (value: string) => void;
   onSave: () => Promise<void>;
   onCancel: () => void;
 }
@@ -17,11 +20,14 @@ interface MessageEditorProps {
  * sit under it. Enter sends, Shift+Enter inserts a newline, and Escape cancels.
  */
 export function MessageEditor(props: MessageEditorProps) {
-  const { draft, busy, submitLabel, onSave, onCancel } = props;
+  const { draft, busy, submitLabel, onDraftChange, onSave, onCancel } = props;
   const inputRef = Cell.source<HTMLTextAreaElement | null>(null);
   const submitDisabled = Cell.derived(() => {
     return busy.get() || draft.get().trim() === "";
   });
+  const handleInput = (event: Event) => {
+    onDraftChange((event.currentTarget as HTMLTextAreaElement).value);
+  };
   const onKeyDown = (event: KeyboardEvent) => {
     // Keys pressed while an input method is composing belong to it: Escape dismisses the
     // candidate list and Enter confirms it.
@@ -37,47 +43,41 @@ export function MessageEditor(props: MessageEditorProps) {
     }
     // Enter sends; Shift+Enter keeps the textarea's newline.
     event.preventDefault();
-    (event.currentTarget as HTMLTextAreaElement).form?.requestSubmit();
+    void onSave();
   };
 
   // Place the caret at the end when editing starts.
-  onConnected(inputRef, (input) => {
-    input.focus();
-    const end = input.value.length;
-    input.setSelectionRange(end, end);
-  });
+  useAutoFocus(inputRef, { selection: "end" });
 
   return (
-    <form class={classes.editForm} onSubmit--prevent={onSave} aria-busy={busy}>
+    <form aria-busy={busy} class={classes.editForm} onSubmit--prevent={onSave}>
       <div class={[classes.userBubble, classes.editBubble]}>
         <Textarea
           ref={inputRef}
-          class={classes.editInput}
           value={draft}
           rows={1}
           aria-label="Edit message"
           disabled={busy}
-          onInput={(event) => {
-            draft.set((event.currentTarget as HTMLTextAreaElement).value);
-          }}
+          class={classes.editInput}
+          onInput={handleInput}
           onKeyDown={onKeyDown}
         />
       </div>
       <div class={classes.editActions}>
         <button
           type="button"
-          class={classes.editCancel}
           disabled={busy}
-          onClick={onCancel}
           title="Cancel (Esc)"
+          class={classes.editCancel}
+          onClick={onCancel}
         >
           Cancel
         </button>
         <button
           type="submit"
-          class={classes.editSubmit}
           disabled={submitDisabled}
           title={`${submitLabel} (Enter)`}
+          class={classes.editSubmit}
         >
           {submitLabel}
         </button>

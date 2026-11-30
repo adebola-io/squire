@@ -1,0 +1,12 @@
+/* The app shell sets `white-space: nowrap` on everything, so a toast has to opt back in: without
+   this a long failure cannot wrap and the card either stretches across the window or clips. */
+.message {
+  display: block;
+  max-inline-size: 24rem;
+  color: var(--base);
+  font: var(--text-small);
+  line-height: var(--squire-leading-tight);
+  white-space: normal;
+  text-wrap: pretty;
+  overflow-wrap: anywhere;
+}

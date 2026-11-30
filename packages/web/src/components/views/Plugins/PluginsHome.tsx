@@ -17,6 +17,12 @@ const LIBRARY_TABS = [
 export function PluginsHome() {
   const { search, libraryTab } = usePluginState();
   const discovering = Cell.derived(() => libraryTab.get() === "discover");
+  const handleTabChange = (value: "discover" | "installed") => {
+    Cell.batch(() => {
+      libraryTab.set(value);
+      search.set("");
+    });
+  };
   return (
     <section class={classes.pluginHome}>
       <header class={classes.header}>
@@ -25,16 +31,13 @@ export function PluginsHome() {
       </header>
       <div class={classes.installedPanel}>
         <Tabs
-          class={classes.detailTabs}
           label="Plugin library"
           tabs={LIBRARY_TABS}
           value={libraryTab}
-          onChange={(value) => {
-            libraryTab.set(value);
-            search.set("");
-          }}
+          class={classes.detailTabs}
+          onChange={handleTabChange}
         />
-        <SearchInput model={search} placeholder="Search plugins" label="Search plugins" />
+        <SearchInput model={search} placeholder="Search plugins" label="Search plugins" autofocus />
         {If(discovering, {
           true: () => <MarketplaceDiscover />,
           false: () => <MarketplaceInstalled />,

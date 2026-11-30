@@ -17,8 +17,11 @@ import {
 } from "@/components/ui/ParallelToolDetails";
 import { SkillToolDetails } from "@/components/ui/SkillToolDetails";
 import { ToolValue, toolValueCode } from "@/components/ui/ToolValue";
-import { getThreadCall, getConnectionThread } from "@/platform/desktopClient";
-import { onDesktopEvent } from "@/scopes/DesktopEventsScope";
+import { blobAttachmentUrl, getThreadCall, getConnectionThread } from "@/platform/desktopClient";
+import type { DesktopMessageOf } from "@/platform/desktopEvents";
+import { type DeviceId } from "@/platform/deviceScope";
+import { getLocale } from "@/platform/host";
+import { onEventFrom } from "@/scopes/DesktopEventsScope";
 
 import { ClientIcon, clientIconSrc } from "./ClientName";
 import { prepareHighlightedCode } from "./HighlightedCode";
@@ -34,6 +37,8 @@ interface PanelMedia {
 
 interface ToolCallPanelProps {
   entryId: string;
+  /** The computer that recorded the entry, and serves its attachments. */
+  device: DeviceId;
   prepared: PreparedToolCallPanel;
 }
 
@@ -55,11 +60,11 @@ function row(name: string, body: unknown, detail?: string): PanelItem {
 
 function inputItems(call: ToolCallDetail): PanelItem[] {
   return Object.entries(call.args)
-    .filter(([name]) => name !== "thread_id")
+    .filter(([name]) => name !== "thread_id" && !(call.tool === "shell" && name === "summary"))
     .map(([name, body]) => row(name, body));
 }
 
-function outputItems(call: ToolCallDetail): PanelItem[] {
+function outputItems(call: ToolCallDetail, device: DeviceId): PanelItem[] {
   const result = call.result;
   if (!result) return [row("result", "No result yet.")];
   if (result.error) return [row("error", result.error.message, "error")];
@@ -71,7 +76,8 @@ function outputItems(call: ToolCallDetail): PanelItem[] {
       body: attachment.name ?? "Attachment",
       media: {
         mimeType: attachment.mimeType,
-        url: attachment.url,
+        // From the computer that recorded it, which may not be this one.
+        url: blobAttachmentUrl(device, attachment.hash),
       },
     })),
   );
@@ -87,10 +93,10 @@ function mediaElement(media: PanelMedia, name: string) {
     return <PanelImage media={media} name={name} />;
   }
   if (media.mimeType.startsWith("audio/")) {
-    return <audio class={classes.toolCallPanelMedia} src={media.url} controls={"true" as const} />;
+    return <audio src={media.url} controls={"true" as const} class={classes.toolCallPanelMedia} />;
   }
   if (media.mimeType.startsWith("video/")) {
-    return <video class={classes.toolCallPanelMedia} src={media.url} controls={"true" as const} />;
+    return <video src={media.url} controls={"true" as const} class={classes.toolCallPanelMedia} />;
   }
   return (
     <a href={media.url} download="">
@@ -115,10 +121,10 @@ function PanelImage(props: PanelImageProps) {
   };
   return (
     <a
-      class={classes.toolCallPanelImage}
       href={media.url}
       target="_blank"
       rel="noreferrer"
+      class={classes.toolCallPanelImage}
       onClick={onClick}
     >
       <ZoomImage id={id} src={media.url} alt={name} />
@@ -133,7 +139,7 @@ function PanelSection(props: PanelSectionProps) {
       <h3 class={classes.toolCallPanelSectionTitle}>{title}</h3>
       <ol class={classes.toolCallPanelRows}>
         {For(rows, (row) => (
-          <li class={classes.toolCallPanelRow} data-status={row.detail}>
+          <li data-status={row.detail} class={classes.toolCallPanelRow}>
             <div class={classes.toolCallPanelRowHeader}>
               <strong>{row.name}</strong>
               {If(row.detail, (detail) => (
@@ -165,10 +171,11 @@ export interface PreparedToolCallPanel {
 
 export async function loadToolCallPanel(
   entryId: string,
+  device: DeviceId,
   signal: AbortSignal,
 ): Promise<PreparedToolCallPanel> {
-  const detail = await getThreadCall<ToolCallDetail>(entryId, signal);
-  const thread = await getConnectionThread<ConnectionThreadInfo>(detail.threadId, signal);
+  const detail = await getThreadCall<ToolCallDetail>(device, entryId, signal);
+  const thread = await getConnectionThread<ConnectionThreadInfo>(device, detail.threadId, signal);
   const kind = fileToolKind(detail.tool);
   const output = detail.result?.structuredContent;
   const error = detail.result?.error?.message ?? detail.error;
@@ -197,13 +204,13 @@ export async function loadToolCallPanel(
   }
 
   if (detail.tool !== "use_skills") {
-    const items = [...inputItems(detail), ...outputItems(detail)];
+    const items = [...inputItems(detail), ...outputItems(detail, device)];
     await prepareHighlightedCode(items.flatMap((item) => toolValueCode(item.body)));
   }
   return { detail, session: thread, file: null, parallel: null };
 }
 
-function useToolCallPanelState(entryId: string, prepared: PreparedToolCallPanel) {
+function useToolCallPanelState(entryId: string, device: DeviceId, prepared: PreparedToolCallPanel) {
   let initial: PreparedToolCallPanel | null = prepared;
   const entry = Cell.derivedAsync(async (_get, signal) => {
     if (initial !== null) {
@@ -211,7 +218,7 @@ function useToolCallPanelState(entryId: string, prepared: PreparedToolCallPanel)
       initial = null;
       return value;
     }
-    return loadToolCallPanel(entryId, signal);
+    return loadToolCallPanel(entryId, device, signal);
   });
   const detail = Cell.derivedAsync(async (get) => (await get(entry)).detail);
   const file = Cell.derivedAsync(async (get) => (await get(entry)).file);
@@ -225,35 +232,43 @@ function useToolCallPanelState(entryId: string, prepared: PreparedToolCallPanel)
   const status = Cell.derivedAsync(async (get) => (await get(detail)).status);
   const startedAt = Cell.derivedAsync(async (get) => (await get(detail)).startedAt);
   const dateRan = Cell.derivedAsync(async (get) =>
-    new Date(await get(startedAt)).toLocaleString(navigator.languages[0], {
+    new Date(await get(startedAt)).toLocaleString(getLocale(), {
       dateStyle: "medium",
       timeStyle: "short",
     }),
   );
-  const duration = Cell.derivedAsync(async (get) => (await get(detail)).durationMs);
+  const duration = Cell.derivedAsync(async (get) => {
+    const milliseconds = (await get(detail)).durationMs;
+    return milliseconds === null ? "In progress" : `${milliseconds}ms`;
+  });
   const threadClient = Cell.derivedAsync(async (get) => (await get(session))?.client ?? "");
   const threadTitle = Cell.derivedAsync(async (get) => (await get(session))?.title ?? "");
 
-  onDesktopEvent("activity", async (event) => {
+  const refreshEntry = async (event: DesktopMessageOf<"activity">) => {
     let current;
     try {
       current = await detail.get();
     } catch {
       return;
     }
-    const ours = event.threadId === undefined || event.threadId === current.threadId;
-    if (ours && current.status === "running") {
+    if (
+      (event.threadId === undefined || event.threadId === current.threadId) &&
+      current.status === "running"
+    ) {
       entry.revalidate();
     }
-  });
+  };
+  onEventFrom(
+    Cell.derived(() => device),
+    "activity",
+    (event) => void refreshEntry(event),
+  );
   const inputRows = Cell.derivedAsync(async (get) => inputItems(await get(detail)));
-  const rows = Cell.derivedAsync(async (get) => outputItems(await get(detail)));
+  const rows = Cell.derivedAsync(async (get) => outputItems(await get(detail), device));
 
   const loadError = Cell.derived(() => entry.error.get()?.message ?? null);
   const showPanel = Cell.derived(() => entry.error.get() === null);
-  const retry = () => {
-    entry.revalidate();
-  };
+  const retry = () => entry.revalidate();
   return {
     showPanel,
     normalizedName,
@@ -279,65 +294,50 @@ function useToolCallPanelState(entryId: string, prepared: PreparedToolCallPanel)
  * refresh the displayed entry.
  */
 export function ToolCallPanel(props: ToolCallPanelProps) {
-  const { entryId, prepared } = props;
-  const {
-    showPanel,
-    normalizedName,
-    status,
-    tool,
-    duration,
-    startedAt,
-    dateRan,
-    threadClient,
-    threadTitle,
-    detail,
-    file,
-    parallel,
-    inputRows,
-    rows,
-    loadError,
-    retry,
-  } = useToolCallPanelState(entryId, prepared);
+  const s = useToolCallPanelState(props.entryId, props.device, props.prepared);
 
-  return If(showPanel, {
+  return If(s.showPanel, {
     true: () => (
       <div class={classes.toolCallPanel}>
         <div class={classes.toolCallPanelHeader}>
-          <h2 class={classes.toolCallPanelTitle}>{normalizedName}</h2>
-          <span class={[classes.toolCallStatus, classes.toolCallPanelStatus]} data-status={status}>
-            {status}
+          <h2 class={classes.toolCallPanelTitle}>{s.normalizedName}</h2>
+          <span
+            data-status={s.status}
+            class={[classes.toolCallStatus, classes.toolCallPanelStatus]}
+          >
+            {s.status}
           </span>
-          <p class={classes.toolCallPanelTool}>{tool}</p>
+          <p class={classes.toolCallPanelTool}>{s.tool}</p>
           <p class={classes.toolCallPanelMetadata}>
             <Icon name="bolt" class={classes.toolCallPanelIcon} />
-            {duration}ms
+            {s.duration}
             <Icon name="clock" class={classes.toolCallPanelIcon} />
-            <time dateTime={startedAt}>{dateRan}</time>
+            <time dateTime={s.startedAt}>{s.dateRan}</time>
           </p>
         </div>
         <section class={classes.toolCallPanelSection}>
           <h3 class={classes.toolCallPanelSectionTitle}>Thread</h3>
           <div class={classes.toolCallPanelThread}>
-            {If(threadClient, (client) =>
+            {If(s.threadClient, (client) =>
               If(clientIconSrc(client), () => (
                 <ClientIcon name={client} class={classes.toolCallPanelThreadIcon} />
               )),
             )}
             <FadeScroll direction="horizontal" class={classes.toolCallPanelThreadTitleScroll}>
-              <span class={classes.toolCallPanelThreadTitle}>{threadTitle}</span>
+              <span class={classes.toolCallPanelThreadTitle}>{s.threadTitle}</span>
             </FadeScroll>
           </div>
         </section>
-        {If(detail, (call) => {
+        {If(s.detail, (call) => {
           const skills = call.tool === "use_skills";
           const plain =
             fileToolKind(call.tool) === null && call.tool !== "multi_tool_use_parallel" && !skills;
           return (
             <>
-              {If(parallel, (preparedCalls) => (
+              {If(s.parallel, (preparedCalls) => (
                 <ParallelToolDetails prepared={preparedCalls} />
               ))}
-              {If(file, (preparedFile) => (
+              {If(s.file, (preparedFile) => (
                 <FileToolDetails prepared={preparedFile} />
               ))}
               {If(skills, () => (
@@ -350,8 +350,8 @@ export function ToolCallPanel(props: ToolCallPanelProps) {
               ))}
               {If(plain, () => (
                 <>
-                  <PanelSection rows={inputRows} title="Input" />
-                  <PanelSection rows={rows} title="Output" />
+                  <PanelSection rows={s.inputRows} title="Input" />
+                  <PanelSection rows={s.rows} title="Output" />
                 </>
               ))}
             </>
@@ -360,7 +360,7 @@ export function ToolCallPanel(props: ToolCallPanelProps) {
       </div>
     ),
     false: () => (
-      <LoadingState region label="Fetching tool call…" error={loadError} onRetry={retry} />
+      <LoadingState region label="Fetching tool call…" error={s.loadError} onRetry={s.retry} />
     ),
   });
 }

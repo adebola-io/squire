@@ -1,6 +1,8 @@
 import { Cell, For, If } from "retend";
 import { Button } from "squire-ui";
 
+import type { DeviceId } from "@/platform/deviceScope";
+
 import { useThreadCalls } from "./threadCalls";
 import { ToolCall, type ToolCallName } from "./ToolCall";
 
@@ -9,6 +11,8 @@ import classes from "./Activity.module.css";
 interface ToolCallsProps {
   open: Cell<boolean>;
   threadId: string;
+  /** The computer the thread lives on, which answers for its calls. */
+  device: DeviceId;
 }
 
 export interface ActivityAttachment {
@@ -33,6 +37,8 @@ export interface ToolCallType {
   id: string;
   tool: ToolCallName;
   description: string;
+  pluginId: string | null;
+  action: string | null;
   command: string | null;
   cwd: string | null;
   metadata: string | null;
@@ -52,9 +58,9 @@ export interface ToolCallDetail extends ToolCallType {
 }
 
 export function ToolCalls(props: ToolCallsProps) {
-  const { open, threadId } = props;
+  const { open, threadId, device } = props;
   const { toolCalls, maxToolCalls, hasOlder, loadingOlder, olderError, revealFrom, showOlder } =
-    useThreadCalls(open, threadId);
+    useThreadCalls(open, threadId, device);
 
   return (
     <div class={classes.toolCallsContainer}>
@@ -69,7 +75,15 @@ export function ToolCalls(props: ToolCallsProps) {
             const call = Cell.derivedAsync(
               async (get) => (await get(toolCalls))[get(index)] ?? item,
             );
-            return <ToolCall id={item.id} call={call} index={index} revealFrom={revealFrom} />;
+            return (
+              <ToolCall
+                id={item.id}
+                device={device}
+                call={call}
+                index={index}
+                revealFrom={revealFrom}
+              />
+            );
           },
           { key: "id" },
         )}
@@ -77,10 +91,10 @@ export function ToolCalls(props: ToolCallsProps) {
       {If(hasOlder, () => (
         <Button
           variant="ghost"
-          class={classes.toolCallsMoreButton}
           type="button"
-          onClick={showOlder}
           disabled={loadingOlder}
+          class={classes.toolCallsMoreButton}
+          onClick={showOlder}
         >
           Show Older
         </Button>

@@ -20,10 +20,10 @@ export function ChatHome() {
 
   return (
     <div id="home" class={classes.homeIntro}>
-      <Icon name="squire" class={classes.homeMark} aria-hidden="true" />
-      <h1 class={classes.greeting} title={greetingText} aria-label={greetingText}>
+      <Icon name="squire" aria-hidden="true" class={classes.homeMark} />
+      <h1 title={greetingText} aria-label={greetingText} class={classes.greeting}>
         {For(words, (word) => (
-          <span class={classes.greetingWord} aria-hidden="true">
+          <span aria-hidden="true" class={classes.greetingWord}>
             {word}{" "}
           </span>
         ))}

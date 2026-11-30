@@ -1,0 +1,13 @@
+[package]
+name = "squire-browser-codec"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+openh264 = { version = "0.9", features = ["source"] }
+openh264-sys2 = "0.9"
+zune-core = "0.5"
+zune-jpeg = "0.5"
+
+[build-dependencies]
+cc = "1"

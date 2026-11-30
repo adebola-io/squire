@@ -47,15 +47,15 @@ export function Collapsible(props: CollapsibleProps) {
     <div class={classes.collapsible}>
       <div
         ref={bodyRef}
-        class={classes.collapsibleBody}
         data-collapsed={collapsed}
         data-overflows={overflows}
+        class={classes.collapsibleBody}
       >
         <div ref={contentRef}>{children}</div>
       </div>
       {If(overflows, () => {
         return (
-          <button type="button" class={classes.showMore} onClick={toggle} aria-expanded={expanded}>
+          <button type="button" aria-expanded={expanded} class={classes.showMore} onClick={toggle}>
             {toggleLabel}
           </button>
         );

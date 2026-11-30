@@ -1,3 +1,4 @@
+import { bytesToDataUrl } from "@/utils/base64";
 import { asRecord, errorMessage } from "@/utils/misc";
 
 import type {
@@ -236,19 +237,6 @@ function parseManifest(bytes: Uint8Array): DesktopPluginPreview {
   throw new Error('manifest.json "runtime" must be "wasm" or "mcp".');
 }
 
-function blobToDataUrl(blob: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      resolve(String(reader.result));
-    };
-    reader.onerror = () => {
-      reject(reader.error ?? new Error("The icon could not be read."));
-    };
-    reader.readAsDataURL(blob);
-  });
-}
-
 /** Resolve the import-preview icon using the server's primary and light/dark variant rules. */
 async function readIcon(
   file: File,
@@ -288,14 +276,14 @@ async function readIcon(
       readZipEntry(file, dark, MAX_ICON_BYTES, "icon-dark.svg"),
     ]);
     return {
-      light: await blobToDataUrl(new Blob([lightBytes], { type: "image/svg+xml" })),
-      dark: await blobToDataUrl(new Blob([darkBytes], { type: "image/svg+xml" })),
+      light: bytesToDataUrl(lightBytes, "image/svg+xml"),
+      dark: bytesToDataUrl(darkBytes, "image/svg+xml"),
     };
   }
 
   const icon = primaries[0];
   const bytes = await readZipEntry(file, icon.entry, MAX_ICON_BYTES, icon.name);
-  const dataUrl = await blobToDataUrl(new Blob([bytes], { type: icon.mime }));
+  const dataUrl = bytesToDataUrl(bytes, icon.mime);
   return { light: dataUrl, dark: dataUrl };
 }
 

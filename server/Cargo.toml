@@ -1,6 +1,6 @@
 [package]
 name = "squire-server"
-version = "0.3.0"
+version = "0.4.1"
 edition = "2021"
 default-run = "squire-server"
 
@@ -12,7 +12,10 @@ anyhow = "1"
 async-trait = "0.1"
 axum = { version = "0.7", features = ["multipart", "ws"] }
 base64 = "0.22"
+bytes = "1"
 chrono = { version = "0.4", features = ["serde"] }
+chrono-tz = "0.10"
+iana-time-zone = "0.1"
 dom_smoothie = "0.18.2"
 dirs = "7"
 dunce = "1"
@@ -22,10 +25,20 @@ futures-util = "0.3"
 futures = "0.3"
 grep = "0.4"
 git2 = "0.21"
+getrandom = "0.3"
+hkdf = "0.12"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http1", "server"] }
+# client-legacy and client-proxy: the relay and tunnel WebSockets follow the
+# environment's proxy settings with the same matcher reqwest uses.
+hyper-util = { version = "0.1", features = ["service", "tokio", "client-legacy", "client-proxy"] }
 ignore = "0.4"
 libc = "0.2"
-notify-rust = { version = "4.18", default-features = false }
-reqwest = { version = "0.13", features = ["json", "multipart", "rustls", "stream", "form"], default-features = false }
+rpassword = "7"
+russh = { version = "=0.65.2", default-features = false, features = ["ring"] }
+russh-sftp = "=3.0.1"
+rand = "0.10"
+reqwest = { version = "0.13", features = ["json", "multipart", "rustls", "stream", "form", "gzip", "http2"], default-features = false }
 wreq = { version = "0.16", default-features = false, features = ["webpki-roots", "tokio-rt", "stream", "gzip", "deflate", "brotli", "zstd"] }
 wreq-util = "0.2"
 rmcp = { version = "3.4", features = ["auth", "client", "transport-child-process", "transport-streamable-http-client-reqwest"] }
@@ -40,22 +53,39 @@ semver = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 sha2 = "0.10"
+snow = "=0.10.0"
+# Constant-time comparison of the browser media IPC token.
+subtle = "2.6"
+# Native browser video streaming (JPEG -> YCbCr/I420 -> VideoToolbox / OpenH264 H.264).
+squire-browser-codec = { path = "crates/browser-codec" }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
 sysinfo = { version = "0.39", default-features = false, features = ["system"] }
 mime_guess = "2"
+process-wrap = { version = "10.0.1", features = ["tokio1"] }
 rust-embed = "8"
 tempfile = "3"
 tokio = { version = "1", features = ["full"] }
-tokio-util = { version = "0.7", features = ["rt"] }
+tokio-util = { version = "0.7", features = ["compat", "rt", "io"] }
 tokio-tungstenite = { version = "0.29", features = ["rustls-tls-webpki-roots"] }
+# The remote sockets trust the platform's certificates, as reqwest does.
+rustls = { version = "0.23", default-features = false, features = ["std"] }
+rustls-pki-types = "1"
+rustls-platform-verifier = "0.7"
+# Direct P2P QUIC tunnel upgrade (reuses rustls + aws-lc-rs already in the graph).
+quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-aws-lc-rs"] }
+aws-lc-rs = "1"
+# Plugin HTTP (wreq, BoringSSL) adds the system certificates to its built-in roots.
+rustls-native-certs = "0.8"
+webpki-root-certs = "1"
 toml = { version = "0.8", default-features = false, features = ["parse"] }
 tower = "0.5"
-tower-http = { version = "0.6", features = ["fs"] }
+tower-http = { version = "0.6", features = ["fs", "compression-gzip"] }
 url = "2"
 urlencoding = "2"
 uuid = { version = "1", features = ["v4", "serde"] }
 wasmtime = { version = "49", features = ["component-model"] }
+yamux = "=0.14.1"
 wasmtime-wasi = "49"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 # Extract the vendored playwright-core and, outside Windows, the embedded
@@ -66,6 +96,7 @@ serde-saphyr = "2.0.0"
 rig-core = { version = "0.44.0", features = ["reqwest"] }
 async-stream = "0.3.6"
 rig-reqwest = "0.44.0"
+agent-client-protocol = { version = "5.4", features = ["unstable_protocol_v2", "unstable_session_options", "unstable_end_turn_token_usage"] }
 
 [build-dependencies]
 sha2 = "0.10"
@@ -73,13 +104,25 @@ sha2 = "0.10"
 [target.'cfg(unix)'.dependencies]
 liblzma = { version = "0.4", features = ["static"] }
 
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_Security_Authorization",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Com",
+  "Win32_System_Console",
+  "Win32_System_JobObjects",
+  "Win32_System_Threading",
+  "Win32_UI_Shell",
+  "Win32_UI_Shell_Common",
+  "Win32_UI_WindowsAndMessaging",
+] }
+
 # The `delete` tool moves files to the system trash. Android has none, and the
 # crate does not build there.
 [target.'cfg(not(target_os = "android"))'.dependencies]
 trash = "5.3.0"
-
-[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
-notify-rust = { version = "4.18", default-features = false, features = ["z"] }
 
 # Upstream verifies certificates on Android through a JVM that only an Android
 # app has, so in Termux every HTTPS request would panic. The vendored copy
@@ -118,4 +161,27 @@ opt-level = 3
 opt-level = 3
 
 [profile.dev.package.wasmtime-internal-cranelift]
+opt-level = 3
+
+# Unoptimized software JPEG decoding, pixel packing, and H.264 encoding run
+# 15-100x slower in `pnpm run dev`. These crates build once and stay fast in dev.
+[profile.dev.package.squire-browser-codec]
+opt-level = 3
+
+[profile.dev.package.openh264]
+opt-level = 3
+
+[profile.dev.package.openh264-sys2]
+opt-level = 3
+
+[profile.dev.package.zune-core]
+opt-level = 3
+
+[profile.dev.package.zune-jpeg]
+opt-level = 3
+
+[profile.dev.package.bytemuck]
+opt-level = 3
+
+[profile.dev.package.wide]
 opt-level = 3

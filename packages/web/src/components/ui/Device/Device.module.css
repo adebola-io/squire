@@ -1,0 +1,170 @@
+/* Online: the account status dot, centred in the checkmark's column so rows line up. */
+.presence {
+  display: grid;
+  flex: none;
+  place-items: center;
+  inline-size: var(--device-mark-size, var(--squire-space-2));
+  block-size: var(--device-mark-size, var(--squire-space-2));
+
+  &::before {
+    content: "";
+    inline-size: calc(var(--squire-space-1) * 0.75);
+    block-size: calc(var(--squire-space-1) * 0.75);
+    border-radius: var(--squire-round-full);
+    background-color: var(--success);
+  }
+
+  /* Where the chosen computer is off, the dot goes quiet. */
+  &[data-offline="true"]::before {
+    background-color: var(--faint);
+  }
+}
+
+/* A picker: inline compact menu trigger (used in the composer and Settings corner). */
+.picker {
+  display: flex;
+  align-items: center;
+  min-inline-size: 0;
+}
+
+/* Device row inside `squire-ui`'s `Select.Option` for form pickers. */
+.optionRow {
+  display: flex;
+  align-items: center;
+  gap: var(--squire-space-1);
+  min-inline-size: 0;
+
+  & > svg {
+    flex: none;
+    inline-size: var(--squire-space-2);
+    block-size: var(--squire-space-2);
+    color: var(--shallow);
+  }
+}
+
+.optionCopy {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-inline-size: 0;
+}
+
+.optionName,
+.optionDetail {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.optionDetail {
+  color: var(--faint);
+  font: var(--text-small);
+}
+
+.pickerName {
+  min-inline-size: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* Stand in for the computer's mark and name at their own sizes, so the row holds its shape. */
+.pickerMarkSkeleton {
+  inline-size: var(--device-mark-size, var(--squire-space-2));
+  block-size: var(--device-mark-size, var(--squire-space-2));
+}
+
+.pickerNameSkeleton {
+  inline-size: min(var(--squire-space-17), 100%);
+  block-size: 1em;
+}
+
+/* The caret points right at rest; the menu opens below, so it points down. */
+.pickerCaret {
+  flex: none;
+  inline-size: var(--squire-space-2);
+  block-size: var(--squire-space-2);
+  color: var(--shallow);
+  rotate: 90deg;
+  transition: rotate var(--squire-duration-fast) var(--squire-easing-standard);
+}
+
+.checklist {
+  display: flex;
+  flex-direction: column;
+  gap: var(--squire-space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.checkName {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--squire-space-1);
+  font: var(--text-small);
+}
+
+/* Metadata beside a name: icons at text size, in the text's quietest colour. */
+.marks {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--squire-space-half);
+  color: var(--faint);
+
+  & > svg {
+    inline-size: var(--squire-space-2);
+    block-size: var(--squire-space-2);
+  }
+}
+
+.markMore {
+  font: var(--text-small);
+  color: var(--faint);
+}
+
+/* At text size, so a row from another computer is exactly as tall as one from this. */
+.remote {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  color: var(--faint);
+}
+
+.remoteIcon {
+  inline-size: var(--squire-space-2);
+  block-size: var(--squire-space-2);
+}
+
+/* A computer's row in a picker's menu: one line, a little taller than a plain menu item so a
+ * short list still reads as a list. */
+.menuRow {
+  padding-block: var(--squire-space-half);
+}
+
+/* The picker's menu: more air than a plain list of actions, since it is a list of places, and a
+ * divider that stands clear of the rows either side of it. */
+/* Reachable: a green dot in the column the checkmark uses, so rows stay aligned. */
+.menuDot {
+  flex: none;
+  inline-size: var(--squire-space-1);
+  block-size: var(--squire-space-1);
+  border-radius: var(--squire-round-full);
+  background-color: var(--success);
+}
+
+.menu {
+  padding: var(--squire-space-1);
+
+  & [role="separator"] {
+    margin-block: var(--squire-space-1);
+  }
+}
+
+/* An offline computer stays listed, dimmed, and cannot be chosen. */
+.menuRow[data-offline="true"] {
+  & svg {
+    color: var(--faint);
+  }
+}

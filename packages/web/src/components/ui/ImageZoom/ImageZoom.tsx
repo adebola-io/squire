@@ -13,7 +13,7 @@ export interface ZoomableImage {
 
 type OpenImageZoom = (image: ZoomableImage) => void;
 
-const ImageZoomScope = createScope<OpenImageZoom>();
+const ImageZoomScope = createScope<OpenImageZoom>("ImageZoom");
 
 export function useImageZoom() {
   return useScopeContext(ImageZoomScope);
@@ -46,8 +46,16 @@ export const ZoomImage = createUnique<ZoomImageProps>((props) => {
   const src = Cell.derived(() => props.get().src);
   const alt = Cell.derived(() => props.get().alt);
   const frame = Cell.source<HTMLElement | null>(null);
+  const ratio = Cell.source<string | undefined>(undefined);
   let flight: ZoomFlight | null = null;
   let moveVersion = 0;
+
+  const handleLoad = (event: Event) => {
+    const image = event.currentTarget;
+    if (image instanceof HTMLImageElement && image.naturalHeight > 0) {
+      ratio.set(String(image.naturalWidth / image.naturalHeight));
+    }
+  };
 
   onMove(() => {
     const element = frame.get();
@@ -109,21 +117,14 @@ export const ZoomImage = createUnique<ZoomImageProps>((props) => {
   });
 
   return (
-    <span ref={frame} class={classes.frame}>
+    <span ref={frame} class={classes.frame} style={{ "--image-zoom-ratio": ratio }}>
       <img
-        class={classes.image}
         src={src}
         alt={alt}
+        loading="lazy"
         draggable={false}
-        onLoad={(event) => {
-          const image = event.currentTarget;
-          if (image instanceof HTMLImageElement && image.naturalHeight > 0) {
-            image.parentElement?.style.setProperty(
-              "--image-zoom-ratio",
-              String(image.naturalWidth / image.naturalHeight),
-            );
-          }
-        }}
+        class={classes.image}
+        onLoad={handleLoad}
       />
     </span>
   );
@@ -147,13 +148,13 @@ function ImageZoomViewer(props: ImageZoomViewerProps) {
   return (
     <dialog
       ref={dialog}
-      class={classes.dialog}
       aria-label="Image viewer"
+      class={classes.dialog}
       onClick={onClose}
       onCancel={onCancel}
     >
       <ZoomImage id={image.id} src={image.src} alt={image.alt} />
-      <button type="button" class={classes.close} aria-label="Close image">
+      <button type="button" aria-label="Close image" class={classes.close}>
         <Icon name="cancel" aria-hidden="true" />
       </button>
     </dialog>

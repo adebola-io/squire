@@ -9,6 +9,7 @@ import { ModelEditor } from "./ModelEditor";
 import { CustomModelForm, ModelListEmpty } from "./ModelListNotices";
 import { ModelRow } from "./ModelRow";
 import { useModelPages, type ModelPages } from "./modelStore";
+import { useSettings } from "./SettingsScope";
 
 import classes from "./Providers.module.css";
 
@@ -47,7 +48,8 @@ function describeDiscoveryError(message: string) {
 function useModelList(profileId: string) {
   const query = useRouteQuery();
   const openModel = query.get("model");
-  const pages = useModelPages(profileId, openModel);
+  const { device } = useSettings();
+  const pages = useModelPages(device, profileId, openModel);
   const showCustom = Cell.source(false);
   // Restore focus to the model row after closing its dialog.
   let opener: HTMLElement | null = null;
@@ -163,7 +165,7 @@ function ModelSettingsDialog(props: ModelSettingsDialogProps) {
 
   return (
     <Dialog id={`model-settings-${profileId}`} open={isOpen} onOpenChange={onOpenChange}>
-      <Dialog.Content size="larger" class={classes.dialog} ariaLabel="Model settings">
+      <Dialog.Content size="larger" ariaLabel="Model settings" class={classes.dialog}>
         {For(
           editors,
           ({ key }) => {
@@ -192,7 +194,7 @@ export function ProviderModels(props: ProviderModelsProps) {
   const { pages } = list;
 
   return (
-    <section class={classes.models} aria-busy={pages.pending} data-initialized={pages.initialLoad}>
+    <section aria-busy={pages.pending} data-initialized={pages.initialLoad} class={classes.models}>
       <SearchInput
         model={pages.search}
         placeholder={list.searchPlaceholder}
@@ -201,15 +203,15 @@ export function ProviderModels(props: ProviderModelsProps) {
       <div class={classes.listMeta}>
         {If(list.sharedNote, (note) => {
           return (
-            <p class={classes.status} title={note}>
+            <p title={note} class={classes.status}>
               {note}
             </p>
           );
         })}
         <button
           type="button"
-          class={classes.disclosure}
           aria-expanded={list.showCustom}
+          class={classes.disclosure}
           onClick={list.toggleCustom}
         >
           <Icon name="caret" aria-hidden="true" />
@@ -222,7 +224,7 @@ export function ProviderModels(props: ProviderModelsProps) {
       ))}
       {If(list.loadError, (message) => {
         return (
-          <div class={classes.notice} role="alert">
+          <div role="alert" class={classes.notice}>
             <p title={message}>{message}</p>
             <Button variant="outline" onClick={pages.refresh}>
               Retry
@@ -234,7 +236,7 @@ export function ProviderModels(props: ProviderModelsProps) {
         noModels={list.noModels}
         noMatches={list.noMatches}
         searchTerm={list.searchTerm}
-        showCustom={list.showCustom}
+        onOpenCustom={() => list.showCustom.set(true)}
         onUseSearch={list.useSearchAsId}
         onClearSearch={list.clearSearch}
       />
@@ -259,9 +261,9 @@ export function ProviderModels(props: ProviderModelsProps) {
       <LoadMore
         hasMore={pages.hasMore}
         loading={pages.loadingMore}
-        onLoad={pages.loadMore}
         label="Load more models"
         loadingLabel="Fetching more models…"
+        onLoad={pages.loadMore}
       />
       <ModelSettingsDialog
         profileId={profileId}

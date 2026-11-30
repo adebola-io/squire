@@ -55,17 +55,17 @@ importers:
   packages/ui:
     dependencies:
       innate-ui:
-        specifier: https://pkg.pr.new/adebola-io/innate-ui@0a4d72a
-        version: https://pkg.pr.new/adebola-io/innate-ui@0a4d72a(retend-utils@https://pkg.pr.new/resuite/retend/retend-utils@e89f6885(retend-web@https://pkg.pr.new/resuite/retend/retend-web@e89f6885(@emnapi/runtime@1.11.3)(retend@https://pkg.pr.new/resuite/retend/retend@e89f6885))(retend@https://pkg.pr.new/resuite/retend/retend@e89f6885))(retend-web@https://pkg.pr.new/resuite/retend/retend-web@e89f6885(@emnapi/runtime@1.11.3)(retend@https://pkg.pr.new/resuite/retend/retend@e89f6885))(retend@https://pkg.pr.new/resuite/retend/retend@e89f6885)
+        specifier: https://pkg.pr.new/adebola-io/innate-ui@e6fdcba
+        version: https://pkg.pr.new/adebola-io/innate-ui@e6fdcba(retend-utils@https://pkg.pr.new/resuite/retend/retend-utils@f7764b6(retend-web@https://pkg.pr.new/resuite/retend/retend-web@f7764b6(@emnapi/runtime@1.11.3)(retend@https://pkg.pr.new/resuite/retend/retend@f7764b6))(retend@https://pkg.pr.new/resuite/retend/retend@f7764b6))(retend-web@https://pkg.pr.new/resuite/retend/retend-web@f7764b6(@emnapi/runtime@1.11.3)(retend@https://pkg.pr.new/resuite/retend/retend@f7764b6))(retend@https://pkg.pr.new/resuite/retend/retend@f7764b6)
       retend:
-        specifier: https://pkg.pr.new/resuite/retend/retend@e89f6885
-        version: https://pkg.pr.new/resuite/retend/retend@e89f6885
+        specifier: https://pkg.pr.new/resuite/retend/retend@f7764b6
+        version: https://pkg.pr.new/resuite/retend/retend@f7764b6
       retend-utils:
-        specifier: https://pkg.pr.new/resuite/retend/retend-utils@e89f6885
-        version: https://pkg.pr.new/resuite/retend/retend-utils@e89f6885(retend-web@https://pkg.pr.new/resuite/retend/retend-web@e89f6885(@emnapi/runtime@1.11.3)(retend@https://pkg.pr.new/resuite/retend/retend@e89f6885))(retend@https://pkg.pr.new/resuite/retend/retend@e89f6885)
+        specifier: https://pkg.pr.new/resuite/retend/retend-utils@f7764b6
+        version: https://pkg.pr.new/resuite/retend/retend-utils@f7764b6(retend-web@https://pkg.pr.new/resuite/retend/retend-web@f7764b6(@emnapi/runtime@1.11.3)(retend@https://pkg.pr.new/resuite/retend/retend@f7764b6))(retend@https://pkg.pr.new/resuite/retend/retend@f7764b6)
       retend-web:
-        specifier: https://pkg.pr.new/resuite/retend/retend-web@e89f6885
-        version: https://pkg.pr.new/resuite/retend/retend-web@e89f6885(@emnapi/runtime@1.11.3)(retend@https://pkg.pr.new/resuite/retend/retend@e89f6885)
+        specifier: https://pkg.pr.new/resuite/retend/retend-web@f7764b6
+        version: https://pkg.pr.new/resuite/retend/retend-web@f7764b6(@emnapi/runtime@1.11.3)(retend@https://pkg.pr.new/resuite/retend/retend@f7764b6)
     devDependencies:
       oxfmt:
         specifier: ^0.52.0
@@ -95,23 +95,23 @@ importers:
         specifier: ^8.0.0
         version: 8.0.4
       innate-ui:
-        specifier: https://pkg.pr.new/adebola-io/innate-ui@0a4d72a
-        version: https://pkg.pr.new/adebola-io/innate-ui@0a4d72a(retend-utils@https://pkg.pr.new/resuite/retend/retend-utils@e89f6885(retend-web@https://pkg.pr.new/resuite/retend/retend-web@e89f6885(@emnapi/runtime@1.11.3)(retend@https://pkg.pr.new/resuite/retend/retend@e89f6885))(retend@https://pkg.pr.new/resuite/retend/retend@e89f6885))(retend-web@https://pkg.pr.new/resuite/retend/retend-web@e89f6885(@emnapi/runtime@1.11.3)(retend@https://pkg.pr.new/resuite/retend/retend@e89f6885))(retend@https://pkg.pr.new/resuite/retend/retend@e89f6885)
+        specifier: https://pkg.pr.new/adebola-io/innate-ui@e6fdcba
+        version: https://pkg.pr.new/adebola-io/innate-ui@e6fdcba(retend-utils@https://pkg.pr.new/resuite/retend/retend-utils@f7764b6(retend-web@https://pkg.pr.new/resuite/retend/retend-web@f7764b6(@emnapi/runtime@1.11.3)(retend@https://pkg.pr.new/resuite/retend/retend@f7764b6))(retend@https://pkg.pr.new/resuite/retend/retend@f7764b6))(retend-web@https://pkg.pr.new/resuite/retend/retend-web@f7764b6(@emnapi/runtime@1.11.3)(retend@https://pkg.pr.new/resuite/retend/retend@f7764b6))(retend@https://pkg.pr.new/resuite/retend/retend@f7764b6)
       postcss-nesting:
         specifier: ^14.0.0
         version: 14.0.0(postcss@8.5.28)
       retend:
-        specifier: https://pkg.pr.new/resuite/retend/retend@e89f6885
-        version: https://pkg.pr.new/resuite/retend/retend@e89f6885
+        specifier: https://pkg.pr.new/resuite/retend/retend@f7764b6
+        version: https://pkg.pr.new/resuite/retend/retend@f7764b6
       retend-utils:
-        specifier: https://pkg.pr.new/resuite/retend/retend-utils@e89f6885
-        version: https://pkg.pr.new/resuite/retend/retend-utils@e89f6885(retend-web@https://pkg.pr.new/resuite/retend/retend-web@e89f6885(@emnapi/runtime@1.11.3)(retend@https://pkg.pr.new/resuite/retend/retend@e89f6885))(retend@https://pkg.pr.new/resuite/retend/retend@e89f6885)
+        specifier: https://pkg.pr.new/resuite/retend/retend-utils@f7764b6
+        version: https://pkg.pr.new/resuite/retend/retend-utils@f7764b6(retend-web@https://pkg.pr.new/resuite/retend/retend-web@f7764b6(@emnapi/runtime@1.11.3)(retend@https://pkg.pr.new/resuite/retend/retend@f7764b6))(retend@https://pkg.pr.new/resuite/retend/retend@f7764b6)
       retend-web:
-        specifier: https://pkg.pr.new/resuite/retend/retend-web@e89f6885
-        version: https://pkg.pr.new/resuite/retend/retend-web@e89f6885(@emnapi/runtime@1.11.3)(retend@https://pkg.pr.new/resuite/retend/retend@e89f6885)
+        specifier: https://pkg.pr.new/resuite/retend/retend-web@f7764b6
+        version: https://pkg.pr.new/resuite/retend/retend-web@f7764b6(@emnapi/runtime@1.11.3)(retend@https://pkg.pr.new/resuite/retend/retend@f7764b6)
       retend-web-devtools:
-        specifier: https://pkg.pr.new/resuite/retend/retend-web-devtools@e89f6885
-        version: https://pkg.pr.new/resuite/retend/retend-web-devtools@e89f6885(retend-web@https://pkg.pr.new/resuite/retend/retend-web@e89f6885(@emnapi/runtime@1.11.3)(retend@https://pkg.pr.new/resuite/retend/retend@e89f6885))(retend@https://pkg.pr.new/resuite/retend/retend@e89f6885)(vite@8.3.0(@types/node@26.6.5)(esbuild@0.28.1)(tsx@4.23.15))
+        specifier: https://pkg.pr.new/resuite/retend/retend-web-devtools@f7764b6
+        version: https://pkg.pr.new/resuite/retend/retend-web-devtools@f7764b6(retend-web@https://pkg.pr.new/resuite/retend/retend-web@f7764b6(@emnapi/runtime@1.11.3)(retend@https://pkg.pr.new/resuite/retend/retend@f7764b6))(retend@https://pkg.pr.new/resuite/retend/retend@f7764b6)(vite@8.3.0(@types/node@26.6.5)(esbuild@0.28.1)(tsx@4.23.15))
       shell-quote:
         specifier: ^1.12.0
         version: 1.12.0
@@ -1600,9 +1600,9 @@ packages:
     resolution: {integrity: sha512-dFcAjpTQFgoLMzC2VwU+C/CbS7uRL0lWmxDITmqm7C+7F0Odmj6s9l6alZc6AELXhrnggM2CeWSXHGOdX2YtwA==}
     engines: {node: '>= 6'}
 
-  innate-ui@https://pkg.pr.new/adebola-io/innate-ui@0a4d72a:
-    resolution: {tarball: https://pkg.pr.new/adebola-io/innate-ui@0a4d72a}
-    version: 0.0.0-preview-0a4d72a
+  innate-ui@https://pkg.pr.new/adebola-io/innate-ui@e6fdcba:
+    resolution: {tarball: https://pkg.pr.new/adebola-io/innate-ui@e6fdcba}
+    version: 0.0.0-preview-e6fdcba
     peerDependencies:
       retend: ^0.0.36
       retend-utils: ^0.0.36
@@ -1854,28 +1854,28 @@ packages:
   retend-oxlint-plugin@0.0.37:
     resolution: {integrity: sha512-Thmk6U985i2N6GAq/SkcEDn2cdP9S97MKygi1NKCHKni/+OjokFayapOhUKNh1bXbyEbCPfaDmxk0Ig0W8JZIw==}
 
-  retend-utils@https://pkg.pr.new/resuite/retend/retend-utils@e89f6885:
-    resolution: {tarball: https://pkg.pr.new/resuite/retend/retend-utils@e89f6885}
+  retend-utils@https://pkg.pr.new/resuite/retend/retend-utils@f7764b6:
+    resolution: {tarball: https://pkg.pr.new/resuite/retend/retend-utils@f7764b6}
     version: 0.0.37
     peerDependencies:
       retend: '*'
       retend-web: '*'
 
-  retend-web-devtools@https://pkg.pr.new/resuite/retend/retend-web-devtools@e89f6885:
-    resolution: {tarball: https://pkg.pr.new/resuite/retend/retend-web-devtools@e89f6885}
+  retend-web-devtools@https://pkg.pr.new/resuite/retend/retend-web-devtools@f7764b6:
+    resolution: {tarball: https://pkg.pr.new/resuite/retend/retend-web-devtools@f7764b6}
     version: 0.0.37
     peerDependencies:
       retend: '*'
       retend-web: '*'
 
-  retend-web@https://pkg.pr.new/resuite/retend/retend-web@e89f6885:
-    resolution: {tarball: https://pkg.pr.new/resuite/retend/retend-web@e89f6885}
+  retend-web@https://pkg.pr.new/resuite/retend/retend-web@f7764b6:
+    resolution: {tarball: https://pkg.pr.new/resuite/retend/retend-web@f7764b6}
     version: 0.0.37
     peerDependencies:
       retend: '*'
 
-  retend@https://pkg.pr.new/resuite/retend/retend@e89f6885:
-    resolution: {tarball: https://pkg.pr.new/resuite/retend/retend@e89f6885}
+  retend@https://pkg.pr.new/resuite/retend/retend@f7764b6:
+    resolution: {tarball: https://pkg.pr.new/resuite/retend/retend@f7764b6}
     version: 0.0.37
 
   rolldown@1.2.9:
@@ -3172,11 +3172,11 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  innate-ui@https://pkg.pr.new/adebola-io/innate-ui@0a4d72a(retend-utils@https://pkg.pr.new/resuite/retend/retend-utils@e89f6885(retend-web@https://pkg.pr.new/resuite/retend/retend-web@e89f6885(@emnapi/runtime@1.11.3)(retend@https://pkg.pr.new/resuite/retend/retend@e89f6885))(retend@https://pkg.pr.new/resuite/retend/retend@e89f6885))(retend-web@https://pkg.pr.new/resuite/retend/retend-web@e89f6885(@emnapi/runtime@1.11.3)(retend@https://pkg.pr.new/resuite/retend/retend@e89f6885))(retend@https://pkg.pr.new/resuite/retend/retend@e89f6885):
+  innate-ui@https://pkg.pr.new/adebola-io/innate-ui@e6fdcba(retend-utils@https://pkg.pr.new/resuite/retend/retend-utils@f7764b6(retend-web@https://pkg.pr.new/resuite/retend/retend-web@f7764b6(@emnapi/runtime@1.11.3)(retend@https://pkg.pr.new/resuite/retend/retend@f7764b6))(retend@https://pkg.pr.new/resuite/retend/retend@f7764b6))(retend-web@https://pkg.pr.new/resuite/retend/retend-web@f7764b6(@emnapi/runtime@1.11.3)(retend@https://pkg.pr.new/resuite/retend/retend@f7764b6))(retend@https://pkg.pr.new/resuite/retend/retend@f7764b6):
     dependencies:
-      retend: https://pkg.pr.new/resuite/retend/retend@e89f6885
-      retend-utils: https://pkg.pr.new/resuite/retend/retend-utils@e89f6885(retend-web@https://pkg.pr.new/resuite/retend/retend-web@e89f6885(@emnapi/runtime@1.11.3)(retend@https://pkg.pr.new/resuite/retend/retend@e89f6885))(retend@https://pkg.pr.new/resuite/retend/retend@e89f6885)
-      retend-web: https://pkg.pr.new/resuite/retend/retend-web@e89f6885(@emnapi/runtime@1.11.3)(retend@https://pkg.pr.new/resuite/retend/retend@e89f6885)
+      retend: https://pkg.pr.new/resuite/retend/retend@f7764b6
+      retend-utils: https://pkg.pr.new/resuite/retend/retend-utils@f7764b6(retend-web@https://pkg.pr.new/resuite/retend/retend-web@f7764b6(@emnapi/runtime@1.11.3)(retend@https://pkg.pr.new/resuite/retend/retend@f7764b6))(retend@https://pkg.pr.new/resuite/retend/retend@f7764b6)
+      retend-web: https://pkg.pr.new/resuite/retend/retend-web@f7764b6(@emnapi/runtime@1.11.3)(retend@https://pkg.pr.new/resuite/retend/retend@f7764b6)
 
   is-fullwidth-code-point@3.0.0: {}
 
@@ -3458,30 +3458,30 @@ snapshots:
     dependencies:
       '@oxlint/plugins': 1.70.0
 
-  retend-utils@https://pkg.pr.new/resuite/retend/retend-utils@e89f6885(retend-web@https://pkg.pr.new/resuite/retend/retend-web@e89f6885(@emnapi/runtime@1.11.3)(retend@https://pkg.pr.new/resuite/retend/retend@e89f6885))(retend@https://pkg.pr.new/resuite/retend/retend@e89f6885):
+  retend-utils@https://pkg.pr.new/resuite/retend/retend-utils@f7764b6(retend-web@https://pkg.pr.new/resuite/retend/retend-web@f7764b6(@emnapi/runtime@1.11.3)(retend@https://pkg.pr.new/resuite/retend/retend@f7764b6))(retend@https://pkg.pr.new/resuite/retend/retend@f7764b6):
     dependencies:
-      retend: https://pkg.pr.new/resuite/retend/retend@e89f6885
-      retend-web: https://pkg.pr.new/resuite/retend/retend-web@e89f6885(@emnapi/runtime@1.11.3)(retend@https://pkg.pr.new/resuite/retend/retend@e89f6885)
+      retend: https://pkg.pr.new/resuite/retend/retend@f7764b6
+      retend-web: https://pkg.pr.new/resuite/retend/retend-web@f7764b6(@emnapi/runtime@1.11.3)(retend@https://pkg.pr.new/resuite/retend/retend@f7764b6)
 
-  retend-web-devtools@https://pkg.pr.new/resuite/retend/retend-web-devtools@e89f6885(retend-web@https://pkg.pr.new/resuite/retend/retend-web@e89f6885(@emnapi/runtime@1.11.3)(retend@https://pkg.pr.new/resuite/retend/retend@e89f6885))(retend@https://pkg.pr.new/resuite/retend/retend@e89f6885)(vite@8.3.0(@types/node@26.6.5)(esbuild@0.28.1)(tsx@4.23.15)):
+  retend-web-devtools@https://pkg.pr.new/resuite/retend/retend-web-devtools@f7764b6(retend-web@https://pkg.pr.new/resuite/retend/retend-web@f7764b6(@emnapi/runtime@1.11.3)(retend@https://pkg.pr.new/resuite/retend/retend@f7764b6))(retend@https://pkg.pr.new/resuite/retend/retend@f7764b6)(vite@8.3.0(@types/node@26.6.5)(esbuild@0.28.1)(tsx@4.23.15)):
     dependencies:
       html-to-image: 1.11.13
-      retend: https://pkg.pr.new/resuite/retend/retend@e89f6885
-      retend-web: https://pkg.pr.new/resuite/retend/retend-web@e89f6885(@emnapi/runtime@1.11.3)(retend@https://pkg.pr.new/resuite/retend/retend@e89f6885)
+      retend: https://pkg.pr.new/resuite/retend/retend@f7764b6
+      retend-web: https://pkg.pr.new/resuite/retend/retend-web@f7764b6(@emnapi/runtime@1.11.3)(retend@https://pkg.pr.new/resuite/retend/retend@f7764b6)
       vite-plugin-css-injected-by-js: 4.0.1(vite@8.3.0(@types/node@26.6.5)(esbuild@0.28.1)(tsx@4.23.15))
     transitivePeerDependencies:
       - vite
 
-  retend-web@https://pkg.pr.new/resuite/retend/retend-web@e89f6885(@emnapi/runtime@1.11.3)(retend@https://pkg.pr.new/resuite/retend/retend@e89f6885):
+  retend-web@https://pkg.pr.new/resuite/retend/retend-web@f7764b6(@emnapi/runtime@1.11.3)(retend@https://pkg.pr.new/resuite/retend/retend@f7764b6):
     dependencies:
       csstype: 3.2.3
       oxc-parser: 0.115.0(@emnapi/runtime@1.11.3)
-      retend: https://pkg.pr.new/resuite/retend/retend@e89f6885
+      retend: https://pkg.pr.new/resuite/retend/retend@f7764b6
     transitivePeerDependencies:
       - '@emnapi/core'
       - '@emnapi/runtime'
 
-  retend@https://pkg.pr.new/resuite/retend/retend@e89f6885:
+  retend@https://pkg.pr.new/resuite/retend/retend@f7764b6:
     dependencies:
       '@adbl/cells': 0.0.28
       csstype: 3.2.3

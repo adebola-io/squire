@@ -5,6 +5,13 @@
   /* Remove the pending state immediately. */
   & > * {
     transition: opacity var(--squire-duration-reveal) ease;
+    animation: page-fade-in var(--squire-duration-enter) var(--squire-easing-entrance);
+  }
+}
+
+@keyframes page-fade-in {
+  from {
+    opacity: 0;
   }
 }
 
@@ -19,6 +26,7 @@
 @media (prefers-reduced-motion: reduce) {
   .pendingPage > * {
     transition-duration: 0s;
+    animation: none;
   }
 
   .pendingPage[data-pending] > * {

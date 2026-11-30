@@ -1,8 +1,10 @@
+import { Popover } from "innate-ui";
 import { Cell, For, If } from "retend";
 import { Icon } from "squire-ui";
 
 import type { ConversationJob } from "@/platform/desktopEvents";
 import { useChat } from "@/scopes/ChatScope";
+import { useVisibleClock } from "@/utils/hooks";
 
 import { actionPluginIdFromName, formatDuration } from "./chatModel";
 import { ChatToolIcon } from "./ChatToolIcon";
@@ -11,11 +13,21 @@ import classes from "./Chat.module.css";
 
 /** Keep conversation-owned jobs visible without taking over the composer until expanded. */
 export function BackgroundJobs() {
-  const { selectedId, snapshot } = useChat();
+  const { selectedKey, switching, snapshot, cancelJob } = useChat();
   const expanded = Cell.source(false);
+  const cancellations = new Map<string, ReturnType<typeof createCancellation>>();
+  const cancellationFor = (id: string) => {
+    let task = cancellations.get(id);
+    if (!task) {
+      task = createCancellation(cancelJob, id);
+      cancellations.set(id, task);
+    }
+    return task;
+  };
   const jobs = Cell.derived(() => {
     const current = snapshot.get();
-    if (current === null || current.conversation.id !== selectedId.get()) return [];
+    // While another conversation loads, the snapshot still belongs to the previous one.
+    if (current === null || switching.get()) return [];
     return current.jobs.filter((job) => job.state === "running");
   });
   const visible = Cell.derived(() => jobs.get().length > 0);
@@ -25,59 +37,65 @@ export function BackgroundJobs() {
     const amount = count.get();
     return `Background jobs, ${amount} running. ${expanded.get() ? "Collapse" : "Expand"}`;
   });
-  const collapsed = Cell.derived(() => !expanded.get());
 
   // Each new group of jobs starts collapsed, including after switching conversations.
-  selectedId.listen(() => expanded.set(false));
+  selectedKey.listen(() => {
+    expanded.set(false);
+    cancellations.clear();
+  });
+  jobs.listen((current) => {
+    const active = new Set(current.map((job) => job.id));
+    for (const id of cancellations.keys()) if (!active.has(id)) cancellations.delete(id);
+  });
   visible.listen((hasJobs) => {
     if (!hasJobs) expanded.set(false);
   });
 
   return If(visible, () => (
     <div class={classes.backgroundJobs}>
-      <section
-        id="chat-background-jobs"
-        class={classes.backgroundJobsPanel}
-        aria-label="Background jobs"
-        hidden={collapsed}
-      >
-        <ul class={classes.backgroundJobList}>
-          {For(
-            jobs,
-            (job) => (
-              <BackgroundJobRow job={job} />
-            ),
-            { key: "id" },
-          )}
-        </ul>
-        <p class={classes.backgroundJobsNote}>
-          Jobs keep running when you close this panel or switch chats.
-        </p>
-      </section>
-      <div class={classes.backgroundJobPills}>
-        <button
-          type="button"
-          class={classes.backgroundJobTrigger}
-          aria-label={summary}
-          aria-controls="chat-background-jobs"
-          aria-expanded={expanded}
-          onClick={() => expanded.set(!expanded.get())}
+      <Popover open={expanded} side="top" align="start" onOpenChange={(next) => expanded.set(next)}>
+        <Popover.Trigger>
+          <button
+            type="button"
+            aria-label={summary}
+            aria-controls="chat-background-jobs"
+            class={classes.backgroundJobTrigger}
+          >
+            <Icon name="clock" aria-hidden="true" class={classes.backgroundJobClock} />
+            <span class={classes.backgroundJobTriggerLabel}>Background jobs</span>
+            <span aria-hidden="true" class={classes.backgroundJobAvatars}>
+              {For(
+                preview,
+                (job) => (
+                  <BackgroundJobAvatar job={job} />
+                ),
+                { key: "id" },
+              )}
+            </span>
+            <span class={classes.backgroundJobCount}>{count}</span>
+            <Icon name="caret" aria-hidden="true" class={classes.backgroundJobCaret} />
+          </button>
+        </Popover.Trigger>
+        <Popover.Content
+          id="chat-background-jobs"
+          aria-label="Background jobs"
+          autoFocus={false}
+          showArrow={false}
+          class={classes.backgroundJobsPanel}
         >
-          <Icon name="clock" class={classes.backgroundJobClock} aria-hidden="true" />
-          <span class={classes.backgroundJobTriggerLabel}>Background jobs</span>
-          <span class={classes.backgroundJobAvatars} aria-hidden="true">
-            {For(
-              preview,
-              (job) => (
-                <BackgroundJobAvatar job={job} />
-              ),
-              { key: "id" },
-            )}
-          </span>
-          <span class={classes.backgroundJobCount}>{count}</span>
-          <Icon name="caret" class={classes.backgroundJobCaret} aria-hidden="true" />
-        </button>
-      </div>
+          {() => (
+            <ul class={classes.backgroundJobList}>
+              {For(
+                jobs,
+                (job) => (
+                  <BackgroundJobRow job={job} cancel={cancellationFor(job.id)} />
+                ),
+                { key: "id" },
+              )}
+            </ul>
+          )}
+        </Popover.Content>
+      </Popover>
     </div>
   ));
 }
@@ -89,20 +107,28 @@ interface BackgroundJobProps {
 function BackgroundJobAvatar(props: BackgroundJobProps) {
   const { job } = props;
   const plugin = job.pluginId ?? actionPluginIdFromName(job.action);
+  const icon = job.action === "shell" ? "shell" : "plugin";
   return (
-    <span class={classes.backgroundJobAvatar} title={job.label}>
-      <ChatToolIcon name="plugin" pluginId={plugin} />
+    <span title={job.label} class={classes.backgroundJobAvatar}>
+      <ChatToolIcon name={icon} pluginId={plugin} />
     </span>
   );
 }
 
-/** Keep the existing cancellation task and status reporting inside each keyed job row. */
-function BackgroundJobRow(props: BackgroundJobProps) {
-  const { job } = props;
-  const { cancelJob, clock } = useChat();
-  const cancel = Cell.task(async () => {
-    await cancelJob(job.id);
+function createCancellation(cancelJob: (id: string) => Promise<void>, id: string) {
+  return Cell.task(async () => {
+    await cancelJob(id);
   });
+}
+
+interface BackgroundJobRowProps extends BackgroundJobProps {
+  cancel: ReturnType<typeof createCancellation>;
+}
+
+/** Cancellation state survives closing and reopening the popover. */
+function BackgroundJobRow(props: BackgroundJobRowProps) {
+  const { job, cancel } = props;
+  const clock = useVisibleClock(1_000);
   const status = Cell.derived(() => {
     if (cancel.pending.get()) return "Cancelling…";
     const failure = cancel.error.get();
@@ -111,26 +137,27 @@ function BackgroundJobRow(props: BackgroundJobProps) {
   });
   const cancelling = Cell.derived(() => cancel.pending.get());
   const plugin = job.pluginId ?? actionPluginIdFromName(job.action);
+  const icon = job.action === "shell" ? "shell" : "plugin";
 
   return (
     <li class={classes.backgroundJob}>
-      <span class={classes.backgroundJobRowIcon} aria-hidden="true">
-        <ChatToolIcon name="plugin" pluginId={plugin} />
+      <span aria-hidden="true" class={classes.backgroundJobRowIcon}>
+        <ChatToolIcon name={icon} pluginId={plugin} />
       </span>
       <span class={classes.backgroundJobMain}>
-        <span class={classes.backgroundJobLabel} title={job.action}>
+        <span title={job.action} class={classes.backgroundJobLabel}>
           {job.label}
         </span>
       </span>
-      <span class={classes.backgroundJobTime} title={status}>
+      <span title={status} class={classes.backgroundJobTime}>
         {status}
       </span>
       <button
         type="button"
-        class={classes.backgroundJobStop}
         disabled={cancelling}
         aria-label={`Stop background job: ${job.label}`}
         title={`Stop ${job.label}`}
+        class={classes.backgroundJobStop}
         onClick={() => void cancel.runWith(null)}
       >
         <Icon name="stop" aria-hidden="true" />

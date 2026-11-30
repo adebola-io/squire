@@ -108,8 +108,8 @@ function SkillEntry(props: SkillEntryProps) {
   }[row.status];
   const heading = (
     <>
-      <Icon name="brain" class={classes.icon} aria-hidden="true" />
-      <span class={classes.name} title={row.name}>
+      <Icon name="brain" aria-hidden="true" class={classes.icon} />
+      <span title={row.name} class={classes.name}>
         {row.name}
       </span>
       {If(row.includeResources, () => (
@@ -117,15 +117,15 @@ function SkillEntry(props: SkillEntryProps) {
       ))}
       <span class={classes.status}>{statusLabel}</span>
       {If(row.content !== null, () => (
-        <Icon name="caret" class={classes.caret} aria-hidden="true" />
+        <Icon name="caret" aria-hidden="true" class={classes.caret} />
       ))}
     </>
   );
   return (
-    <li class={classes.entry} data-status={row.status}>
+    <li data-status={row.status} class={classes.entry}>
       {If(row.content !== null, {
         true: () => (
-          <button type="button" class={classes.header} onClick={toggle} aria-expanded={open}>
+          <button type="button" aria-expanded={open} class={classes.header} onClick={toggle}>
             {heading}
           </button>
         ),
@@ -135,7 +135,7 @@ function SkillEntry(props: SkillEntryProps) {
         <p class={classes.description}>{row.description}</p>
       ))}
       {If(row.error, (message) => (
-        <p class={classes.error} role="alert">
+        <p role="alert" class={classes.error}>
           {message}
         </p>
       ))}
@@ -145,10 +145,10 @@ function SkillEntry(props: SkillEntryProps) {
       {If(row.content !== null, () =>
         If(open, () => (
           <div
-            class={classes.content}
             role="region"
             aria-label={`Instructions for ${row.name}`}
             tabIndex={0}
+            class={classes.content}
           >
             <Markdown text={row.instructions ?? ""} />
           </div>
@@ -178,12 +178,12 @@ export function SkillToolDetails(props: SkillToolDetailsProps) {
         <p class={classes.muted}>No skills specified.</p>
       ))}
       {If(error, (message) => (
-        <p class={classes.error} role="alert">
+        <p role="alert" class={classes.error}>
           {message}
         </p>
       ))}
       {For(errors, (message) => (
-        <p class={classes.error} role="alert">
+        <p role="alert" class={classes.error}>
           {message}
         </p>
       ))}

@@ -1,5 +1,8 @@
 import { Cell } from "retend";
 
+import { LOCAL_DEVICE } from "@/platform/deviceScope";
+import { useChat } from "@/scopes/ChatScope";
+
 import { ChatToolIcon } from "./ChatToolIcon";
 import { EarlierSteps } from "./EarlierSteps";
 import { Markdown } from "./Markdown";
@@ -18,6 +21,8 @@ interface LogStepItemProps {
 /** Keep execution rows mounted and open details in the side panel. */
 export function LogStepItem(props: LogStepItemProps) {
   const { entry, loadingEarlier, onShowEarlier } = props;
+  const { selected } = useChat();
+  const device = selected.peek()?.device ?? LOCAL_DEVICE;
   const current = entry.get();
 
   switch (current.kind) {
@@ -34,20 +39,20 @@ export function LogStepItem(props: LogStepItemProps) {
       return <EarlierSteps count={current.count} loading={loadingEarlier} onShow={onShowEarlier} />;
     case "message":
       return (
-        <li class={classes.step} data-kind="message">
-          <span class={classes.marker} aria-hidden="true">
+        <li data-kind="message" class={classes.step}>
+          <span aria-hidden="true" class={classes.marker}>
             <span class={classes.milestone} />
           </span>
           <div class={classes.stepMessage}>
             <div class={classes.stepMarkdown}>
-              <Markdown text={current.text} />
+              <Markdown text={current.text} device={device} />
             </div>
           </div>
         </li>
       );
     case "done":
       return (
-        <li class={classes.step} data-kind="done">
+        <li data-kind="done" class={classes.step}>
           <span class={classes.marker}>
             <ChatToolIcon name="checkmark" />
           </span>

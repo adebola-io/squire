@@ -1,6 +1,7 @@
 /** Shared definitions for Settings navigation, routes and titles. */
 export const SETTINGS_SECTIONS = [
   { path: "/settings", name: "General", icon: "settings", exact: true },
+  { path: "/settings/personalization", name: "Personalization", icon: "message", exact: false },
   {
     path: "/settings/account",
     name: "Account",
@@ -20,27 +21,21 @@ export const SETTINGS_SECTIONS = [
     exact: false,
   },
   {
-    path: "/settings/browser",
-    name: "Browser",
-    icon: "browser",
-    exact: false,
-  },
-  {
-    path: "/settings/network",
-    name: "Network",
-    icon: "activity",
+    path: "/settings/devices",
+    name: "Devices",
+    icon: "computer",
     exact: false,
   },
   {
     path: "/settings/privacy",
     name: "Security & data",
-    icon: "checkmark",
+    icon: "padlock",
     exact: false,
   },
   {
     path: "/settings/advanced",
     name: "Advanced",
-    icon: "settings",
+    icon: "sliders",
     exact: false,
   },
 ] as const;

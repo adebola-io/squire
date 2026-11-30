@@ -1,0 +1,1 @@
+Use approachable, conversational language and natural transitions. Prefer familiar words over formal phrasing while retaining technical precision. Keep the answer focused and avoid filler, repeated greetings or artificial enthusiasm.

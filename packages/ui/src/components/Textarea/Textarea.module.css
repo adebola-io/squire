@@ -1,12 +1,31 @@
 .textarea {
+  box-sizing: border-box;
   inline-size: 100%;
   min-inline-size: 0;
   padding-inline: var(--squire-space-2);
   padding-block: var(--squire-space-1);
   color: var(--base);
-  font: var(--text-small);
+  font: var(--text-body);
+  /* Several lines of typed text need the same leading as body copy. */
+  line-height: var(--squire-leading-tight);
   background: transparent;
   border: var(--squire-surface-stroke) solid var(--line-highlight);
   border-radius: var(--squire-round-sm);
+  box-shadow: none;
   resize: vertical;
+
+  &:focus-visible {
+    outline: var(--squire-focus-ring);
+    outline-offset: var(--squire-space-quarter);
+    box-shadow: none;
+  }
+
+  &[aria-invalid="true"] {
+    border-color: var(--error);
+    box-shadow: none;
+  }
+
+  &:disabled {
+    opacity: 0.65;
+  }
 }

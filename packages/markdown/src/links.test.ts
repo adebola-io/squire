@@ -3,17 +3,15 @@
 // right path and that the `file:` href names the same file.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { sanitizeRichHtml } from "./richHTML";
+import { descendants, getAttribute } from "./htmlTree";
+import { sanitizeRichHtmlTree } from "./richHTML";
 import { classifyLink, fileHref, md } from "./syntax";
 
 function renderLink(source: string) {
   const env = { interactive: true };
-  const html = sanitizeRichHtml(md.renderer.render(md.parse(source, env), md.options, env));
-  const anchor = /<a\b[^>]*>/.exec(html)?.[0] ?? "";
-  const attribute = (name: string) => {
-    const value = new RegExp(`\\s${name}="([^"]*)"`).exec(anchor)?.[1];
-    return value?.replace(/&amp;/g, "&");
-  };
+  const tree = sanitizeRichHtmlTree(md.renderer.render(md.parse(source, env), md.options, env));
+  const anchor = descendants(tree).find((element) => element.tagName === "a");
+  const attribute = (name: string) => (anchor && getAttribute(anchor, name)) ?? undefined;
   return { href: attribute("href"), path: attribute("data-local-path") };
 }
 

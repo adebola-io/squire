@@ -219,19 +219,14 @@ impl AccountManager {
         })
     }
 
-    /// Authenticated JSON request to a Squire-hosted service. A refused
-    /// session means the installation was revoked.
-    pub(crate) async fn post_hosted_json<T: Serialize + ?Sized>(
+    async fn send_hosted(
         &self,
+        build: impl FnOnce(&Client, Url) -> reqwest::RequestBuilder,
         path: &str,
-        payload: &T,
     ) -> Result<Response> {
         let installation = self.connected()?;
-        let response = self
-            .client
-            .post(self.endpoint(path)?)
+        let response = build(&self.client, self.endpoint(path)?)
             .bearer_auth(&installation.token)
-            .json(payload)
             .send()
             .await?;
         if response.status() == StatusCode::UNAUTHORIZED {
@@ -239,6 +234,23 @@ impl AccountManager {
             return Err(Revoked.into());
         }
         Ok(response)
+    }
+
+    /// Authenticated JSON request to a Squire-hosted service. A refused
+    /// session means the installation was revoked.
+    pub(crate) async fn post_hosted_json<T: Serialize + ?Sized>(
+        &self,
+        path: &str,
+        payload: &T,
+    ) -> Result<Response> {
+        self.send_hosted(|client, url| client.post(url).json(payload), path)
+            .await
+    }
+
+    /// Authenticated JSON read from a Squire-hosted service, with the same
+    /// revocation handling as `post_hosted_json`.
+    pub(crate) async fn get_hosted_json(&self, path: &str) -> Result<Response> {
+        self.send_hosted(|client, url| client.get(url), path).await
     }
 
     /// Resolve endpoints on the configured hosted service, shared by account and marketplace.
@@ -282,6 +294,17 @@ impl AccountManager {
             .get(SESSION_TOKEN)?
             .context("Installation session token missing")?;
         Ok(Some((Installation { id, token }, account_id)))
+    }
+
+    /// Account and hosted session currently linked to this installation.
+    pub(crate) fn connected_identity(&self) -> Result<(String, String)> {
+        let (installation, account) = self
+            .installation()?
+            .context("Connect this installation to a Squire account first")?;
+        Ok((
+            account.context("Squire account identity is unavailable")?,
+            installation.id,
+        ))
     }
 
     fn connected(&self) -> Result<Installation> {
@@ -507,6 +530,7 @@ impl AccountManager {
                      last_validated_at=NULL,plan=NULL,remote_endpoint_id=NULL,remote_enabled=0",
                     params![id, account, SESSION_TOKEN],
                 )?;
+                crate::plugins::delete_managed_oauth_in(tx)?;
                 Ok(())
             })
             .await?;
@@ -581,6 +605,7 @@ impl AccountManager {
                 )?;
                 if removed > 0 {
                     tx.execute("DELETE FROM secrets WHERE key = ?1", [SESSION_TOKEN])?;
+                    crate::plugins::delete_managed_oauth_in(tx)?;
                 }
                 Ok(removed > 0)
             })
@@ -631,6 +656,7 @@ impl AccountManager {
             .write(|tx| {
                 tx.execute("DELETE FROM installation WHERE id = 1", [])?;
                 tx.execute("DELETE FROM secrets WHERE key = ?1", [SESSION_TOKEN])?;
+                crate::plugins::delete_managed_oauth_in(tx)?;
                 Ok(())
             })
             .await?;
@@ -697,7 +723,7 @@ pub(crate) async fn device_name() -> String {
             match std::env::consts::OS {
                 "macos" => "Mac",
                 "windows" => "Windows PC",
-                "linux" => "Linux computer",
+                "linux" => "Linux device",
                 "android" => "Android device",
                 _ => "Squire",
             }

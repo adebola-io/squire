@@ -16,15 +16,13 @@ const SUGGESTION_SCAN_LIMIT: usize = 20_000;
 /// Cap bytes scanned to reach late line ranges in very large files.
 const READ_RANGE_SCAN_LIMIT: u64 = 32 * 1024 * 1024;
 
-fn visible_path(state: &AppState, target: &str) -> Result<PathBuf> {
-    let path = roots::resolve_safe(state, target)?;
-    assert_not_git_ignored(&path)?;
-    Ok(path)
-}
-
-fn readable_path(state: &AppState, target: &str) -> Result<PathBuf> {
-    let path = roots::resolve_readable(state, target)?;
-    assert_not_git_ignored(&path)?;
+fn checked_path(state: &AppState, target: &str, readable: bool) -> Result<PathBuf> {
+    let path = if readable {
+        roots::resolve_readable(state, target)?
+    } else {
+        roots::resolve_safe(state, target)?
+    };
+    assert_not_git_ignored_kind(&path, path.is_dir())?;
     Ok(path)
 }
 
@@ -32,18 +30,12 @@ pub(crate) fn visible_existing_path(state: &AppState, target: &str) -> Result<Pa
     existing_path(state, target, false)
 }
 
-fn readable_existing_path(state: &AppState, target: &str) -> Result<PathBuf> {
-    existing_path(state, target, true)
-}
-
 fn existing_path(state: &AppState, target: &str, readable: bool) -> Result<PathBuf> {
-    let path = if readable {
-        readable_path(state, target)?
-    } else {
-        visible_path(state, target)?
-    };
+    let path = checked_path(state, target, readable)?;
     if !path.exists() {
-        if path.starts_with(state.config.storage.attachments_dir()) {
+        let raw_attachments = state.config.storage.attachments_dir();
+        let attachments = dunce::canonicalize(&raw_attachments).unwrap_or(raw_attachments);
+        if util::path_starts_with(&path, &attachments) {
             bail!("Path does not exist");
         }
         let name = path.file_name();
@@ -52,25 +44,56 @@ fn existing_path(state: &AppState, target: &str, readable: bool) -> Result<PathB
         let root = roots
             .visible()
             .iter()
-            .find(|root| path.starts_with(root))
+            .find(|root| util::path_starts_with(&path, root))
             .context("Path escapes the allowed root directories")?;
-        for entry in non_grep_walk_builder(root)
-            .build()
-            .take(SUGGESTION_SCAN_LIMIT)
-        {
-            let entry = match entry {
-                Ok(entry) => entry,
-                Err(error) => {
-                    tracing::debug!("suggestion scan skipped entry: {error}");
-                    continue;
-                }
-            };
-            if Some(entry.file_name()) == name {
-                suggestions.push(entry.into_path());
-                if suggestions.len() == 3 {
+        let start_dir = path
+            .parent()
+            .map(nearest_existing_parent)
+            .filter(|dir| dir.is_dir() && util::path_starts_with(dir, root))
+            .unwrap_or(root);
+        let mut scanned = 0usize;
+        let mut previous: Option<PathBuf> = None;
+        let mut current = Some(start_dir.to_path_buf());
+        while let Some(dir) = current {
+            if suggestions.len() >= 3 || scanned >= SUGGESTION_SCAN_LIMIT {
+                break;
+            }
+            let mut builder = non_grep_walk_builder(&dir);
+            if let Some(skip_dir) = previous.clone() {
+                builder.filter_entry(move |entry| {
+                    entry.file_name() != ".git" && entry.path() != skip_dir
+                });
+            }
+            for entry in builder.build() {
+                if scanned >= SUGGESTION_SCAN_LIMIT {
                     break;
                 }
+                scanned += 1;
+                let entry = match entry {
+                    Ok(entry) => entry,
+                    Err(error) => {
+                        tracing::debug!("suggestion scan skipped entry: {error}");
+                        continue;
+                    }
+                };
+                if Some(entry.file_name()) == name {
+                    let candidate = entry.into_path();
+                    if !suggestions.contains(&candidate) {
+                        suggestions.push(candidate);
+                        if suggestions.len() == 3 {
+                            break;
+                        }
+                    }
+                }
             }
+            if dir == *root {
+                break;
+            }
+            current = dir
+                .parent()
+                .filter(|parent| util::path_starts_with(parent, root))
+                .map(Path::to_path_buf);
+            previous = Some(dir);
         }
         if !suggestions.is_empty() {
             bail!(
@@ -88,44 +111,40 @@ fn existing_path(state: &AppState, target: &str, readable: bool) -> Result<PathB
 }
 
 pub(crate) fn visible_file_path(state: &AppState, target: &str) -> Result<PathBuf> {
-    let path = readable_existing_path(state, target)?;
-    if !path.is_file() {
-        bail!("Not a file");
-    }
+    let path = existing_path(state, target, true)?;
+    anyhow::ensure!(path.is_file(), "Not a file");
     Ok(path)
 }
 
 pub(crate) fn visible_directory_path(state: &AppState, target: &str) -> Result<PathBuf> {
-    let path = readable_existing_path(state, target)?;
-    if !path.is_dir() {
-        bail!("Not a directory");
-    }
+    let path = existing_path(state, target, true)?;
+    anyhow::ensure!(path.is_dir(), "Not a directory");
     Ok(path)
 }
 
-fn read_file(state: &AppState, args: &Value) -> Result<String> {
+struct ReadFileOutput {
+    content: String,
+    total_lines: Option<usize>,
+}
+
+fn parse_line_bound(args: &Value, key: &str) -> Result<Option<usize>> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(n)) => Ok(Some(
+            n.as_u64()
+                .and_then(|v| usize::try_from(v).ok())
+                .filter(|v| *v >= 1)
+                .with_context(|| format!("{key} must be an integer >= 1"))?,
+        )),
+        Some(_) => bail!("{key} must be an integer >= 1"),
+    }
+}
+
+fn read_file(state: &AppState, args: &Value) -> Result<ReadFileOutput> {
     let path = visible_file_path(state, util::arg_str(args, "path")?)?;
     // Parse once; reject wrong types instead of silently falling back.
-    let start: Option<usize> = match args.get("start") {
-        None | Some(Value::Null) => None,
-        Some(Value::Number(n)) => Some(
-            n.as_u64()
-                .and_then(|v| usize::try_from(v).ok())
-                .filter(|v| *v >= 1)
-                .with_context(|| "start must be an integer >= 1")?,
-        ),
-        Some(_) => bail!("start must be an integer >= 1"),
-    };
-    let end: Option<usize> = match args.get("end") {
-        None | Some(Value::Null) => None,
-        Some(Value::Number(n)) => Some(
-            n.as_u64()
-                .and_then(|v| usize::try_from(v).ok())
-                .filter(|v| *v >= 1)
-                .with_context(|| "end must be an integer >= 1")?,
-        ),
-        Some(_) => bail!("end must be an integer >= 1"),
-    };
+    let start = parse_line_bound(args, "start")?;
+    let end = parse_line_bound(args, "end")?;
     if start.zip(end).is_some_and(|(start, end)| end < start) {
         bail!("end must be greater than or equal to start");
     }
@@ -137,56 +156,38 @@ fn read_file(state: &AppState, args: &Value) -> Result<String> {
     } else {
         max_read_file_size(state)
     };
-    if has_range {
-        read_text_range(file, len, limit, start.unwrap_or(1), end)
-    } else {
-        read_text_prefix(file, len, limit)
-    }
+    read_text_lines_bounded(
+        file,
+        len,
+        limit,
+        start.unwrap_or(1),
+        end,
+        has_range,
+        READ_RANGE_SCAN_LIMIT,
+    )
 }
 
-/// Read only the allowed prefix rather than allocating the entire source.
-fn read_text_prefix(file: fs::File, len: u64, limit: usize) -> Result<String> {
-    let mut bytes = Vec::new();
-    file.take((limit as u64).saturating_add(1))
-        .read_to_end(&mut bytes)?;
-    let truncated = len > limit as u64 || bytes.len() > limit;
-    bytes.truncate(limit);
-    let text = decode_read_text(&bytes, truncated)?;
-    Ok(if truncated {
-        marked_read_prefix(&text, limit, "file truncated; request a smaller range")
-    } else {
-        text
-    })
-}
-
-/// Locate requested lines without keeping preceding lines in memory. Reading
-/// beyond the output budget is allowed for locating a late range, but the
-/// bounded scanner prevents a pathological request from walking a huge file.
-fn read_text_range(
+/// Locate requested lines and prefix each with its 1-indexed line number without
+/// keeping preceding lines in memory. When the file fits within `scan_limit`,
+/// remaining newlines are counted in a fixed buffer so `total_lines` is exact.
+fn read_text_lines_bounded(
     file: fs::File,
     len: u64,
     limit: usize,
     start: usize,
     end: Option<usize>,
-) -> Result<String> {
-    read_text_range_bounded(file, len, limit, start, end, READ_RANGE_SCAN_LIMIT)
-}
-
-fn read_text_range_bounded(
-    file: fs::File,
-    len: u64,
-    limit: usize,
-    start: usize,
-    end: Option<usize>,
+    has_range: bool,
     scan_limit: u64,
-) -> Result<String> {
+) -> Result<ReadFileOutput> {
     let mut reader = BufReader::new(file.take(scan_limit));
     let mut selected = Vec::new();
     let mut line = Vec::new();
     let mut line_number = 1usize;
+    let mut lines_seen = 0usize;
     let mut scanned = 0u64;
     let mut complete = false;
     let mut output_capped = false;
+    let mut stopped_at_line_end = true;
 
     loop {
         line.clear();
@@ -197,41 +198,92 @@ fn read_text_range_bounded(
             break;
         }
         scanned += count as u64;
+        lines_seen = line_number;
         let last_requested = end == Some(line_number);
         let line_complete = line.ends_with(b"\n") || scanned == len;
         if line_number >= start {
-            let slice = if last_requested && line.ends_with(b"\n") {
-                &line[..line.len() - 1]
+            let prefix = format!("{line_number}\t");
+            let slice = if last_requested {
+                line.strip_suffix(b"\r\n")
+                    .or_else(|| line.strip_suffix(b"\n"))
+                    .unwrap_or(&line[..])
             } else {
                 &line[..]
             };
             let remaining = limit.saturating_sub(selected.len());
-            if slice.len() > remaining {
-                selected.extend_from_slice(&slice[..remaining]);
+            if prefix.len() + slice.len() > remaining {
+                if remaining > prefix.len() {
+                    selected.extend_from_slice(prefix.as_bytes());
+                    selected.extend_from_slice(&slice[..remaining - prefix.len()]);
+                }
                 output_capped = true;
+                stopped_at_line_end = line.ends_with(b"\n");
                 break;
             }
+            selected.extend_from_slice(prefix.as_bytes());
             selected.extend_from_slice(slice);
         }
         if last_requested {
             complete = line_complete;
+            stopped_at_line_end = line.ends_with(b"\n");
             break;
         }
         line_number += 1;
     }
 
-    let truncated = output_capped || !complete && scanned < len;
+    let total_lines = if len <= scan_limit {
+        if scanned >= len {
+            Some(lines_seen)
+        } else if stopped_at_line_end {
+            Some(lines_seen + count_remaining_lines(&mut reader)?)
+        } else {
+            Some(lines_seen)
+        }
+    } else {
+        None
+    };
+
+    let truncated = output_capped || (!complete && scanned < len);
     let text = decode_read_text(&selected, truncated)?;
-    Ok(if truncated {
+    let content = if truncated {
         let reason = if output_capped {
-            "file truncated at output limit; request a smaller range"
+            if has_range {
+                "file truncated at output limit; request a smaller range"
+            } else {
+                "file truncated; request a smaller range"
+            }
         } else {
             "file truncated at scan limit; request a smaller range"
         };
         marked_read_prefix(&text, limit, reason)
     } else {
         text
+    };
+    Ok(ReadFileOutput {
+        content,
+        total_lines,
     })
+}
+
+fn count_remaining_lines(reader: &mut impl BufRead) -> std::io::Result<usize> {
+    let mut count = 0usize;
+    let mut last_byte = None;
+    loop {
+        let buf = reader.fill_buf()?;
+        if buf.is_empty() {
+            break;
+        }
+        count += buf.iter().filter(|&&byte| byte == b'\n').count();
+        last_byte = Some(buf[buf.len() - 1]);
+        let len = buf.len();
+        reader.consume(len);
+    }
+    if let Some(last) = last_byte {
+        if last != b'\n' {
+            count += 1;
+        }
+    }
+    Ok(count)
 }
 
 fn decode_read_text(bytes: &[u8], truncated: bool) -> Result<String> {
@@ -276,14 +328,17 @@ pub(crate) fn read_files(state: &AppState, args: Value) -> Result<Value> {
         let result = validate_object_fields(file, &["path", "start", "end"], "file")
             .and_then(|()| read_file(state, file));
         match result {
-            Ok(content) => {
+            Ok(output) => {
                 let mut value = Map::new();
                 for field in ["path", "start", "end"] {
                     if let Some(field_value) = file.get(field) {
                         value.insert(field.into(), field_value.clone());
                     }
                 }
-                value.insert("content".into(), Value::String(content));
+                if let Some(total_lines) = output.total_lines {
+                    value.insert("total_lines".into(), json!(total_lines));
+                }
+                value.insert("content".into(), Value::String(output.content));
                 files.push(Value::Object(value));
             }
             Err(error) => errors.push(json!({
@@ -339,23 +394,31 @@ pub(crate) fn edit_files(state: &AppState, args: Value) -> Result<Value> {
 
     for request in &requests {
         let file = &mut files[file_indexes[request.path.as_path()]];
-        let mut matches = file
-            .content
-            .match_indices(request.find)
-            .map(|(index, _)| index);
-        let Some(index) = matches.next() else {
-            bail!("Text not found in {}", request.path.display());
-        };
-        let others = matches.count();
-        if others > 0 {
-            bail!(
-                "Text is ambiguous in {}: found {} matches",
-                request.path.display(),
-                others + 1
-            );
+        if replace_unique(
+            &mut file.content,
+            &request.path,
+            request.find,
+            request.replace,
+        )? {
+            continue;
         }
-        file.content
-            .replace_range(index..index + request.find.len(), request.replace);
+        // Git for Windows checks files out with CRLF by default, while models
+        // emit LF in JSON. If an exact match misses on a CRLF file, retry with
+        // CRLF-normalized `find` and preserve the file's CRLF endings in `replace`.
+        if file.content.contains("\r\n")
+            && !request.find.contains("\r\n")
+            && request.find.contains('\n')
+        {
+            let crlf_find = request.find.replace('\n', "\r\n");
+            let crlf_replace = request.replace.replace("\r\n", "\n").replace('\n', "\r\n");
+            if replace_unique(&mut file.content, &request.path, &crlf_find, &crlf_replace)? {
+                continue;
+            }
+        }
+        bail!(
+            "{}",
+            text_not_found_message(&request.path, &file.content, request.find)
+        );
     }
 
     for file in &files {
@@ -443,91 +506,50 @@ pub(crate) fn write_files(state: &AppState, args: Value) -> Result<Value> {
     Ok(json!({ "files": writes.len() }))
 }
 
-pub(crate) fn delete(state: &AppState, args: Value) -> Result<Value> {
-    mutate_paths(
-        state,
-        &args,
-        true,
-        |state, target| {
-            let path = visible_path(state, target)?;
-            if !path.exists() {
-                bail!("Path does not exist");
-            }
-            Ok(path)
-        },
-        move_to_trash,
-    )
+fn replace_unique(content: &mut String, path: &Path, find: &str, replace: &str) -> Result<bool> {
+    let mut matches = content.match_indices(find).map(|(index, _)| index);
+    let Some(index) = matches.next() else {
+        return Ok(false);
+    };
+    let others = matches.count();
+    anyhow::ensure!(
+        others == 0,
+        "Text is ambiguous in {}: found {} matches",
+        path.display(),
+        others + 1
+    );
+    content.replace_range(index..index + find.len(), replace);
+    Ok(true)
 }
 
-/// Moves `path` to the system trash, the Recycle Bin on Windows, so a deletion can be undone.
-/// A path that cannot be trashed is an error rather than a permanent deletion.
-#[cfg(not(target_os = "android"))]
-fn move_to_trash(path: &Path) -> Result<()> {
-    #[allow(unused_mut)]
-    let mut context = trash::TrashContext::default();
-    #[cfg(target_os = "macos")]
-    {
-        use trash::macos::{DeleteMethod, TrashContextExtMacos};
-        // The default asks Finder to delete, which needs permission to control Finder.
-        context.set_delete_method(DeleteMethod::NsFileManager);
-    }
-    context
-        .delete(path)
-        .with_context(|| format!("Could not move {} to the trash", path.display()))
-}
-
-/// Android has no trash, so Termux deletes permanently.
-#[cfg(target_os = "android")]
-fn move_to_trash(path: &Path) -> Result<()> {
-    if path.is_dir() {
-        fs::remove_dir_all(path)?;
-    } else {
-        fs::remove_file(path)?;
-    }
-    Ok(())
-}
-
-pub(crate) fn mkdir(state: &AppState, args: Value) -> Result<Value> {
-    mutate_paths(
-        state,
-        &args,
-        false,
-        |state, target| {
-            let path = visible_write_path(state, target)?;
-            if path.exists() && !path.is_dir() {
-                bail!("Path exists and is not a directory");
-            }
-            Ok(path)
-        },
-        |path| fs::create_dir_all(path).map_err(Into::into),
-    )
-}
-
-/// Prepares every path, then mutates them in order. With `disjoint`, no path may be inside
-/// another: deleting a folder first would make a path inside it fail after the folder is gone.
+/// Prepares every path, ensures they are disjoint, then trashes them in order.
 /// A failure partway through leaves the earlier paths changed, and the error says how many.
-fn mutate_paths(
-    state: &AppState,
-    args: &Value,
-    disjoint: bool,
-    prepare: impl Fn(&AppState, &str) -> Result<PathBuf>,
-    mutate: impl Fn(&Path) -> Result<()>,
-) -> Result<Value> {
-    let values = non_empty_array(args, "paths")?;
+pub(crate) fn delete(state: &AppState, args: Value) -> Result<Value> {
+    let values = non_empty_array(&args, "paths")?;
     let mut paths = Vec::with_capacity(values.len());
     let mut seen = HashSet::with_capacity(values.len());
     for value in values {
-        let path = prepare(state, value.as_str().context("Missing path")?)?;
-        if !seen.insert(path.clone()) {
-            bail!("Duplicate path");
-        }
+        // Do not follow a symlink/junction on the final component: deleting
+        // a link must remove the link itself, never trash its target.
+        let path = roots::resolve_safe_no_follow(state, value.as_str().context("Missing path")?)?;
+        let meta =
+            fs::symlink_metadata(&path).map_err(|_| anyhow::anyhow!("Path does not exist"))?;
+        assert_not_git_ignored_kind(&path, meta.file_type().is_dir())?;
+        anyhow::ensure!(seen.insert(path.clone()), "Duplicate path");
         paths.push(path);
     }
-    if disjoint {
-        ensure_disjoint(&paths)?;
+    for outer in &paths {
+        if let Some(inner) = paths.iter().find(|p| *p != outer && p.starts_with(outer)) {
+            bail!(
+                "{} is inside {}; list only {}",
+                inner.display(),
+                outer.display(),
+                outer.display()
+            );
+        }
     }
     for (done, path) in paths.iter().enumerate() {
-        mutate(path).with_context(|| {
+        move_to_trash(path).with_context(|| {
             format!(
                 "{}: {done} of {} paths were already done",
                 path.display(),
@@ -538,17 +560,48 @@ fn mutate_paths(
     Ok(json!({ "files": paths.len() }))
 }
 
-/// Fails when one path is inside another, before anything is changed.
-fn ensure_disjoint(paths: &[PathBuf]) -> Result<()> {
-    for outer in paths {
-        if let Some(inner) = paths.iter().find(|p| *p != outer && p.starts_with(outer)) {
-            bail!(
-                "{} is inside {}; list only {}",
-                inner.display(),
-                outer.display(),
-                outer.display()
-            );
+/// Moves `path` to the system trash, the Recycle Bin on Windows, so a deletion can be undone.
+/// A path that cannot be trashed is an error rather than a permanent deletion.
+#[cfg(not(target_os = "android"))]
+fn move_to_trash(path: &Path) -> Result<()> {
+    #[cfg(windows)]
+    {
+        // `trash` initializes STA COM (`COINIT_APARTMENTTHREADED`) in a thread-local
+        // and panics if another caller already initialized MTA COM on the same Tokio
+        // blocking worker thread. Run on a fresh dedicated thread to isolate STA COM.
+        let owned = path.to_path_buf();
+        return std::thread::spawn(move || {
+            trash::TrashContext::default()
+                .delete(&owned)
+                .with_context(|| format!("Could not move {} to the trash", owned.display()))
+        })
+        .join()
+        .map_err(|_| anyhow::anyhow!("Trash worker thread panicked"))?;
+    }
+    #[cfg(not(windows))]
+    {
+        #[allow(unused_mut)]
+        let mut context = trash::TrashContext::default();
+        #[cfg(target_os = "macos")]
+        {
+            use trash::macos::{DeleteMethod, TrashContextExtMacos};
+            // The default asks Finder to delete, which needs permission to control Finder.
+            context.set_delete_method(DeleteMethod::NsFileManager);
         }
+        context
+            .delete(path)
+            .with_context(|| format!("Could not move {} to the trash", path.display()))
+    }
+}
+
+/// Android has no trash, so Termux deletes permanently.
+#[cfg(target_os = "android")]
+fn move_to_trash(path: &Path) -> Result<()> {
+    let meta = fs::symlink_metadata(path)?;
+    if meta.file_type().is_dir() {
+        fs::remove_dir_all(path)?;
+    } else {
+        fs::remove_file(path)?;
     }
     Ok(())
 }
@@ -565,27 +618,18 @@ struct EditedFile<'a> {
 }
 
 fn visible_write_path(state: &AppState, target: &str) -> Result<PathBuf> {
-    let path = visible_path(state, target)?;
+    let path = checked_path(state, target, false)?;
     // resolve_safe already canonicalized the nearest existing ancestor and
     // rejected escapes; only ensure the ancestor is a directory.
-    let mut parent = path.parent().context("Missing parent")?;
-    while !parent.exists() {
-        parent = parent.parent().context("Missing parent")?;
-    }
-    if !parent.is_dir() {
-        bail!("Parent is not a directory");
-    }
+    let parent = nearest_existing_parent(path.parent().context("Missing parent")?);
+    anyhow::ensure!(parent.is_dir(), "Parent is not a directory");
     Ok(path)
 }
 
 fn visible_existing_file_for_mutation(state: &AppState, target: &str) -> Result<PathBuf> {
-    let path = visible_path(state, target)?;
-    if !path.exists() {
-        bail!("Path does not exist");
-    }
-    if !path.is_file() {
-        bail!("Not a file");
-    }
+    let path = checked_path(state, target, false)?;
+    anyhow::ensure!(path.exists(), "Path does not exist");
+    anyhow::ensure!(path.is_file(), "Not a file");
     Ok(path)
 }
 
@@ -801,11 +845,12 @@ fn render_children(nodes: &[TreeNode], node: usize, prefix: &mut String, output:
     }
 }
 
-fn assert_not_git_ignored(path: &Path) -> Result<()> {
+fn assert_not_git_ignored_kind(path: &Path, is_dir: bool) -> Result<()> {
     let parent = nearest_existing_parent(path.parent().unwrap_or(path));
-    if gitignore::is_ignored(parent, path, path.is_dir())? {
-        bail!("Path is ignored by git and cannot be read through Squire tools");
-    }
+    anyhow::ensure!(
+        !gitignore::is_ignored(parent, path, is_dir)?,
+        "Path is ignored by git and cannot be read through Squire tools"
+    );
     Ok(())
 }
 
@@ -813,6 +858,65 @@ fn nearest_existing_parent(path: &Path) -> &Path {
     path.ancestors()
         .find(|candidate| candidate.exists())
         .unwrap_or(path)
+}
+
+fn text_not_found_message(path: &Path, content: &str, find: &str) -> String {
+    let base = format!("Text not found in {}", path.display());
+    let find_lines: Vec<&str> = find
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    let Some(&anchor) = find_lines.first() else {
+        return base;
+    };
+    let content_lines: Vec<&str> = content.lines().collect();
+    let mut best: Option<(usize, usize)> = None;
+    for (idx, line) in content_lines.iter().enumerate() {
+        let trimmed = line.trim();
+        let exact = trimmed == anchor;
+        let contains = !exact && anchor.len() >= 12 && trimmed.contains(anchor);
+        if !exact && !contains {
+            continue;
+        }
+        let mut score = if exact { 2 } else { 1 };
+        for (offset, target) in find_lines.iter().skip(1).enumerate() {
+            if let Some(candidate) = content_lines.get(idx + 1 + offset) {
+                if candidate.trim() == *target {
+                    score += 2;
+                }
+            }
+        }
+        if best.is_none_or(|(_, best_score)| score > best_score) {
+            best = Some((idx, score));
+        }
+    }
+    let Some((best_idx, _)) = best else {
+        return base;
+    };
+    let start_idx = best_idx.saturating_sub(1);
+    let end_idx = (best_idx + find_lines.len().clamp(1, 4)).min(content_lines.len());
+    let mut snippet = String::new();
+    for (offset, line) in content_lines[start_idx..end_idx].iter().enumerate() {
+        if !snippet.is_empty() {
+            snippet.push('\n');
+        }
+        let line_no = start_idx + offset + 1;
+        let entry = format!("{line_no}\t{line}");
+        if snippet.len() + entry.len() > 400 {
+            snippet.push_str(utf8_read_prefix(
+                &entry,
+                400usize.saturating_sub(snippet.len()),
+            ));
+            snippet.push('…');
+            break;
+        }
+        snippet.push_str(&entry);
+    }
+    format!(
+        "{base}. Closest match near line {}:\n{snippet}",
+        best_idx + 1
+    )
 }
 
 fn is_binary(bytes: &[u8]) -> bool {
@@ -825,4 +929,67 @@ fn max_file_size(state: &AppState) -> usize {
 
 fn max_read_file_size(state: &AppState) -> usize {
     state.config.settings.limits.max_read_file_size_bytes.get()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn edit_files_preserves_crlf_when_matching_with_lf() {
+        let (_home, state) = crate::state::test_state();
+        let workspace = tempfile::TempDir::new().unwrap();
+        let root = dunce::canonicalize(workspace.path()).unwrap();
+        let file = root.join("sample.txt");
+        fs::write(&file, "line1\r\nline2\r\nline3\r\n").unwrap();
+        crate::roots::add(&state, &root.to_string_lossy()).unwrap();
+
+        let result = edit_files(
+            &state,
+            json!({
+                "edits": [{
+                    "path": file.to_string_lossy(),
+                    "find": "line1\nline2",
+                    "replace": "line1\nLINE_TWO"
+                }]
+            }),
+        )
+        .unwrap();
+        assert_eq!(result["files"], 1);
+        assert_eq!(
+            fs::read_to_string(&file).unwrap(),
+            "line1\r\nLINE_TWO\r\nline3\r\n"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn delete_removes_symlink_without_touching_target() {
+        let (_home, state) = crate::state::test_state();
+        let workspace = tempfile::TempDir::new().unwrap();
+        let root = dunce::canonicalize(workspace.path()).unwrap();
+        let target = root.join("precious.txt");
+        let link = root.join("link.txt");
+        fs::write(&target, "keep me").unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        crate::roots::add(&state, &root.to_string_lossy()).unwrap();
+
+        let result = delete(
+            &state,
+            json!({
+                "paths": [link.to_string_lossy()]
+            }),
+        )
+        .unwrap();
+        assert_eq!(result["files"], 1);
+        assert!(
+            fs::symlink_metadata(&link).is_err(),
+            "symlink itself should be removed"
+        );
+        assert_eq!(
+            fs::read_to_string(&target).unwrap(),
+            "keep me",
+            "symlink target must remain intact"
+        );
+    }
 }

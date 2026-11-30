@@ -111,14 +111,12 @@
 }
 
 /*
- * Centre the icon on the box that holds the label instead of a fixed offset, so a font or
- * line-height change cannot push the text away from it.
+ * Sit the icon at --marker-top and nowhere else, so the rail drawn around it is measured from the
+ * same place. The step pads by half a space before the marker starts, so take that back here; the
+ * icon keeps its first-line position however tall the row grows beneath it.
  */
 .step[data-kind="tool"] > .marker {
-  align-self: stretch;
-  block-size: auto;
-  min-block-size: var(--log-marker);
-  margin-block-start: 0;
+  margin-block-start: calc(var(--marker-top) - var(--squire-space-half));
 }
 
 .step:has(+ .step[data-kind="tool"]) {
@@ -171,7 +169,6 @@
 
 .marker {
   --log-icon-size: var(--log-marker);
-  --chat-logo-inset: var(--log-icon-size);
 
   position: relative;
   z-index: 1;
@@ -210,12 +207,12 @@
   overflow-wrap: anywhere;
 }
 
-.step[data-kind="live"] .marker,
-.step[data-status="running"] .marker {
+.step[data-kind="live"] .marker {
   color: var(--base);
 }
 
-.step[data-kind="tool"]:not([data-status="running"], [data-status="pending"]) .marker {
+/* One icon colour whatever the status: the active step's loading ring and shimmer show progress. */
+.step[data-kind="tool"] .marker {
   color: var(--shallow);
 }
 
@@ -224,7 +221,8 @@
 }
 
 .step[data-status="error"] .marker,
-.step[data-status="interrupted"] .marker {
+.step[data-status="interrupted"] .marker,
+.step[data-status="rejected"] .marker {
   color: var(--error);
 }
 
@@ -285,6 +283,11 @@
     mask-image: linear-gradient(to bottom, transparent, #000 28%);
   }
 
+  /* A historical preview holds its box before its text loads, so loading cannot shift the log. */
+  &[data-fixed="true"] {
+    block-size: 4.35em;
+  }
+
   /* Streamed previews ease to each new line; the script sets the height it measures. */
   &[data-ease-height="true"] {
     transition: block-size 260ms cubic-bezier(0.22, 1, 0.36, 1);
@@ -313,15 +316,19 @@
   text-align: start;
   border-radius: var(--squire-round-sm);
 
-  &:is(button):hover,
-  &:is(button):focus-visible,
-  &:is(button)[data-selected="true"] {
+  &:is(button):hover:not([data-selected="true"]),
+  &:is(button):focus-visible:not([data-selected="true"]) {
     color: var(--base);
     background-color: var(--hover-state-lighter);
   }
 
   &:is(button):active {
     background-color: var(--hover-state);
+  }
+
+  &:is(button)[data-selected="true"] {
+    color: var(--base);
+    background-color: var(--selected-state);
   }
 
   &:is(button):focus-visible {
@@ -393,7 +400,8 @@
   }
 
   .step[data-status="error"] &,
-  .step[data-status="interrupted"] & {
+  .step[data-status="interrupted"] &,
+  .step[data-status="rejected"] & {
     color: var(--error);
     opacity: 1;
   }
@@ -421,7 +429,7 @@
 }
 
 .earlierButton {
-  padding-inline: var(--squire-space-half);
+  padding: var(--squire-click-pad-block) var(--squire-click-pad-inline);
   font: var(--text-small);
   color: var(--chat-text-muted);
   border-radius: var(--squire-round-sm);
@@ -499,6 +507,87 @@
   overflow-wrap: anywhere;
 }
 
+.authCard {
+  display: flex;
+  flex-direction: column;
+  gap: var(--squire-space-1);
+  margin-block-start: var(--squire-space-1);
+  padding: var(--squire-space-2);
+  border: var(--squire-surface-stroke) solid var(--line-highlight);
+  border-radius: var(--squire-round-md);
+  background-color: var(--surface-elevated, var(--badge));
+}
+
+.authCardHeader {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--squire-space-1);
+}
+
+.authCardIcon {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: var(--squire-space-3);
+  block-size: var(--squire-space-3);
+}
+
+.authCardCopy {
+  display: flex;
+  flex-direction: column;
+  gap: var(--squire-space-quarter);
+  min-inline-size: 0;
+}
+
+.authCardTitle {
+  margin: 0;
+  font: var(--text-body);
+  font-weight: 600;
+  color: var(--base);
+}
+
+.authCardReason,
+.authCardStatus,
+.authCardError {
+  margin: 0;
+  font: var(--text-small);
+  color: var(--chat-text-muted);
+}
+
+.authCardError {
+  color: var(--error);
+}
+
+.authQrArea,
+.authQrLoading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.authQrArea {
+  padding: var(--squire-space-1);
+}
+
+.authQrImage,
+.authQrLoading {
+  inline-size: 200px;
+  block-size: 200px;
+}
+
+.authQrImage {
+  border-radius: var(--squire-round-sm);
+  background-color: #ffffff;
+  padding: 8px;
+}
+
+.authCardActions {
+  display: flex;
+  align-items: center;
+  gap: var(--squire-space-1);
+}
+
 .inspectorMessage {
   min-inline-size: 0;
   overflow-wrap: anywhere;
@@ -517,6 +606,8 @@
   }
 }
 
+/* A highlight sweeps across the active step's label: the background is 2.5 times the text width,
+ * moved from 100% to 0%. */
 @keyframes log-shimmer {
   from {
     background-position: 100% 0;

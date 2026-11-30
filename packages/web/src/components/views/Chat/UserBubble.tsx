@@ -1,3 +1,6 @@
+import { LOCAL_DEVICE } from "@/platform/deviceScope";
+import { useChat } from "@/scopes/ChatScope";
+
 import { Collapsible } from "./Collapsible";
 import { Markdown } from "./Markdown";
 
@@ -14,12 +17,14 @@ interface UserBubbleProps {
  */
 export function UserBubble(props: UserBubbleProps) {
   const { text } = props;
+  const { selected } = useChat();
+  const device = selected.peek()?.device ?? LOCAL_DEVICE;
 
   return (
     <div class={classes.userBubble}>
       <Collapsible>
         <div class={classes.messageText}>
-          <Markdown text={text} class={classes.userMarkdown} />
+          <Markdown text={text} device={device} class={classes.userMarkdown} />
         </div>
       </Collapsible>
     </div>

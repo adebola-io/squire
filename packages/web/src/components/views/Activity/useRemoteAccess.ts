@@ -1,8 +1,10 @@
-import { Cell, onSetup } from "retend";
+import { Cell } from "retend";
 
 import { useAccount } from "@/components/views/Settings/Account/useAccount";
 import { getRemoteStatus, setRemoteEnabled, type RemoteState } from "@/platform/desktopClient";
+import { LOCAL_DEVICE } from "@/platform/deviceScope";
 import { onDesktopEvent } from "@/scopes/DesktopEventsScope";
+import { useCopyFeedback } from "@/utils/hooks";
 import { debounce, errorMessage } from "@/utils/misc";
 
 /** The card the Connections page shows; one per connection state, not per page state. */
@@ -35,14 +37,16 @@ function cardFor(state: RemoteState, accountRevoked: boolean): RemoteCard {
   }
 }
 
-/** State and actions for Remote Access, setup instructions, and diagnostics. */
+/** State and actions for Remote Access, setup instructions, and diagnostics. The status is this
+ * computer's: its switch and sign-in act only on the computer in front of the person.
+ */
 export function useRemoteAccess() {
   const account = useAccount();
-  const status = Cell.derivedAsync(async (_get, signal) => getRemoteStatus(signal));
+  const status = Cell.derivedAsync(async (_get, signal) => getRemoteStatus(LOCAL_DEVICE, signal));
   const card = Cell.derivedAsync(async (get) => {
     const current = await get(status);
-    const accountState = (await get(account.status))?.state;
-    return cardFor(current.state, accountState === "revoked");
+    const revoked = (await get(account.status))?.state === "revoked";
+    return cardFor(current.state, revoked);
   });
 
   const change = Cell.task(async (enabled: boolean) => {
@@ -70,26 +74,12 @@ export function useRemoteAccess() {
   };
   const toggle = async () => setEnabled(!(await status.get()).enabled);
 
-  const copied = Cell.source(false);
-  let copyTimer: number | null = null;
-  const copy = async (text: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      copied.set(true);
-      if (copyTimer !== null) window.clearTimeout(copyTimer);
-      copyTimer = window.setTimeout(() => copied.set(false), 1400);
-    } catch {
-      copied.set(false);
-    }
-  };
+  const { copied, copy } = useCopyFeedback(1400);
 
   const refresh = debounce(() => status.revalidate(), 50);
   onDesktopEvent("remote", refresh);
   onDesktopEvent("account", refresh);
   onDesktopEvent("connection.opened", refresh);
-  onSetup(() => () => {
-    if (copyTimer !== null) window.clearTimeout(copyTimer);
-  });
 
   return {
     status,

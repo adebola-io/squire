@@ -1,6 +1,6 @@
 //! Durable, bounded changes for reconnecting clients.
 use anyhow::{bail, Result};
-use rusqlite::{params, Connection, Transaction};
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::Serialize;
 
 #[derive(Debug)]
@@ -23,6 +23,7 @@ pub struct Change {
     pub at: i64,
     pub entity_kind: String,
     pub entity_id: i64,
+    pub public_id: Option<String>,
     pub rev: i64,
     pub deleted: bool,
 }
@@ -43,14 +44,35 @@ pub fn append(
     deleted: bool,
     now: i64,
 ) -> Result<i64> {
+    let public_id: Option<String> = match kind {
+        "thread" => db
+            .query_row("SELECT public_id FROM threads WHERE id=?1", [id], |row| {
+                row.get(0)
+            })
+            .optional()?,
+        "conversation" | "routine" => Some(id.to_string()),
+        _ => None,
+    };
     db.execute(
-        "INSERT INTO changes(at, entity_kind, entity_id, rev, deleted) VALUES (?1, ?2, ?3, ?4, ?5)",
-        params![now, kind, id, rev, deleted],
+        "INSERT INTO changes(at,entity_kind,entity_id,public_id,rev,deleted) \
+         VALUES (?1,?2,?3,?4,?5,?6)",
+        params![now, kind, id, public_id, rev, deleted],
     )?;
     Ok(db.last_insert_rowid())
 }
 
+pub fn latest(db: &Connection) -> Result<i64> {
+    Ok(db.query_row("SELECT COALESCE(MAX(seq),0) FROM changes", [], |r| r.get(0))?)
+}
+
 pub fn since(db: &Connection, cursor: i64) -> Result<Page> {
+    since_kinds(db, cursor, &[])
+}
+
+/// The same page, counting only `kinds` of entity when it is not empty. A
+/// caller that follows one kind still gets 500 real changes per page, so a
+/// long run of other kinds never hides its own.
+pub fn since_kinds(db: &Connection, cursor: i64, kinds: &[&str]) -> Result<Page> {
     if cursor < 0 {
         bail!("invalid change cursor");
     }
@@ -72,18 +94,39 @@ pub fn since(db: &Connection, cursor: i64) -> Result<Page> {
         return Err(ExpiredCursor { latest }.into());
     }
 
-    let mut stmt = db.prepare(
-        "SELECT seq, at, entity_kind, entity_id, rev, deleted
-         FROM changes WHERE seq > ?1 ORDER BY seq LIMIT ?2",
-    )?;
-    let rows = stmt.query_map(params![cursor, PAGE_SIZE as i64 + 1], |row| {
+    let mut sql = String::from(
+        "SELECT seq,at,entity_kind,entity_id,public_id,rev,deleted
+         FROM changes WHERE seq > ?1",
+    );
+    if !kinds.is_empty() {
+        sql.push_str(" AND entity_kind IN (");
+        for index in 0..kinds.len() {
+            if index > 0 {
+                sql.push(',');
+            }
+            sql.push_str(&format!("?{}", index + 3));
+        }
+        sql.push(')');
+    }
+    sql.push_str(" ORDER BY seq LIMIT ?2");
+
+    let page_size = PAGE_SIZE as i64 + 1;
+    let mut values: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(kinds.len() + 2);
+    values.push(&cursor);
+    values.push(&page_size);
+    for kind in kinds {
+        values.push(kind);
+    }
+    let mut stmt = db.prepare(&sql)?;
+    let rows = stmt.query_map(rusqlite::params_from_iter(values), |row| {
         Ok(Change {
             seq: row.get(0)?,
             at: row.get(1)?,
             entity_kind: row.get(2)?,
             entity_id: row.get(3)?,
-            rev: row.get(4)?,
-            deleted: row.get::<_, i64>(5)? != 0,
+            public_id: row.get(4)?,
+            rev: row.get(5)?,
+            deleted: row.get::<_, i64>(6)? != 0,
         })
     })?;
     let mut changes: Vec<_> = rows.collect::<rusqlite::Result<_>>()?;

@@ -19,7 +19,7 @@
 }
 
 .searchForm:focus-within {
-  outline: var(--squire-surface-stroke) solid var(--accent);
+  outline: var(--squire-surface-stroke) solid var(--squire-focus-color);
   outline-offset: var(--squire-space-half);
 }
 
@@ -57,8 +57,9 @@
   flex: none;
   align-items: center;
   justify-content: center;
-  inline-size: var(--squire-space-4);
-  block-size: var(--squire-space-4);
+  inline-size: var(--squire-click-icon);
+  block-size: var(--squire-click-icon);
+  padding: var(--squire-click-pad-block);
   margin-inline-end: calc(var(--squire-space-1) * -1);
   color: var(--shallow);
   border-radius: var(--squire-round-sm);
@@ -75,7 +76,7 @@
   }
 
   &:focus-visible {
-    outline: var(--squire-focus-width) solid var(--accent);
+    outline: var(--squire-focus-ring);
   }
 }
 

@@ -1,27 +1,71 @@
-import { Cell, If } from "retend";
-import type { SourceCell } from "retend";
+import { If } from "retend";
+import type { Cell } from "retend";
 import { Field, Input, Toggle } from "squire-ui";
 
+import { bindValue } from "@/utils/fieldValue";
+
+import type { McpConnectDraft } from "./PluginModalDrafts";
 import { AdvancedToggle } from "./PluginModalMcpAdvancedToggle";
 import { PairTextarea, usePairField } from "./PluginModalMcpPairField";
 
 import classes from "./Plugins.module.css";
 
+interface OAuthFieldsProps {
+  draft: McpConnectDraft;
+}
+
+function OAuthFields(props: OAuthFieldsProps) {
+  const { draft } = props;
+
+  return (
+    <>
+      <Field id="mcp-oauth-client-id">
+        <Field.Label>OAuth client ID (optional)</Field.Label>
+        <Input
+          type="text"
+          value={draft.oauthClientId}
+          autoComplete="off"
+          onInput={bindValue(draft.oauthClientId)}
+        />
+      </Field>
+      <Field id="mcp-oauth-client-secret">
+        <Field.Label>OAuth client secret (optional)</Field.Label>
+        <Input
+          type="password"
+          value={draft.oauthClientSecret}
+          autoComplete="new-password"
+          onInput={bindValue(draft.oauthClientSecret)}
+        />
+      </Field>
+      <Field id="mcp-oauth-scopes">
+        <Field.Label>OAuth scopes (space-separated, optional)</Field.Label>
+        <Input
+          type="text"
+          value={draft.oauthScopes}
+          autoComplete="off"
+          onInput={bindValue(draft.oauthScopes)}
+        />
+      </Field>
+    </>
+  );
+}
+
 interface HttpFieldsProps {
-  showAdvanced: SourceCell<boolean>;
+  draft: McpConnectDraft;
+  showAdvanced: Cell<boolean>;
   advancedLabel: Cell<string>;
   onToggle: () => void;
 }
 
 export function HttpFields(props: HttpFieldsProps) {
-  const { showAdvanced, advancedLabel, onToggle } = props;
-  const headers = usePairField("mcp-headers");
-  const secretHeaders = usePairField("mcp-secret-headers");
-  const authorize = Cell.source(false);
+  const { draft, showAdvanced, advancedLabel, onToggle } = props;
+  const { authorize } = draft;
+  const headers = usePairField("mcp-headers", draft.headers);
+  const secretHeaders = usePairField("mcp-secret-headers", draft.secretHeaders);
   const toggleAuthorization = () => authorize.set(!authorize.get());
-  const detectGoogleMcp = (event: Event) => {
-    const target = event.target;
-    if (!(target instanceof HTMLInputElement)) return;
+  const onUrlInput = (event: Event) => {
+    const target = event.currentTarget as HTMLInputElement;
+    draft.url.set(target.value);
     try {
       const url = new URL(target.value);
       if (
@@ -41,40 +85,25 @@ export function HttpFields(props: HttpFieldsProps) {
       <Field id="mcp-url">
         <Field.Label>Server URL</Field.Label>
         <Input
-          name="mcp-url"
           type="url"
+          value={draft.url}
           placeholder="https://example.com/mcp"
-          onInput={detectGoogleMcp}
           required
+          onInput={onUrlInput}
         />
       </Field>
       <div class={classes.mcpSignInRow}>
         <span>Sign in before adding</span>
         <Toggle
-          class={classes.detailToggle}
-          name="mcp-oauth-authorize"
-          value="true"
           on={authorize}
           title="Sign in before adding"
           aria-label="Sign in before adding"
+          class={classes.detailToggle}
           onChange={toggleAuthorization}
         />
       </div>
       {If(authorize, () => (
-        <>
-          <Field id="mcp-oauth-client-id">
-            <Field.Label>OAuth client ID (optional)</Field.Label>
-            <Input name="mcp-oauth-client-id" type="text" autoComplete="off" />
-          </Field>
-          <Field id="mcp-oauth-client-secret">
-            <Field.Label>OAuth client secret (optional)</Field.Label>
-            <Input name="mcp-oauth-client-secret" type="password" autoComplete="new-password" />
-          </Field>
-          <Field id="mcp-oauth-scopes">
-            <Field.Label>OAuth scopes (space-separated, optional)</Field.Label>
-            <Input name="mcp-oauth-scopes" type="text" autoComplete="off" />
-          </Field>
-        </>
+        <OAuthFields draft={draft} />
       ))}
       <AdvancedToggle showAdvanced={showAdvanced} label={advancedLabel} onToggle={onToggle} />
       {If(showAdvanced, () => (
@@ -82,13 +111,11 @@ export function HttpFields(props: HttpFieldsProps) {
           <PairTextarea
             field={headers}
             label="Headers"
-            name="mcp-headers"
             placeholder={"X-Client=desktop\nX-Region=us"}
           />
           <PairTextarea
             field={secretHeaders}
             label="Secret headers"
-            name="mcp-secret-headers"
             placeholder="Authorization=Bearer token"
           />
         </>

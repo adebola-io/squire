@@ -23,7 +23,7 @@
       "interface": {
         "displayName": "Squire",
         "shortDescription": "Scoped access to your local project folders and tools",
-        "longDescription": "Squire connects Codex to the real project folders, runtimes, and integrations on your machine through one scoped MCP session. Start a session to get the visible roots, skills, and action hints, then read and edit files, search code, run Git and shell work, query databases, and call installed Plugin Actions such as GitHub, MongoDB, SQLite, and more.",
+        "longDescription": "Squire connects Codex to the real project folders, runtimes, and integrations on your machine through one scoped MCP session. Start a session to get the visible roots, skills, and action hints, then read and edit files, search code, run Git and shell work, query databases, and call installed Plugin Actions such as GitHub, Gmail, Google Drive, and more.",
         "developerName": "Squire",
         "category": "Developer Tools",
         "capabilities": [

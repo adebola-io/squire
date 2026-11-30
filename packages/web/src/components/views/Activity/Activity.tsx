@@ -3,7 +3,8 @@ import { useRouteQuery } from "retend/router";
 
 import { LoadingState } from "@/components/ui/LoadingState";
 import { type PanelContent, preparedPanel, SidePanel } from "@/components/ui/RightPanel/RightPanel";
-import { ActivityProvider, useActivity } from "@/scopes/ActivityScope";
+import { isDeviceId, LOCAL_DEVICE } from "@/platform/deviceScope";
+import { useActivity } from "@/scopes/ActivityScope";
 
 import { ConnectionsHistory } from "./ConnectionsHistory";
 import { RemoteAccess } from "./RemoteAccess";
@@ -16,23 +17,16 @@ import classes from "./Activity.module.css";
 
 const DIAGNOSTICS = "diagnostics";
 
-export function Connections() {
-  return (
-    <ActivityProvider>
-      <ConnectionsContent />
-    </ActivityProvider>
-  );
-}
-
 /**
  * Remote Access state, client setup instructions, then recorded activity. One column,
  * no tabs: diagnostics and tool calls open in the side panel.
  */
-function ConnectionsContent() {
+export function Connections() {
   const { threads, refresh } = useActivity();
   const remote = useRemoteAccess();
   const query = useRouteQuery();
   const openEntry = query.get("entry");
+  const openDevice = query.get("device");
   const diagnosticsOpen = Cell.source(false);
   const loadError = Cell.derived(() => threads.error.get()?.message ?? null);
 
@@ -54,10 +48,12 @@ function ConnectionsContent() {
     }
     const id = openEntry.get();
     if (id === null) return null;
+    const on = openDevice.get();
+    const device = isDeviceId(on) ? on : LOCAL_DEVICE;
     return preparedPanel(
-      id,
-      (signal) => loadToolCallPanel(id, signal),
-      (prepared) => <ToolCallPanel entryId={id} prepared={prepared} />,
+      `${device}/${id}`,
+      (signal) => loadToolCallPanel(id, device, signal),
+      (prepared) => <ToolCallPanel entryId={id} device={device} prepared={prepared} />,
     );
   });
   const openDiagnostics = () => {
@@ -66,7 +62,7 @@ function ConnectionsContent() {
   };
   const closePanel = () => {
     diagnosticsOpen.set(false);
-    void query.delete("entry");
+    void query.delete("entry", "device");
   };
 
   // A thread and the diagnostics share the side panel; opening one closes the other.

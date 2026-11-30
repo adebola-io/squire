@@ -32,18 +32,19 @@
   opacity: 0;
   transform-box: fill-box;
   transform-origin: center;
+  animation-name: chat-brain-spark;
 }
 
 .brainSparkLeft {
-  animation-name: chat-brain-spark-left;
+  animation-delay: calc(var(--chat-icon-cycle, 2.4s) * -0.94);
 }
 
 .brainSparkRight {
-  animation-name: chat-brain-spark-right;
+  animation-delay: calc(var(--chat-icon-cycle, 2.4s) * -0.69);
 }
 
 .brainSparkTop {
-  animation-name: chat-brain-spark-top;
+  animation-delay: calc(var(--chat-icon-cycle, 2.4s) * -0.38);
 }
 
 /* Animate both sides of the thinking glyph. */
@@ -80,54 +81,23 @@
   }
 }
 
-@keyframes chat-brain-spark-left {
-  0%,
+@keyframes chat-brain-spark {
+  0% {
+    opacity: 0;
+    transform: scale(0.5);
+  }
   6% {
-    opacity: 0;
-    transform: scale(0.5);
-  }
-  12% {
     opacity: 1;
     transform: scale(1.15);
   }
-  26%,
-  100% {
+  20%,
+  99.9% {
     opacity: 0;
     transform: scale(0.8);
   }
-}
-
-@keyframes chat-brain-spark-right {
-  0%,
-  31% {
+  100% {
     opacity: 0;
     transform: scale(0.5);
-  }
-  37% {
-    opacity: 1;
-    transform: scale(1.15);
-  }
-  51%,
-  100% {
-    opacity: 0;
-    transform: scale(0.8);
-  }
-}
-
-@keyframes chat-brain-spark-top {
-  0%,
-  62% {
-    opacity: 0;
-    transform: scale(0.5);
-  }
-  68% {
-    opacity: 1;
-    transform: scale(1.15);
-  }
-  82%,
-  100% {
-    opacity: 0;
-    transform: scale(0.8);
   }
 }
 

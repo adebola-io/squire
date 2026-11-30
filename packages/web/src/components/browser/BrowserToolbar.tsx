@@ -1,6 +1,8 @@
 import { Menu } from "innate-ui";
-import { Cell, If } from "retend";
+import { Cell, For, If } from "retend";
 import { Button, Icon } from "squire-ui";
+
+import { OptionsMenuContent, OptionsMenuItem, OptionsMenuLabel } from "@/components/ui/OptionsMenu";
 
 import { BrowserViewportIcon } from "./BrowserChromeControls";
 import { BrowserBackIcon, BrowserForwardIcon } from "./BrowserChromeIcons";
@@ -34,10 +36,10 @@ export function BrowserToolbar(props: Props) {
       <Button
         variant="ghost"
         type="button"
-        class={classes.iconButton}
         title="Back"
         aria-label="Back"
         disabled={cannotInput}
+        class={classes.iconButton}
         onClick={() => send({ type: "back" })}
       >
         <BrowserBackIcon />
@@ -45,10 +47,10 @@ export function BrowserToolbar(props: Props) {
       <Button
         variant="ghost"
         type="button"
-        class={classes.iconButton}
         title="Forward"
         aria-label="Forward"
         disabled={cannotInput}
+        class={classes.iconButton}
         onClick={() => send({ type: "forward" })}
       >
         <BrowserForwardIcon />
@@ -56,15 +58,15 @@ export function BrowserToolbar(props: Props) {
       <Button
         variant="ghost"
         type="button"
-        class={classes.iconButton}
         title="Reload"
         aria-label="Reload"
         disabled={cannotInput}
+        class={classes.iconButton}
         onClick={() => send({ type: "reload" })}
       >
         <Icon name="refresh" aria-hidden="true" />
       </Button>
-      <div class={classes.address} title={url}>
+      <div title={url} class={classes.address}>
         {If(secure, () => (
           <Icon name="padlock" aria-hidden="true" />
         ))}
@@ -75,6 +77,26 @@ export function BrowserToolbar(props: Props) {
   );
 }
 
+type ViewportChoice = Parameters<ReturnType<typeof useBrowserViewer>["chooseSize"]>[0];
+
+/** Sizes the tab itself is set to. */
+const TAB_SIZES: [ViewportChoice, string][] = [
+  ["desktop", "Desktop · 1280 × 720"],
+  ["laptop", "Laptop · 1120 × 630"],
+  ["tablet", "Tablet · 820 × 1180"],
+  ["phone", "Phone · 390 × 844"],
+  ["match", "Match viewing area"],
+  ["reset", "Restore original viewport"],
+];
+
+/** Ways of showing the tab here that leave the tab as it is. */
+const PREVIEW_SIZES: [ViewportChoice, string][] = [
+  ["fit", "Fit entire page"],
+  ["zoom", "Zoom and pan"],
+  ["actual", "Actual size"],
+  ["exact", "Exact detail when still"],
+];
+
 function BrowserViewportMenu(props: Props) {
   const { view } = props;
   const { currentSize, cannotInput, chooseSize } = view;
@@ -84,48 +106,30 @@ function BrowserViewportMenu(props: Props) {
         <Button
           variant="ghost"
           type="button"
-          class={classes.resizeTrigger}
           title="Change this tab’s browser viewport size"
           aria-label="Change browser viewport size"
           disabled={cannotInput}
+          class={classes.resizeTrigger}
         >
           <BrowserViewportIcon />
           <span class={classes.viewportValue}>{currentSize}</span>
-          <Icon name="caret" class={classes.viewportCaret} aria-hidden="true" />
+          <Icon name="caret" aria-hidden="true" class={classes.viewportCaret} />
         </Button>
       </Menu.Trigger>
-      <Menu.Content
-        class={classes.viewportMenu}
+      <OptionsMenuContent
         data-color-scheme="dark"
         aria-label="Browser viewport size"
+        class={classes.viewportMenu}
       >
-        <Menu.Label class={classes.viewportMenuLabel}>Tab viewport</Menu.Label>
-        <Menu.Item class={classes.viewportMenuItem} onClick={() => chooseSize("desktop")}>
-          Desktop · 1280 × 720
-        </Menu.Item>
-        <Menu.Item class={classes.viewportMenuItem} onClick={() => chooseSize("laptop")}>
-          Laptop · 1120 × 630
-        </Menu.Item>
-        <Menu.Item class={classes.viewportMenuItem} onClick={() => chooseSize("tablet")}>
-          Tablet · 820 × 1180
-        </Menu.Item>
-        <Menu.Item class={classes.viewportMenuItem} onClick={() => chooseSize("phone")}>
-          Phone · 390 × 844
-        </Menu.Item>
-        <Menu.Item class={classes.viewportMenuItem} onClick={() => chooseSize("match")}>
-          Match viewing area
-        </Menu.Item>
-        <Menu.Item class={classes.viewportMenuItem} onClick={() => chooseSize("reset")}>
-          Restore original viewport
-        </Menu.Item>
-        <Menu.Label class={classes.viewportMenuLabel}>Preview only</Menu.Label>
-        <Menu.Item class={classes.viewportMenuItem} onClick={() => chooseSize("fit")}>
-          Fit entire page
-        </Menu.Item>
-        <Menu.Item class={classes.viewportMenuItem} onClick={() => chooseSize("zoom")}>
-          Zoom and pan
-        </Menu.Item>
-      </Menu.Content>
+        <OptionsMenuLabel>Tab viewport</OptionsMenuLabel>
+        {For(TAB_SIZES, ([size, label]) => (
+          <OptionsMenuItem onClick={() => chooseSize(size)}>{label}</OptionsMenuItem>
+        ))}
+        <OptionsMenuLabel>Preview only</OptionsMenuLabel>
+        {For(PREVIEW_SIZES, ([size, label]) => (
+          <OptionsMenuItem onClick={() => chooseSize(size)}>{label}</OptionsMenuItem>
+        ))}
+      </OptionsMenuContent>
     </Menu>
   );
 }

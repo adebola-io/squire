@@ -16,7 +16,6 @@ use std::{
     ffi::OsString,
     hash::{Hash, Hasher},
     path::{Path, PathBuf},
-    process::Stdio,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -49,9 +48,77 @@ const MAX_INSTANCES: usize = 64;
 const MAX_MEMORIES: usize = 4;
 const MAX_TABLES: usize = 4;
 
+const MAX_CACHED_COMPONENTS: usize = 16;
+const LOW_RAM_CACHED_COMPONENTS: usize = 6;
+
+fn component_cache_cap() -> usize {
+    if crate::util::low_ram_host() {
+        LOW_RAM_CACHED_COMPONENTS
+    } else {
+        MAX_CACHED_COMPONENTS
+    }
+}
+
+/// Serializes Cranelift component compilations across both WASM Plugins and
+/// MCP transforms so multiple large compiles never spike RAM concurrently.
+pub(crate) fn compile_gate() -> &'static Mutex<()> {
+    static GATE: std::sync::OnceLock<Mutex<()>> = std::sync::OnceLock::new();
+    GATE.get_or_init(|| Mutex::new(()))
+}
+
+struct ComponentCache<T> {
+    entries: HashMap<String, (T, Instant)>,
+    cap: usize,
+}
+
+impl<T: Clone> ComponentCache<T> {
+    fn new(cap: usize) -> Self {
+        Self {
+            entries: HashMap::new(),
+            cap: cap.max(1),
+        }
+    }
+
+    fn get(&mut self, key: &str) -> Option<T> {
+        let (value, last_used) = self.entries.get_mut(key)?;
+        *last_used = Instant::now();
+        Some(value.clone())
+    }
+
+    fn contains_key(&self, key: &str) -> bool {
+        self.entries.contains_key(key)
+    }
+
+    fn insert(&mut self, key: String, value: T) {
+        if !self.entries.contains_key(&key) && self.entries.len() >= self.cap {
+            if let Some(oldest_key) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, (_, ts))| *ts)
+                .map(|(k, _)| k.clone())
+            {
+                self.entries.remove(&oldest_key);
+            }
+        }
+        self.entries.insert(key, (value, Instant::now()));
+    }
+
+    fn remove(&mut self, key: &str) {
+        self.entries.remove(key);
+    }
+}
+
+/// Result of invoking a WASM Plugin action.
+pub enum WasmActionOutcome {
+    Output(Value),
+    Failed(String),
+    AuthRequired(String),
+}
+
 /// Everything a single invocation needs from Squire.
 pub struct InvocationContext {
     pub plugin_id: String,
+    pub plugin_dir: PathBuf,
     pub action_name: String,
     pub browser_scope: String,
     pub command_path: OsString,
@@ -80,6 +147,7 @@ struct HostState {
     table: ResourceTable,
     locks: crate::wasm_locks::InvocationLocks,
     sockets: crate::wasm_sockets::InvocationSockets,
+    auth_required: Option<String>,
 }
 
 impl WasiView for HostState {
@@ -102,8 +170,8 @@ pub struct WasmRuntime {
     /// WASI plus Squire host bindings, linked once for every component.
     linker: Linker<HostState>,
     /// Components compiled and type-checked against `linker`, ready to
-    /// instantiate per invocation.
-    components: Mutex<HashMap<String, PluginPre<HostState>>>,
+    /// instantiate per invocation (LRU-bounded to cap mmap/heap retention).
+    components: Mutex<ComponentCache<PluginPre<HostState>>>,
     /// One gate per Plugin being loaded, so concurrent cold calls compile once.
     loading: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     /// Calls hold a read lease; package commits hold the write lease.
@@ -111,7 +179,7 @@ pub struct WasmRuntime {
     /// Persisted `.cwasm` artifacts, one directory per installed Plugin.
     cache_dir: PathBuf,
     http: NetworkClient,
-    epoch: EpochTicker,
+    epoch: Arc<EpochTicker>,
     processes: Arc<crate::wasm_processes::ProcessManager>,
 }
 
@@ -122,8 +190,15 @@ pub(crate) const EGRESS_PROFILE: wreq_util::Profile = wreq_util::Profile::Chrome
 
 impl WasmRuntime {
     pub fn new(cache_dir: PathBuf) -> Result<Self> {
+        let low_ram = crate::util::low_ram_host();
         let mut config = Config::new();
         config.epoch_interruption(true);
+        config.debug_info(false);
+        config.generate_address_map(false);
+        config.parallel_compilation(!low_ram);
+        if low_ram {
+            config.cranelift_opt_level(wasmtime::OptLevel::SpeedAndSize);
+        }
         let engine = Engine::new(&config)
             .map_err(|error| wasmtime_error("failed to create the Wasmtime engine", error))?;
         let mut linker = Linker::<HostState>::new(&engine);
@@ -143,11 +218,11 @@ impl WasmRuntime {
         // Accept-Encoding explicitly, and the compression features on the
         // wreq dependency make the host decode what comes back.
         let http = NetworkClient::new(NetworkPolicy::Unrestricted, EGRESS_PROFILE)?;
-        let ticker = EpochTicker::new(engine.clone());
+        let ticker = Arc::new(EpochTicker::new(engine.clone()));
         Ok(Self {
             engine,
             linker,
-            components: Mutex::new(HashMap::new()),
+            components: Mutex::new(ComponentCache::new(component_cache_cap())),
             loading: Mutex::new(HashMap::new()),
             access: Mutex::new(HashMap::new()),
             cache_dir,
@@ -155,6 +230,14 @@ impl WasmRuntime {
             epoch: ticker,
             processes: Arc::new(crate::wasm_processes::ProcessManager::new()),
         })
+    }
+
+    pub fn engine(&self) -> &Engine {
+        &self.engine
+    }
+
+    pub(crate) fn epoch(&self) -> Arc<EpochTicker> {
+        self.epoch.clone()
     }
 
     pub(crate) fn access(&self, id: &str) -> Arc<tokio::sync::RwLock<()>> {
@@ -220,7 +303,7 @@ impl WasmRuntime {
     /// currently installed under that id.
     fn component(&self, installed_id: &str, path: &Path) -> Result<PluginPre<HostState>> {
         if let Some(cached) = self.components.lock().unwrap().get(installed_id) {
-            return Ok(cached.clone());
+            return Ok(cached);
         }
         let gate = self
             .loading
@@ -231,7 +314,7 @@ impl WasmRuntime {
             .clone();
         let _loading = gate.lock().unwrap();
         if let Some(cached) = self.components.lock().unwrap().get(installed_id) {
-            return Ok(cached.clone());
+            return Ok(cached);
         }
         let loaded = self.link(installed_id, path);
         self.loading.lock().unwrap().remove(installed_id);
@@ -240,13 +323,12 @@ impl WasmRuntime {
 
     fn link(&self, installed_id: &str, path: &Path) -> Result<PluginPre<HostState>> {
         let PreparedComponent(plugin_pre) = self.prepare(installed_id, path)?;
-        Ok(self
-            .components
-            .lock()
-            .unwrap()
-            .entry(installed_id.to_string())
-            .or_insert(plugin_pre)
-            .clone())
+        let mut cache = self.components.lock().unwrap();
+        if let Some(existing) = cache.get(installed_id) {
+            return Ok(existing);
+        }
+        cache.insert(installed_id.to_string(), plugin_pre.clone());
+        Ok(plugin_pre)
     }
 
     /// Loads the persisted artifact for `path` when one matches, otherwise
@@ -259,7 +341,7 @@ impl WasmRuntime {
     fn load(&self, installed_id: &str, path: &Path) -> Result<Component> {
         let bytes =
             std::fs::read(path).with_context(|| format!("failed to read {}", path.display()))?;
-        let artifact = self.artifact_path(installed_id, &bytes);
+        let artifact = cwasm_artifact_path(&self.engine, &self.cache_dir, installed_id, &bytes);
         if artifact.is_file() {
             // SAFETY: artifacts are written only by this runtime under
             // SQUIRE_HOME. Anyone able to replace them could equally replace
@@ -271,42 +353,33 @@ impl WasmRuntime {
             }
             let _ = std::fs::remove_file(&artifact);
         }
-        let serialized = self.engine.precompile_component(&bytes).map_err(|error| {
-            wasmtime_error(
-                &format!("{} is not a valid WASM component", path.display()),
-                error,
-            )
-        })?;
-        if persist_artifact(&artifact, &serialized).is_ok() {
+        let serialized = {
+            let _compile = compile_gate().lock().unwrap();
+            self.engine.precompile_component(&bytes).map_err(|error| {
+                wasmtime_error(
+                    &format!("{} is not a valid WASM component", path.display()),
+                    error,
+                )
+            })?
+        };
+        drop(bytes);
+        if persist_cwasm(&artifact, &serialized).is_ok() {
+            drop(serialized);
             // SAFETY: as above; this file was just written from `serialized`.
             if let Ok(component) = unsafe { Component::deserialize_file(&self.engine, &artifact) } {
                 return Ok(component);
             }
+            // If deserializing the just-written file somehow failed, re-read
+            // and deserialize in memory.
+            let fallback = std::fs::read(&artifact)
+                .with_context(|| format!("failed to read {}", artifact.display()))?;
+            return unsafe { Component::deserialize(&self.engine, &fallback) }.map_err(|error| {
+                wasmtime_error("failed to load the compiled WASM component", error)
+            });
         }
         // SAFETY: `serialized` was produced by this engine a moment ago.
         unsafe { Component::deserialize(&self.engine, &serialized) }
             .map_err(|error| wasmtime_error("failed to load the compiled WASM component", error))
-    }
-
-    /// `<cache>/<id>/<digest>.cwasm`, content-addressed: the digest covers the
-    /// engine build and settings plus the exact component bytes, so an
-    /// upgraded engine or any different `plugin.wasm` misses the cache.
-    fn artifact_path(&self, installed_id: &str, bytes: &[u8]) -> PathBuf {
-        let mut engine_hash = std::collections::hash_map::DefaultHasher::new();
-        self.engine
-            .precompile_compatibility_hash()
-            .hash(&mut engine_hash);
-        let mut digest = Sha256::new();
-        digest.update(engine_hash.finish().to_le_bytes());
-        digest.update(bytes);
-        let digest = digest
-            .finalize()
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>();
-        self.cache_dir
-            .join(installed_id)
-            .join(format!("{digest}.cwasm"))
     }
 
     /// Instantiates the component in a fresh store and calls `invoke`. Blocks
@@ -321,24 +394,57 @@ impl WasmRuntime {
         action_id: &str,
         arguments_json: &str,
         ctx: InvocationContext,
-    ) -> Result<Result<Value, String>> {
+    ) -> Result<WasmActionOutcome> {
         let component = self.component(installed_id, component_path)?;
         let _active = self.epoch.begin();
         run_component(&self.engine, &component, ctx, action_id, arguments_json)
     }
 }
 
-/// Replaces the Plugin's artifacts with `bytes` at `artifact`, atomically.
-fn persist_artifact(artifact: &Path, bytes: &[u8]) -> Result<()> {
+/// `<cache>/<id>/<digest>.cwasm`, content-addressed: the digest covers the
+/// engine build and settings plus the exact component bytes, so an
+/// upgraded engine or any different `.wasm` misses the cache.
+pub(crate) fn cwasm_artifact_path(
+    engine: &Engine,
+    cache_dir: &Path,
+    installed_id: &str,
+    bytes: &[u8],
+) -> PathBuf {
+    let mut engine_hash = std::collections::hash_map::DefaultHasher::new();
+    engine
+        .precompile_compatibility_hash()
+        .hash(&mut engine_hash);
+    let mut digest = Sha256::new();
+    digest.update(engine_hash.finish().to_le_bytes());
+    digest.update(bytes);
+    cache_dir
+        .join(installed_id)
+        .join(format!("{}.cwasm", crate::util::hex(&digest.finalize())))
+}
+
+/// Writes `bytes` to `artifact` atomically and prunes older `.cwasm` siblings
+/// without deleting the parent directory (which would fail on Windows if an
+/// older artifact is still memory-mapped).
+pub(crate) fn persist_cwasm(artifact: &Path, bytes: &[u8]) -> Result<()> {
     let directory = artifact.parent().context("artifact path has no parent")?;
-    // Older fingerprints for this Plugin are dead weight once replaced.
-    let _ = std::fs::remove_dir_all(directory);
     std::fs::create_dir_all(directory)?;
     let temp = directory.join(format!(".{}.tmp", uuid::Uuid::new_v4()));
     std::fs::write(&temp, bytes)?;
-    std::fs::rename(&temp, artifact).inspect_err(|_| {
+    crate::util::rename_with_retry(&temp, artifact).inspect_err(|_| {
         let _ = std::fs::remove_file(&temp);
     })?;
+    if let Ok(entries) = std::fs::read_dir(directory) {
+        let keep = artifact.file_name();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.file_name() == keep {
+                continue;
+            }
+            if path.extension().and_then(|e| e.to_str()) == Some("cwasm") {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
     Ok(())
 }
 
@@ -355,7 +461,7 @@ fn run_component(
     ctx: InvocationContext,
     action_id: &str,
     arguments_json: &str,
-) -> Result<Result<Value, String>> {
+) -> Result<WasmActionOutcome> {
     let limits = StoreLimitsBuilder::new()
         .memory_size(MAX_MEMORY_BYTES)
         .table_elements(MAX_TABLE_ELEMENTS)
@@ -363,7 +469,7 @@ fn run_component(
         .memories(MAX_MEMORIES)
         .tables(MAX_TABLES)
         .build();
-    let wasi = build_wasi_ctx()?;
+    let wasi = build_wasi_ctx(&ctx)?;
     let mut store = Store::new(
         engine,
         HostState {
@@ -373,6 +479,7 @@ fn run_component(
             table: ResourceTable::new(),
             locks: crate::wasm_locks::InvocationLocks::default(),
             sockets: crate::wasm_sockets::InvocationSockets::default(),
+            auth_required: None,
         },
     );
     store.limiter(|state| &mut state.limits);
@@ -400,7 +507,7 @@ fn run_component(
             let mut structured = match structured_content(&output.structured_json) {
                 Ok(structured) => structured,
                 Err(error) => {
-                    return Ok(Err(format!(
+                    return Ok(WasmActionOutcome::Failed(format!(
                         "Plugin returned a malformed result: {error:#}"
                     )))
                 }
@@ -426,10 +533,17 @@ fn run_component(
             if !attachments.is_empty() {
                 value["attachments"] = Value::Array(attachments);
             }
-            Ok(Ok(value))
+            Ok(WasmActionOutcome::Output(value))
         }
         Err(ActionError::ActionFailed(message) | ActionError::InvalidArguments(message)) => {
-            Ok(Err(wasm_paths::text_to_host(&message).into_owned()))
+            if let Some(reason) = store.data_mut().auth_required.take() {
+                return Ok(WasmActionOutcome::AuthRequired(
+                    wasm_paths::text_to_host(&reason).into_owned(),
+                ));
+            }
+            Ok(WasmActionOutcome::Failed(
+                wasm_paths::text_to_host(&message).into_owned(),
+            ))
         }
     }
 }
@@ -475,25 +589,85 @@ fn wasmtime_error(context: &str, error: wasmtime::Error) -> anyhow::Error {
 /// (`C:`), which plugins reach as `/C:/…` (see [`wasm_paths`]). The Plugin's
 /// private data directory and invocation staging directory live on that
 /// filesystem and are passed to the component by path.
-fn build_wasi_ctx() -> Result<WasiCtx> {
+fn build_wasi_ctx(ctx: &InvocationContext) -> Result<WasiCtx> {
     let mut builder = WasiCtx::builder();
     builder.allow_blocking_current_thread(true);
+    #[cfg(not(windows))]
+    let _ = ctx;
 
     #[cfg(unix)]
     builder
         .preopened_dir("/", "/", FsPerms::ReadWrite)
         .map_err(|error| wasmtime_error("failed to preopen the filesystem root", error))?;
 
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows::core::PCWSTR;
+        use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};
+
+        // Win32 GetDriveTypeW constants (avoid extra WindowsProgramming feature).
+        const DRIVE_REMOVABLE: u32 = 2;
+        const DRIVE_FIXED: u32 = 3;
+        const DRIVE_RAMDISK: u32 = 6;
+
+        // Collect drive letters explicitly referenced by the workspace roots or
+        // Squire data/staging directories so a mapped network drive configured
+        // by the user is still preopened, while disconnected idle SMB shares
+        // (`DRIVE_REMOTE`) do not stall every WASM call for 20-45 seconds.
+        let mut referenced_drives = 0u32;
+        let mut mark_drive = |path: &str| {
+            let bytes = path.as_bytes();
+            let letter = if bytes.len() >= 2 && bytes[1] == b':' {
+                Some(bytes[0])
+            } else if bytes.len() >= 6 && bytes.starts_with(br"\\?\") && bytes[5] == b':' {
+                Some(bytes[4])
+            } else {
+                None
+            };
+            if let Some(ch) = letter.filter(|c| c.is_ascii_alphabetic()) {
+                referenced_drives |= 1u32 << (ch.to_ascii_uppercase() - b'A');
+            }
+        };
+        for root in &ctx.roots {
+            mark_drive(root);
+        }
+        mark_drive(&ctx.data_dir.to_string_lossy());
+        mark_drive(&ctx.staging_dir.to_string_lossy());
+        mark_drive(&ctx.squire_home.to_string_lossy());
+
+        let mask = unsafe { GetLogicalDrives() };
+        for i in 0..26u32 {
+            let bit = 1u32 << i;
+            if (mask & bit) == 0 {
+                continue;
+            }
+            let drive = (b'A' + i as u8) as char;
+            let root = format!("{drive}:\\");
+            let wide: Vec<u16> = std::ffi::OsStr::new(&root)
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect();
+            let kind = unsafe { GetDriveTypeW(PCWSTR(wide.as_ptr())) };
+            let local_drive = matches!(kind, DRIVE_FIXED | DRIVE_REMOVABLE | DRIVE_RAMDISK);
+            if !local_drive && (referenced_drives & bit) == 0 {
+                continue;
+            }
+            let path = Path::new(&root);
+            if let Err(error) = builder.preopened_dir(path, &root[..2], FsPerms::ReadWrite) {
+                tracing::debug!(drive = %root, %error, "Skipping unavailable drive in WASI preopen");
+            }
+        }
+    }
+
+    #[cfg(not(any(unix, windows)))]
     for drive in b'A'..=b'Z' {
         let root = format!("{}:\\", drive as char);
         let path = Path::new(&root);
         if path.is_dir() {
-            builder
-                .preopened_dir(path, &root[..2], FsPerms::ReadWrite)
-                .map_err(|error| {
-                    wasmtime_error(&format!("failed to preopen drive {root}"), error)
-                })?;
+            if let Err(error) = builder.preopened_dir(path, &root[..2], FsPerms::ReadWrite) {
+                tracing::debug!(drive = %root, %error, "Skipping unavailable drive in WASI preopen");
+            }
         }
     }
 
@@ -503,6 +677,10 @@ fn build_wasi_ctx() -> Result<WasiCtx> {
 impl squire::plugin::status::Host for HostState {
     fn report(&mut self, message: String) {
         self.ctx.progress.report(&message);
+    }
+
+    fn require_auth(&mut self, message: String) {
+        self.auth_required = Some(message);
     }
 }
 
@@ -521,28 +699,32 @@ fn block_on_host<T>(
         .block_on(future)
 }
 
-impl squire::plugin::network::Host for HostState {
-    fn request(&mut self, request: NetworkRequest) -> std::result::Result<NetworkResponse, String> {
+impl HostState {
+    fn execute_network(
+        &self,
+        client: &NetworkClient,
+        request: &NetworkRequest,
+    ) -> std::result::Result<NetworkResponse, String> {
         block_on_host("network", async {
             tokio::select! {
                 biased;
                 _ = self.ctx.cancellation.cancelled() => Err("invocation cancelled".into()),
-                result = self.ctx.http.execute(&request, self.ctx.deadline) => result,
+                result = client.execute(request, self.ctx.deadline) => result,
             }
         })
+    }
+}
+
+impl squire::plugin::network::Host for HostState {
+    fn request(&mut self, request: NetworkRequest) -> std::result::Result<NetworkResponse, String> {
+        self.execute_network(&self.ctx.http, &request)
     }
 
     fn request_public(
         &mut self,
         request: NetworkRequest,
     ) -> std::result::Result<NetworkResponse, String> {
-        block_on_host("network", async {
-            tokio::select! {
-                biased;
-                _ = self.ctx.cancellation.cancelled() => Err("invocation cancelled".into()),
-                result = self.ctx.public_http.execute(&request, self.ctx.deadline) => result,
-            }
-        })
+        self.execute_network(&self.ctx.public_http, &request)
     }
 }
 
@@ -724,6 +906,18 @@ fn command_line_to_host(
     environment.iter_mut().for_each(|(_, value)| convert(value));
 }
 
+fn to_wit_process(process: crate::wasm_processes::ManagedProcessInfo) -> ProcessInfo {
+    ProcessInfo {
+        id: process.id,
+        pid: process.pid,
+        key: process.key,
+        program: process.program,
+        arguments: process.arguments,
+        working_directory: process.working_directory,
+        environment: process.environment,
+    }
+}
+
 impl squire::plugin::processes::Host for HostState {
     fn spawn(&mut self, mut request: SpawnRequest) -> std::result::Result<SpawnResult, String> {
         command_line_to_host(
@@ -746,15 +940,7 @@ impl squire::plugin::processes::Host for HostState {
                 &self.ctx.command_path,
             )
             .map(|result| SpawnResult {
-                process: ProcessInfo {
-                    id: result.process.id,
-                    pid: result.process.pid,
-                    key: result.process.key,
-                    program: result.process.program,
-                    arguments: result.process.arguments,
-                    working_directory: result.process.working_directory,
-                    environment: result.process.environment,
-                },
+                process: to_wit_process(result.process),
                 reused: result.reused,
             })
     }
@@ -764,15 +950,7 @@ impl squire::plugin::processes::Host for HostState {
             .processes
             .list(&self.ctx.plugin_id)
             .into_iter()
-            .map(|process| ProcessInfo {
-                id: process.id,
-                pid: process.pid,
-                key: process.key,
-                program: process.program,
-                arguments: process.arguments,
-                working_directory: process.working_directory,
-                environment: process.environment,
-            })
+            .map(to_wit_process)
             .collect()
     }
 
@@ -914,6 +1092,14 @@ impl squire::plugin::env::Host for HostState {
         })?;
         Ok(wasm_paths::to_guest(&self.ctx.staging_dir))
     }
+
+    fn companion_path(&mut self, name: String) -> Option<String> {
+        if !crate::plugins::is_valid_companion_name(&name) {
+            return None;
+        }
+        let path = crate::plugins::companion_executable(&self.ctx.plugin_dir, &name);
+        path.is_file().then(|| wasm_paths::to_guest(&path))
+    }
 }
 
 async fn run_command(
@@ -955,43 +1141,24 @@ async fn run_command_inner(
     // Inherit the host environment for tooling, disable interactive prompts,
     // override PATH, then apply the component's explicit overrides. This is
     // an execution facility, not a Plugin configuration API.
-    crate::wasm_processes::make_noninteractive(command.as_std_mut());
     command.env("PATH", &ctx.command_path);
     for (name, value) in &request.environment {
         command.env(name, value);
     }
-    command.stdin(if request.stdin.is_some() {
-        Stdio::piped()
-    } else {
-        Stdio::null()
-    });
-    command
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
 
-    let mut child = command
-        .spawn()
+    let mut group = crate::proc::SpawnedGroup::spawn(command, request.stdin.is_some())
         .map_err(|error| format!("failed to run `{}`: {error}", request.program))?;
-    let pid = child.id();
-    // Guarantees the whole process group is signalled if this future is
-    // cancelled (deadline timeout), hits an I/O error, or returns early.
-    // `kill_on_drop(true)` only targets the direct child.
-    let mut guard = TreeKillGuard {
-        pid,
-        disarmed: false,
-    };
     let program = request.program.clone();
     let stdin_data = request.stdin.take();
-    let stdin_pipe = child.stdin.take();
-    let stdout_pipe = child.stdout.take();
-    let stderr_pipe = child.stderr.take();
+    let stdin_pipe = group.take_stdin();
+    let stdout_pipe = group.take_stdout();
+    let stderr_pipe = group.take_stderr();
     let limit = ctx.output_limit;
 
     // Drain stdin, both output pipes, and wait concurrently so a child that
     // fills its stdout/stderr pipe while the parent is still writing stdin
-    // cannot deadlock. `try_join!` fails fast on the first I/O error and the
-    // guard kills the tree on drop.
+    // cannot deadlock. `try_join!` fails fast on the first I/O error and
+    // `SpawnedGroup`'s Drop kills the process tree.
     let ((), (stdout_bytes, stdout_truncated), (stderr_bytes, stderr_truncated), status) = tokio::try_join!(
         async {
             write_stdin(stdin_pipe, stdin_data)
@@ -999,36 +1166,28 @@ async fn run_command_inner(
                 .map_err(|error| format!("failed to write command stdin: {error}"))
         },
         async {
-            drain_bounded(stdout_pipe, limit)
+            crate::proc::drain_bounded(stdout_pipe, limit)
                 .await
                 .map_err(|error| format!("failed while running `{program}`: {error}"))
         },
         async {
-            drain_bounded(stderr_pipe, limit)
+            crate::proc::drain_bounded(stderr_pipe, limit)
                 .await
                 .map_err(|error| format!("failed while running `{program}`: {error}"))
         },
         async {
-            child
-                .wait()
+            group
+                .wait_leader()
                 .await
                 .map_err(|error| format!("failed while running `{program}`: {error}"))
         }
     )?;
-    guard.disarmed = true;
+    group.disarm();
 
-    let (stdout, stdout_truncated) = (
-        String::from_utf8_lossy(&stdout_bytes).into_owned(),
-        stdout_truncated,
-    );
-    let (stderr, stderr_truncated) = (
-        String::from_utf8_lossy(&stderr_bytes).into_owned(),
-        stderr_truncated,
-    );
     Ok(CommandResult {
         exit_code: status.code().unwrap_or(-1),
-        stdout,
-        stderr,
+        stdout: String::from_utf8_lossy(&stdout_bytes).into_owned(),
+        stderr: String::from_utf8_lossy(&stderr_bytes).into_owned(),
         stdout_truncated,
         stderr_truncated,
     })
@@ -1052,66 +1211,4 @@ async fn write_stdin(
         .map_err(|error| error.to_string())?;
     pipe.shutdown().await.map_err(|error| error.to_string())?;
     Ok(())
-}
-
-/// Drains one piped stream to EOF, retaining at most `limit` leading bytes.
-///
-/// Reading continues past the limit (discarding the remainder) so the child
-/// never blocks on a full pipe while still producing output. The returned
-/// flag reports whether the stream exceeded the limit.
-async fn drain_bounded<R>(
-    reader: Option<R>,
-    limit: usize,
-) -> std::result::Result<(Vec<u8>, bool), String>
-where
-    R: tokio::io::AsyncRead + Unpin,
-{
-    let Some(mut reader) = reader else {
-        return Ok((Vec::new(), false));
-    };
-    use tokio::io::AsyncReadExt;
-    let mut retained = Vec::new();
-    if limit > 0 {
-        retained.reserve(limit.min(8192));
-    }
-    let mut truncated = false;
-    let mut chunk = [0u8; 8192];
-    loop {
-        match reader.read(&mut chunk).await {
-            Ok(0) => break,
-            Ok(n) => {
-                if retained.len() < limit {
-                    let room = limit - retained.len();
-                    let take = room.min(n);
-                    retained.extend_from_slice(&chunk[..take]);
-                    if n > take {
-                        truncated = true;
-                    }
-                } else {
-                    truncated = true;
-                }
-            }
-            Err(error) => return Err(error.to_string()),
-        }
-    }
-    Ok((retained, truncated))
-}
-
-struct TreeKillGuard {
-    pid: Option<u32>,
-    disarmed: bool,
-}
-
-impl Drop for TreeKillGuard {
-    fn drop(&mut self) {
-        if !self.disarmed {
-            kill_process_tree(self.pid);
-        }
-    }
-}
-
-fn kill_process_tree(pid: Option<u32>) {
-    if let Some(pid) = pid {
-        crate::wasm_processes::kill_tree_now(pid);
-    }
 }

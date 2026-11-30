@@ -24,6 +24,10 @@
   &[data-is-closed] {
     width: var(--squire-space-0);
   }
+
+  &[data-resizing] {
+    transition: none;
+  }
 }
 
 .sidebar {
@@ -39,12 +43,88 @@
   transition: transform 220ms ease;
 }
 
+.sidebarResizeHandle {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: 0;
+  z-index: 2;
+  width: var(--squire-space-1);
+  cursor: ew-resize;
+
+  &:hover::after,
+  .sidebarContainer[data-resizing] &::after {
+    content: "";
+    position: absolute;
+    inset-block: 0;
+    inset-inline-end: 0;
+    width: calc(var(--squire-surface-stroke) * 2);
+    background-color: var(--line-highlight);
+  }
+}
+
 /* Slide the entire sidebar offscreen; don't fade or progressively scale its contents. */
 .sidebarContainer[data-is-closed] .sidebar {
   transform: translateX(-100%);
 }
 
-.mobileSidebarHeader {
+/* Once the close animation ends, skip rendering and tabbing through the sidebar. Applying
+   this only after the transition (see sidebarRuntime) keeps the slide-out visible and avoids
+   restyling the whole chat list on the click. */
+.sidebarContainer[data-sidebar-hidden] .sidebar {
+  content-visibility: hidden;
+}
+
+/* The floating toggle sits outside the sidebar, so both carry the shared button size. */
+.sidebarHeaderButton,
+.sidebarHeaderActions {
+  --sidebar-header-button-size: var(--app-header-control-size);
+}
+
+/* Shared size and chrome for the sidebar's header icon buttons and the floating toggle. */
+.sidebarHeaderButton {
+  display: grid;
+  place-items: center;
+  inline-size: var(--sidebar-header-button-size);
+  block-size: var(--sidebar-header-button-size);
+  padding: calc(var(--squire-space-half) + var(--squire-space-quarter));
+  border-radius: var(--squire-round-sm);
+  color: var(--base);
+
+  /* Keep adjacent icon hit targets from overlapping each other. */
+  &::after {
+    inset: 0;
+  }
+
+  &:hover,
+  &:focus-visible {
+    background-color: var(--hover-state-lighter);
+  }
+
+  &:active {
+    background-color: var(--hover-state);
+  }
+
+  & svg {
+    inline-size: var(--squire-space-3);
+    block-size: var(--squire-space-3);
+  }
+}
+
+.sidebarHeaderActions {
+  position: absolute;
+  inset-block-start: var(--app-header-inset);
+  /* Match the floating toggle's right inset (accounting for .sidebar's 1px right border)
+     plus a clean 4px gap between the two 36px hover boxes. */
+  inset-inline-end: calc(
+    var(--squire-space-2) - var(--squire-surface-stroke) + var(--sidebar-header-button-size) +
+      var(--squire-space-half)
+  );
+  z-index: 2;
+  display: flex;
+  align-items: center;
+}
+
+.mobileCloseButton {
   display: none;
 }
 
@@ -97,6 +177,10 @@
     transition: none;
   }
 
+  .sidebarResizeHandle {
+    display: none;
+  }
+
   @starting-style {
     .sidebarContainer[open]::before {
       opacity: 0;
@@ -107,25 +191,24 @@
     }
   }
 
-  .mobileSidebarHeader {
+  .sidebarHeaderActions {
+    position: static;
     display: flex;
     justify-content: flex-end;
+    align-items: center;
+    gap: var(--squire-space-quarter);
     block-size: var(--squire-space-6);
     padding-inline: var(--squire-space-1);
   }
 
-  .mobileSidebarHeader button {
-    display: grid;
-    place-items: center;
+  .sidebarHeaderActions .sidebarHeaderButton {
     inline-size: var(--squire-space-5);
     block-size: var(--squire-space-5);
-    border-radius: var(--squire-round-sm);
-    color: var(--base);
+    padding: 0;
   }
 
-  .mobileSidebarHeader svg {
-    inline-size: var(--squire-space-3);
-    block-size: var(--squire-space-3);
+  .mobileCloseButton {
+    display: grid;
   }
 
   .sidebarNav {
@@ -137,56 +220,35 @@
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .sidebarContainer,
-  .sidebar,
-  .sidebarToggleFloating {
-    transition: none;
-  }
-
-  .sidebarContainer::before {
-    transition: none;
-  }
-}
-
 .sidebarToggle {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  border-radius: var(--squire-round-sm);
-
-  &:hover,
-  &:focus-visible {
-    background-color: var(--hover-state-lighter);
-  }
-
-  &:active {
-    background-color: var(--hover-state);
-  }
-
   svg {
-    height: var(--squire-space-3);
-    width: var(--squire-space-3);
+    /* The chevron points the way the panel would move: left to close it, right to open it. */
+    transition: scale var(--squire-duration-fast) var(--squire-easing-entrance);
+  }
+
+  &:not([data-sidebar-open]) svg {
+    scale: -1 1;
   }
 }
 
 .sidebarToggleFloating {
   position: fixed;
   z-index: 10;
-  top: calc(var(--squire-space-1) + var(--squire-space-half));
+  top: var(--app-header-inset);
   left: calc(var(--squire-space-3) + var(--squire-space-2));
-  width: var(--squire-space-4);
-  height: var(--squire-space-4);
   translate: 0 0;
   transition: translate 220ms ease;
 
   &[data-sidebar-open] {
     translate: calc(
         var(--squire-sidebar-width) - (var(--squire-space-3) + var(--squire-space-2)) -
-          var(--squire-space-4) - var(--squire-space-2)
+          var(--sidebar-header-button-size) - var(--squire-space-2)
       )
       0;
+  }
+
+  &[data-resizing] {
+    transition: none;
   }
 }
 
@@ -221,7 +283,7 @@
   }
   gap: var(--squire-space-1);
 
-  padding: var(--squire-space-1);
+  padding: var(--squire-click-pad-block) var(--squire-click-pad-inline);
   block-size: fit-content;
   border-radius: var(--squire-round-sm);
   align-items: center;
@@ -231,16 +293,19 @@
 
   &:hover:not([data-selected]),
   &:focus-visible:not([data-selected]) {
-    background-color: color-mix(in srgb, var(--base) 5%, transparent);
+    background-color: var(--hover-state-lighter);
   }
 
-  &:active,
+  &:active {
+    background-color: var(--hover-state);
+  }
+
   &[data-selected] {
-    background-color: color-mix(in srgb, var(--base) 12%, transparent);
+    background-color: var(--selected-state);
   }
 
   &:focus-visible {
-    outline: var(--squire-focus-width) solid var(--accent);
+    outline: var(--squire-focus-ring);
     outline-offset: calc(var(--squire-focus-width) * -1);
   }
 }
@@ -258,6 +323,34 @@
   text-align: start;
 }
 
+.sidebarItemStatus {
+  display: inline-flex;
+  flex: none;
+}
+
+.sidebarItemSpinner {
+  flex: none;
+  inline-size: var(--chat-history-indicator-size);
+  block-size: var(--chat-history-indicator-size);
+  color: var(--squire-text-muted);
+  animation: sidebar-spin var(--squire-duration-spin) linear infinite;
+}
+
+@keyframes sidebar-spin {
+  to {
+    transform: rotate(1turn);
+  }
+}
+
+.srOnly {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
 /* Anchor the menu inside the sidebar without clipping its interactive links. */
 .accountRow {
   position: relative;
@@ -271,7 +364,7 @@
   gap: var(--squire-space-1);
   inline-size: 100%;
   min-inline-size: 0;
-  padding: var(--squire-space-1);
+  padding: var(--squire-click-pad-block) var(--squire-click-pad-inline);
   padding-inline-end: var(--squire-space-5);
   border-radius: var(--squire-round-sm);
   text-align: start;
@@ -288,7 +381,7 @@
   }
 
   &:focus-visible {
-    outline: var(--squire-focus-width) solid var(--accent);
+    outline: var(--squire-focus-ring);
     outline-offset: calc(var(--squire-focus-width) * -1);
   }
 }
@@ -326,12 +419,6 @@
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .avatarLoader {
-    animation-duration: 2.4s;
-  }
-}
-
 /* Place the caret in the history action column and point it toward the open menu. */
 .accountCaret {
   position: absolute;
@@ -349,13 +436,20 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .sidebarContainer,
+  .sidebarContainer::before,
+  .sidebar,
+  .sidebarToggleFloating,
   .accountCaret {
     transition: none;
   }
+
+  .avatarLoader {
+    animation-duration: 2.4s;
+  }
 }
 
-.accountName,
-.accountLoading {
+.accountName {
   flex: 1 1 0;
   min-inline-size: 0;
   overflow: hidden;
@@ -364,56 +458,41 @@
   font: var(--text-small);
 }
 
-.accountLoading {
-  color: var(--faint);
+/* Stands in for the name while the account is read, in the same slot, so the row keeps its height
+ * and the caret keeps its place. */
+.accountNameSkeleton {
+  flex: 1 1 0;
+  min-inline-size: 0;
+  max-inline-size: var(--squire-space-17);
+  block-size: 0.75em;
 }
 
-.accountMenu {
-  position: absolute;
-  inset-block-end: calc(100% + var(--squire-space-1));
-  inset-inline-start: 0;
+/* The account menu spans the sidebar; its look is the shared options menu's. */
+.nativeAccountMenu {
+  inline-size: calc(var(--squire-sidebar-width) - var(--squire-space-2));
+  min-inline-size: 0;
+  max-inline-size: none;
+}
+
+.updateDot {
+  flex: none;
+  inline-size: var(--squire-space-1);
+  block-size: var(--squire-space-1);
+  border-radius: 50%;
+  background-color: var(--accent);
+}
+
+.updateIcon {
+  color: var(--accent);
+}
+
+.mobileUpdateText {
   display: flex;
   flex-direction: column;
-  gap: var(--squire-space-quarter);
-  box-sizing: border-box;
-  inline-size: 100%;
   min-inline-size: 0;
-  overflow: visible;
-  padding: var(--squire-space-half);
-  border: var(--innate-border-width) solid var(--innate-color-border);
-  border-radius: var(--innate-radius-md);
-  background: var(--innate-color-base);
-  color: var(--innate-color-text);
-  box-shadow: var(--innate-shadow-tooltip-stack);
-  font: var(--text-small);
 }
 
-.accountMenuItem {
-  display: flex;
-  align-items: center;
-  gap: var(--squire-space-1);
-  min-block-size: var(--squire-space-4);
-  padding-inline: var(--squire-space-1);
-  border-radius: var(--squire-round-sm);
-  color: inherit;
-  text-decoration: none;
-
-  svg {
-    inline-size: var(--squire-space-2);
-    block-size: var(--squire-space-2);
-  }
-
-  &:hover,
-  &:focus-visible {
-    background: var(--hover-state-lighter);
-  }
-
-  &:active {
-    background: var(--hover-state);
-  }
-
-  &:focus-visible {
-    outline: var(--squire-focus-ring);
-    outline-offset: var(--squire-space-quarter);
-  }
+.mobileUpdateDetail {
+  color: var(--faint);
+  font: var(--text-small);
 }

@@ -337,7 +337,7 @@ CREATE TABLE tool_calls (
     ordinal           INTEGER NOT NULL,
     call_id           TEXT NOT NULL,         -- provider's tool-call id
     tool              TEXT NOT NULL,
-    plugin_id         TEXT,                  -- resolved for use_action, for icons
+    plugin_id         TEXT,                  -- resolved for standalone squire action calls, for icons
     action            TEXT,
     label             TEXT NOT NULL,
     mutative          INTEGER NOT NULL CHECK (mutative IN (0, 1)),

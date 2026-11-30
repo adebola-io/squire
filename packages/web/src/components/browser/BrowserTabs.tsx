@@ -1,7 +1,7 @@
 import { Cell, For } from "retend";
-import { Button, Icon } from "squire-ui";
+import { Button, FadeScroll, Icon } from "squire-ui";
 
-import type { BrowserTab } from "@/platform/browserViewer";
+import { tabKey, type BrowserTab } from "@/platform/browserViewer";
 
 import { BrowserCollapseIcon } from "./BrowserChromeControls";
 import { BrowserFavicon } from "./BrowserFavicon";
@@ -14,6 +14,7 @@ interface Props {
   onSelect: (id: string) => void;
   onRemove: (id: string) => void;
   onOverview: () => void;
+  overview: Cell<boolean>;
   onClose: () => void;
 }
 
@@ -31,24 +32,24 @@ function BrowserTabItem(props: TabItemProps) {
   const title = tab.title || tab.url || "New tab";
 
   return (
-    <div class={classes.tab} data-selected={active}>
+    <div data-selected={active} class={classes.tab}>
       <Button
         variant="ghost"
         type="button"
-        class={classes.tabSelect}
-        onClick={() => onSelect(tab.tab)}
         title={title}
         aria-current={ariaCurrent}
+        class={classes.tabSelect}
+        onClick={() => onSelect(tab.tab)}
       >
-        <BrowserFavicon url={tab.url} />
-        <span>{title}</span>
+        <BrowserFavicon url={tab.url} icon={tab.favicon} />
+        <span class={classes.tabTitle}>{title}</span>
       </Button>
       <Button
         variant="ghost"
         type="button"
-        class={classes.tabRemove}
         title={"Close " + title + " tab"}
         aria-label={"Close " + title + " tab"}
+        class={classes.tabRemove}
         onClick={() => onRemove(tab.tab)}
       >
         <Icon name="cancel" aria-hidden="true" />
@@ -58,27 +59,33 @@ function BrowserTabItem(props: TabItemProps) {
 }
 
 export function BrowserTabs(props: Props) {
-  const { tabs, selected, onSelect, onRemove, onOverview, onClose } = props;
+  const { tabs, selected, onSelect, onRemove, onOverview, onClose, overview } = props;
   const count = Cell.derived(() => String(tabs.get().length));
+  const overviewLabel = Cell.derived(() =>
+    overview.get() ? "Return to browser tab" : `Show all ${count.get()} browser tabs`,
+  );
+
+  const overviewExpanded = Cell.derived(() => (overview.get() ? "true" : "false"));
 
   return (
-    <nav class={classes.tabs} aria-label="Browser tabs">
-      <div class={classes.tabScroller}>
+    <nav aria-label="Browser tabs" class={classes.tabs}>
+      <FadeScroll direction="horizontal" class={classes.tabScroller}>
         {For(
           tabs,
           (tab) => (
             <BrowserTabItem tab={tab} selected={selected} onSelect={onSelect} onRemove={onRemove} />
           ),
-          { key: "tab" },
+          { key: tabKey },
         )}
-      </div>
+      </FadeScroll>
       <div class={classes.tabActions}>
         <Button
           variant="ghost"
           type="button"
+          title={overviewLabel}
+          aria-label={overviewLabel}
+          aria-expanded={overviewExpanded}
           class={classes.mobileTabCount}
-          title="Show all tabs"
-          aria-label="Show all tabs"
           onClick={onOverview}
         >
           {count}
@@ -86,9 +93,9 @@ export function BrowserTabs(props: Props) {
         <Button
           variant="ghost"
           type="button"
-          class={classes.tabCollapse}
           title="Collapse browser viewer (Esc)"
           aria-label="Collapse browser viewer"
+          class={classes.tabCollapse}
           onClick={onClose}
         >
           <BrowserCollapseIcon />

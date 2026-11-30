@@ -29,12 +29,13 @@ import {
 import type { MermaidDiagram } from "./types";
 import { enhanceChart } from "./richCharts";
 import { enhanceIcons } from "./richIcons";
+import { ACCENT_TONES, RICH_TONES } from "./richPalette";
 import { resolveAnswerComponents } from "./answerComponents";
 
 /**
  * Sanitize assistant HTML through explicit tag, attribute, URL and class allowlists on a parse5
  * tree. Rich controls use scoped `ui-*` classes; charts and tabs are enhanced by trusted code.
- * Browser event handling is in `richEvents`.
+ * Interactive controls (tabs, form previews, copy buttons) are rendered by Retend components.
  */
 const TAGS = new Set(
   "p div span section article header footer h1 h2 h3 h4 h5 h6 strong em b i u s del small mark sub sup br hr blockquote ul ol li dl dt dd a pre code kbd samp table thead tbody tfoot tr th td caption figure figcaption img picture source details summary progress meter button form label input textarea select option optgroup output svg g path rect circle ellipse line polyline polygon text title defs marker".split(
@@ -50,18 +51,19 @@ const DISCARD = new Set(
     " ",
   ),
 );
-const UI_CLASSES = new Set(
-  "ui-badge ui-success ui-warning ui-error ui-info ui-muted ui-caption ui-highlight ui-note ui-chart ui-tabs ui-form ui-small ui-blue ui-green ui-teal ui-violet ui-amber ui-orange ui-rose ui-cyan ui-indigo ui-lime ui-pink ui-eyebrow ui-lead ui-pullquote ui-stat ui-steps ui-chips ui-divider ui-flow ui-illustration ui-icon ui-recommendations ui-recommendation ui-box ui-row ui-column ui-grid ui-component-icon ui-component-badge ui-component-image".split(
+const UI_CLASSES = new Set([
+  ...RICH_TONES,
+  ..."ui-badge ui-success ui-warning ui-error ui-info ui-muted ui-caption ui-highlight ui-note ui-chart ui-tabs ui-form ui-small ui-eyebrow ui-lead ui-pullquote ui-stat ui-stat-value ui-stat-label ui-stat-detail ui-steps ui-chips ui-divider ui-flow ui-illustration ui-icon ui-recommendations ui-recommendation ui-box ui-row ui-column ui-grid ui-text ui-callout ui-callout-title ui-callout-body ui-progress ui-progress-header ui-progress-label ui-progress-value ui-progress-track ui-progress-fill ui-component-icon ui-component-badge ui-component-image".split(
     " ",
   ),
-);
+]);
 const GENERATED_ATTRIBUTES = new Set(
-  "data-table data-task data-code-block data-code-header data-code-language data-copy-code data-done data-syntax data-language data-mermaid-slot".split(
+  "data-table data-task data-code-block data-code-language data-syntax data-language data-mermaid-slot".split(
     " ",
   ),
 );
 const SIMPLE_ATTRIBUTES = new Set(
-  "title aria-label aria-hidden role scope colspan rowspan alt open hidden disabled checked selected required placeholder name value type min max step low high optimum for tabindex".split(
+  "title aria-label aria-hidden aria-valuenow aria-valuemin aria-valuemax role scope colspan rowspan alt open hidden disabled checked selected required placeholder name value type min max step low high optimum for tabindex".split(
     " ",
   ),
 );
@@ -76,9 +78,12 @@ const ALLOWED_TYPES = new Set(
   ),
 );
 const UI_PROPS = new Set("gap padding columns align justify tone size border wrap".split(" "));
-const UI_VALUES = new Set(
-  "0 1 2 3 4 start center end between neutral success warning info sm md lg true".split(" "),
-);
+const UI_VALUES = new Set([
+  ...ACCENT_TONES,
+  ..."0 1 2 3 4 start center end between neutral muted success warning error info sm md lg true".split(
+    " ",
+  ),
+]);
 const CHART_KINDS = ["bar", "line", "donut", "area", "column", "scatter", "lollipop", "waffle"];
 const ROLES = ["img", "status", "group", "tablist", "tab", "tabpanel", "progressbar"];
 
@@ -207,6 +212,11 @@ function clean(element: HtmlElement): void {
       if (
         (name === "colspan" || name === "rowspan" || name === "tabindex") &&
         !/^-?\d{1,4}$/.test(value)
+      )
+        continue;
+      if (
+        (name === "aria-valuenow" || name === "aria-valuemin" || name === "aria-valuemax") &&
+        !/^-?\d+(?:\.\d+)?$/.test(value)
       )
         continue;
       if ((name === "name" || name === "for") && !/^[a-zA-Z0-9_-]{1,64}$/.test(value)) continue;
@@ -386,11 +396,27 @@ function stableCleanFragment(html: string): HtmlFragment {
   return text;
 }
 
-/** Return allowlisted, inert HTML without model-authored scripts or CSS. */
-export function sanitizeRichHtml(html: string, options: SanitizeOptions = {}): string {
-  const hasComponents = /<(?:Box|Row|Column|Grid|Icon|Image|squire-image|Badge|Items|Item)\b/i.test(
-    html,
-  );
+/** Apply trusted fill widths to `.ui-progress` bars after sanitization strips model styles. */
+function enhanceProgress(root: HtmlParent): void {
+  for (const bar of descendants(root)) {
+    if (bar.tagName !== "div" || !hasClass(bar, "ui-progress")) continue;
+    const rawValue = getAttribute(bar, "aria-valuenow");
+    const rawMax = getAttribute(bar, "aria-valuemax");
+    const value = rawValue !== null ? Number(rawValue) : Number.NaN;
+    const max = rawMax !== null ? Number(rawMax) : 100;
+    if (!Number.isFinite(value) || !Number.isFinite(max) || max <= 0) continue;
+    const percent = Math.min(100, Math.max(0, (value / max) * 100));
+    const fill = descendants(bar).find((node) => hasClass(node, "ui-progress-fill"));
+    if (fill) setAttribute(fill, "style", `width: ${Number(percent.toFixed(2))}%;`);
+  }
+}
+
+/** Return a sanitized, inert HTML AST without model-authored scripts or CSS. */
+export function sanitizeRichHtmlTree(html: string, options: SanitizeOptions = {}): HtmlFragment {
+  const hasComponents =
+    /<(?:Box|Row|Column|Grid|Icon|Image|squire-image|Badge|Text|Callout|Stat|Progress|Items|Item)\b/i.test(
+      html,
+    );
   let markup = html;
   if (hasComponents) {
     const fragment = parseHtml(html);
@@ -410,8 +436,9 @@ export function sanitizeRichHtml(html: string, options: SanitizeOptions = {}): s
   for (const chart of descendants(clean)) {
     if (hasClass(chart, "ui-chart") && hasAttribute(chart, "data-chart")) enhanceChart(chart);
   }
+  enhanceProgress(clean);
   enhanceIcons(clean);
   initializeTabs(clean);
   if (options.diagrams?.size) fillDiagrams(clean, options.diagrams);
-  return serializeHtml(clean);
+  return clean;
 }

@@ -11,7 +11,7 @@ import classes from "./Onboarding.module.css";
 function MarketplaceSkeletons() {
   return (
     <div role="status" aria-label="Loading marketplace">
-      <ul class={classes.plugins} aria-hidden="true">
+      <ul aria-hidden="true" class={classes.plugins}>
         {For([0, 1, 2, 3, 4, 5], () => (
           <li class={classes.skeletonRow}>
             <span class={classes.skeletonIcon} />
@@ -57,16 +57,16 @@ export function PluginMarketplaceSection() {
     <>
       <p class={classes.label}>Add to Squire</p>
       <SearchInput
-        class={classes.pluginSearch}
         model={search}
         placeholder="Search plugins"
         label="Search plugins"
+        class={classes.pluginSearch}
       />
       <FadeScroll class={classes.scroller}>
         {If(catalogError, (text) => (
-          <p class={classes.error} role="alert">
+          <p role="alert" class={classes.error}>
             {text}{" "}
-            <button class={classes.retryLink} type="button" onClick={() => void retryMarketplace()}>
+            <button type="button" class={classes.retryLink} onClick={() => void retryMarketplace()}>
               Try again
             </button>
           </p>
@@ -78,7 +78,7 @@ export function PluginMarketplaceSection() {
           ))}
         </ul>
         {If(noMatches, (query) => (
-          <p class={classes.noMatches} role="status">
+          <p role="status" class={classes.noMatches}>
             No plugins match “{query}”.
           </p>
         ))}

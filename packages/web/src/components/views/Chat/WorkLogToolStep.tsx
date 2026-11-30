@@ -29,7 +29,7 @@ export function ToolStep(props: ToolStepProps) {
   const selectable = onSelect !== undefined;
   const heading = (
     <span class={classes.toolMain}>
-      <span class={classes.toolLabel} title={label}>
+      <span title={label} class={classes.toolLabel}>
         <span class={classes.toolLabelText}>{label}</span>
       </span>
       {If(outcome !== undefined, () => (
@@ -38,24 +38,24 @@ export function ToolStep(props: ToolStepProps) {
         </span>
       ))}
       {If(selectable, () => (
-        <Icon name="caret" class={classes.chevron} aria-hidden="true" />
+        <Icon name="caret" aria-hidden="true" class={classes.chevron} />
       ))}
     </span>
   );
 
   return (
-    <li class={classes.step} data-kind="tool" data-status={status} data-reasoning={reasoning}>
-      <span class={classes.marker} aria-hidden="true">
+    <li data-kind="tool" data-status={status} data-reasoning={reasoning} class={classes.step}>
+      <span aria-hidden="true" class={classes.marker}>
         <ChatToolIcon name={icon} pluginId={pluginId} />
       </span>
       {If(selectable, {
         true: () => (
           <button
             type="button"
-            class={classes.toolSummary}
             data-selected={selected}
-            onClick={onSelect}
             aria-label={title}
+            class={classes.toolSummary}
+            onClick={onSelect}
           >
             {heading}
           </button>

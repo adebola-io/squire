@@ -16,7 +16,6 @@ const TOOL_TITLES = {
   write_files: ["Writes requested", "Files written"],
   read_files: ["Files read", "Files read"],
   delete: ["Deletions requested", "Paths deleted"],
-  mkdir: ["Folders requested", "Folders created"],
   search_files: ["Matching files", "Matching files"],
   search_file_contents: ["Content matches", "Content matches"],
   get_file_tree: ["File tree", "File tree"],
@@ -29,7 +28,9 @@ export type FileToolStatus =
   | "completed"
   | "error"
   | "skipped"
-  | "interrupted";
+  | "interrupted"
+  | "cancelled"
+  | "rejected";
 
 interface FileRow {
   path: string;
@@ -54,36 +55,11 @@ interface FileToolDetailsProps {
   error?: string | null;
 }
 
-interface PreparedFileToolDetailsProps {
-  prepared: PreparedFileToolDetails;
-}
-
 /** File-tool display data derived from the call. */
-export interface FileToolModel {
-  kind: FileToolKind;
-  rows: FileRow[];
-  isRead: boolean;
-  isSearch: boolean;
-  isMutation: boolean;
-  confirmed: boolean;
-  title: string;
-  count: string;
-  path: string;
-  query: string;
-  maxResults: string;
-  plain: string;
-  errors: string[];
-  error?: string | null;
-  showOther: boolean;
-  other: Record<string, unknown> | null;
-  resultSummary: string | null;
-  status: FileToolStatus;
-}
+export type FileToolModel = ReturnType<typeof fileToolModel>;
 
 /** File-tool model with prepared preview rows. */
-export interface PreparedFileToolDetails extends FileToolModel {
-  rows: PreparedFileRow[];
-}
+export type PreparedFileToolDetails = Omit<FileToolModel, "rows"> & { rows: PreparedFileRow[] };
 
 export function fileToolKind(name: string): FileToolKind | null {
   return (
@@ -103,15 +79,51 @@ function string(value: unknown): string {
   return typeof value === "string" ? value : "";
 }
 
+function stripLineNumberPrefixes(
+  content: string,
+  startLine: number,
+  hasTotalLines: boolean,
+): string {
+  if (!content) return content;
+  const lines = content.split("\n");
+  if (!lines[0].startsWith(`${startLine}\t`)) return content;
+  const secondLine = lines[1];
+  const confirmed =
+    hasTotalLines ||
+    secondLine === undefined ||
+    secondLine.startsWith(`${startLine + 1}\t`) ||
+    secondLine.startsWith("[");
+  if (!confirmed) return content;
+  return lines
+    .map((line, index) => {
+      const prefix = `${startLine + index}\t`;
+      return line.startsWith(prefix) ? line.slice(prefix.length) : line;
+    })
+    .join("\n");
+}
+
+function readDetail(start?: number, end?: number, totalLines?: number): string {
+  if (start === undefined && end === undefined) {
+    return totalLines === undefined ? "File content" : pluralize(totalLines, "line", "lines");
+  }
+  const range = `Lines ${start ?? 1}${end === undefined ? "" : `–${end}`}`;
+  return totalLines === undefined ? range : `${range} of ${totalLines}`;
+}
+
 function rowForRead(request: Data, file?: Data, error?: Data): FileRow {
   const start = typeof request.start === "number" ? request.start : undefined;
   const end = typeof request.end === "number" ? request.end : undefined;
+  const totalLines = typeof file?.total_lines === "number" ? file.total_lines : undefined;
+  const startLine = start && Number.isInteger(start) && start > 0 ? start : 1;
+  const rawContent = file && typeof file.content === "string" ? file.content : undefined;
   return {
     path: string(request.path),
-    detail:
-      start === undefined ? "File content" : `Lines ${start}${end === undefined ? "" : `–${end}`}`,
-    content: file && typeof file.content === "string" ? file.content : undefined,
-    startLine: start && Number.isInteger(start) && start > 0 ? start : 1,
+    detail: readDetail(start, end, totalLines),
+    content:
+      rawContent === undefined
+        ? undefined
+        : stripLineNumberPrefixes(rawContent, startLine, totalLines !== undefined),
+    startLine,
     failure: error ? string(error.message) || "File read failed" : undefined,
   };
 }
@@ -166,12 +178,11 @@ function rowsFor(kind: FileToolKind, args: Data, data: Data | null): FileRow[] {
         };
       });
     case "delete":
-    case "mkdir":
       return (Array.isArray(args.paths) ? args.paths : [])
         .filter((path): path is string => typeof path === "string")
         .map((path) => ({
           path,
-          detail: kind === "delete" ? "Delete" : "Create folder",
+          detail: "Delete",
         }));
     default:
       return [];
@@ -187,25 +198,25 @@ function FileEntry(props: FileEntryProps) {
   return (
     <li class={classes.fileEntry}>
       <div class={classes.fileHeader}>
-        <Icon name="file" class={classes.fileIcon} aria-hidden="true" />
-        <span class={classes.path} title={row.path}>
-          <span class={classes.pathText} dir="ltr">
+        <Icon name="file" aria-hidden="true" class={classes.fileIcon} />
+        <span title={row.path} class={classes.path}>
+          <span dir="ltr" class={classes.pathText}>
             {row.path}
           </span>
         </span>
         <span class={classes.detail}>{row.detail}</span>
       </div>
       {If(row.failure, (message) => (
-        <p class={classes.error} role="alert">
+        <p role="alert" class={classes.error}>
           {message}
         </p>
       ))}
       {If(row.preview, (preview) => (
         <FadeScroll
-          class={classes.fileBody}
           tabIndex={0}
           role="region"
           aria-label={`Preview of ${row.path}`}
+          class={classes.fileBody}
         >
           <FilePreview preview={preview} />
         </FadeScroll>
@@ -215,7 +226,7 @@ function FileEntry(props: FileEntryProps) {
 }
 
 /** Confirm successful mutations from the result, not the requested operations. */
-export function fileToolModel(props: FileToolDetailsProps): FileToolModel {
+export function fileToolModel(props: FileToolDetailsProps) {
   const { kind, output, status, error } = props;
   const args = asRecord(props.args) ?? {};
   const data = asRecord(output);
@@ -223,8 +234,7 @@ export function fileToolModel(props: FileToolDetailsProps): FileToolModel {
   const isRead = kind === "read_files";
   const isSearch =
     kind === "search_files" || kind === "search_file_contents" || kind === "get_file_tree";
-  const isMutation =
-    kind === "edit_files" || kind === "write_files" || kind === "delete" || kind === "mkdir";
+  const isMutation = kind === "edit_files" || kind === "write_files" || kind === "delete";
   const received = status === "completed" && error == null && data !== null;
   const resultCount = kind === "edit_files" ? data?.replacements : data?.files;
   const confirmed =
@@ -289,6 +299,10 @@ export function fileToolModel(props: FileToolDetailsProps): FileToolModel {
   };
 }
 
+interface PreparedFileToolDetailsProps {
+  prepared: PreparedFileToolDetails;
+}
+
 export function FileToolDetails(props: PreparedFileToolDetailsProps) {
   const { prepared } = props;
   const {
@@ -306,6 +320,13 @@ export function FileToolDetails(props: PreparedFileToolDetailsProps) {
     other,
     resultSummary,
   } = prepared;
+  const searchMeta = isSearch
+    ? [
+        { label: "In", value: path, title: path },
+        { label: "Query", value: query, title: query },
+        { label: "Max results", value: maxResults, title: undefined },
+      ].filter((item) => item.value !== "")
+    : [];
 
   return (
     <section class={classes.root}>
@@ -315,26 +336,14 @@ export function FileToolDetails(props: PreparedFileToolDetailsProps) {
           <span>{count}</span>
         ))}
       </h3>
-      {If(isSearch && path !== "", () => (
+      {For(searchMeta, (item) => (
         <div class={classes.query}>
-          <span>In</span>
-          <code title={path}>{path}</code>
-        </div>
-      ))}
-      {If(isSearch && query !== "", () => (
-        <div class={classes.query}>
-          <span>Query</span>
-          <code title={query}>{query}</code>
-        </div>
-      ))}
-      {If(isSearch && maxResults !== "", () => (
-        <div class={classes.query}>
-          <span>Max results</span>
-          <code>{maxResults}</code>
+          <span>{item.label}</span>
+          <code title={item.title}>{item.value}</code>
         </div>
       ))}
       {If(rows.length > 0, () => (
-        <ul class={classes.files} data-entries={String(rows.length)}>
+        <ul data-entries={String(rows.length)} class={classes.files}>
           {For(rows, (row) => (
             <FileEntry row={row} />
           ))}
@@ -344,7 +353,7 @@ export function FileToolDetails(props: PreparedFileToolDetailsProps) {
         <p class={classes.empty}>No paths specified.</p>
       ))}
       {If(isSearch && plain !== "", () => (
-        <pre class={classes.source} tabIndex={0}>
+        <pre tabIndex={0} class={classes.source}>
           <code>{plain}</code>
         </pre>
       ))}
@@ -352,12 +361,12 @@ export function FileToolDetails(props: PreparedFileToolDetailsProps) {
         <p class={classes.muted}>{summary}</p>
       ))}
       {If(error, (message) => (
-        <p class={classes.error} role="alert">
+        <p role="alert" class={classes.error}>
           {message}
         </p>
       ))}
       {For(errors, (message) => (
-        <p class={classes.error} role="alert">
+        <p role="alert" class={classes.error}>
           {message}
         </p>
       ))}

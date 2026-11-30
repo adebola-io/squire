@@ -35,15 +35,18 @@ pub enum LiveActivity {
         plugin_id: Option<String>,
     },
 }
-fn live(state: &AppState, id: &str) -> Result<Option<LiveActivity>> {
-    if let Some(call) = super::latest_running_call(state, id)? {
-        let plugin_id = call.plugin_id;
-        return Ok(Some(LiveActivity::Tool {
+fn live_with_call(
+    state: &AppState,
+    id: &str,
+    call: Option<ToolCallRecord>,
+) -> Option<LiveActivity> {
+    if let Some(call) = call {
+        return Some(LiveActivity::Tool {
             tool_call_id: call.id,
             tool: call.tool,
             label: call.label,
-            plugin_id,
-        }));
+            plugin_id: call.plugin_id,
+        });
     }
     let inner = state
         .conversation_live
@@ -51,12 +54,19 @@ fn live(state: &AppState, id: &str) -> Result<Option<LiveActivity>> {
         .lock()
         .expect("conversation live state");
     if inner.compacting.contains(id) {
-        return Ok(Some(LiveActivity::Compacting));
+        return Some(LiveActivity::Compacting);
     }
-    Ok(inner
+    inner
         .thinking
         .contains(id)
-        .then_some(LiveActivity::Thinking))
+        .then_some(LiveActivity::Thinking)
+}
+fn live(state: &AppState, id: &str) -> Result<Option<LiveActivity>> {
+    Ok(live_with_call(
+        state,
+        id,
+        super::latest_running_call(state, id)?,
+    ))
 }
 fn insert(fields: &mut Map<String, Value>, key: &str, value: impl Serialize) -> Result<()> {
     fields.insert(key.into(), serde_json::to_value(value)?);
@@ -78,26 +88,40 @@ fn publish(
                 .expect("conversation live state"),
         );
     }
+    if state.desktop_events.receiver_count() == 0 {
+        return;
+    }
     let mut fields = Map::new();
     let result = (|| -> Result<()> {
+        // The revision is read before the event's data, never after: the
+        // data is then at least as new as the revision it is labelled with.
+        // Read after, a write landing in between labels older data with the
+        // newer revision, and the client, which accepts an event at the
+        // revision it holds, can take it over the newer write's own event
+        // (an ended run left showing as running).
+        let entity = id.to_owned();
+        let revision: i64 = state.store.read_blocking(move |db| {
+            if let Some(conversation) = super::get_conversation(db, &entity)? {
+                return Ok(conversation.rev);
+            }
+            Ok(db.query_row(
+                "SELECT rev FROM changes WHERE entity_kind='conversation' AND entity_id=?1 ORDER BY seq DESC LIMIT 1",
+                [entity.as_str()],
+                |r| r.get(0),
+            )?)
+        })?;
         build(&mut fields)?;
         let entity = id.to_owned();
-        // Report the current durable revision; the write that caused this
-        // event already bumped it in its own transaction (plan 013: the
-        // event is built from the write's values, no lock held while reading).
-        let revision = state.store.read_blocking(move |db| {
-            if let Some(conversation) = super::get_conversation(db, &entity)? {
-                Ok(conversation.rev)
-            } else {
-                Ok(db.query_row(
-                    "SELECT rev FROM changes WHERE entity_kind='conversation' AND entity_id=?1 ORDER BY seq DESC LIMIT 1",
-                    [entity],
-                    |r| r.get(0),
-                )?)
-            }
-        })?;
+        let running_call = state
+            .store
+            .read_blocking(move |db| super::latest_running_call_in(db, &entity))?;
         insert(&mut fields, "revision", revision)?;
-        insert(&mut fields, "live", live(state, id)?)?;
+        insert(&mut fields, "live", live_with_call(state, id, running_call))?;
+        insert(
+            &mut fields,
+            "authWaits",
+            state.plugin_connections.active_prompts(id),
+        )?;
         Ok(())
     })();
     if let Err(error) = result {
@@ -122,6 +146,7 @@ pub fn snapshot(state: &AppState, id: &str) -> Result<Option<Value>> {
     };
     let mut value = serde_json::to_value(snapshot)?;
     value["live"] = serde_json::to_value(live(state, id)?)?;
+    value["authWaits"] = serde_json::to_value(state.plugin_connections.active_prompts(id))?;
     Ok(Some(value))
 }
 pub fn list_filtered(
@@ -300,8 +325,32 @@ pub fn tool_started(state: &AppState, conversation_id: &str, call: &ToolCallReco
     tool_call_event(state, conversation_id, "tool.started", call);
 }
 
+/// Republish a call's row after it changes mid-run. A `shell` call learns which plugin action it
+/// runs only once that action starts, so this is how a running step wears that plugin's mark
+/// instead of waiting for `tool.finished`.
+pub fn tool_updated(state: &AppState, conversation_id: &str, call_id: &str) {
+    publish(
+        state,
+        conversation_id,
+        "tool.updated",
+        |_| {},
+        |fields| insert(fields, "toolCall", super::tool_call_header(state, call_id)?),
+    );
+}
+
 pub fn tool_finished(state: &AppState, conversation_id: &str, call: &ToolCallRecord) {
     tool_call_event(state, conversation_id, "tool.finished", call);
+}
+
+/// Active plugin reconnection prompts for `conversation_id` changed.
+pub fn auth_waits_changed(state: &AppState, conversation_id: &str) {
+    publish(
+        state,
+        conversation_id,
+        "tool.auth_updated",
+        |_| {},
+        |_| Ok(()),
+    );
 }
 
 /// `status` is `completed`, `stopped` or `error`; `error` says why.

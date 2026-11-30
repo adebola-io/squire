@@ -50,8 +50,10 @@ export function effortLabel(effort: Effort): string {
  * models without reasoning-effort settings.
  */
 export function useSelectedEffort() {
-  const { selectedModel, modelDiscovery, nativeOptions } = useChat();
+  const { activeDevice, selectedModel, modelDiscovery, nativeOptions } = useChat();
   return Cell.derivedAsync(async (get) => {
+    // The same model ID on another computer can have different saved effort settings.
+    get(activeDevice);
     const model = await get(selectedModel);
     if (model === null || model.modelId === "") return null;
     try {

@@ -23,7 +23,7 @@ const MIN_GLIDE_PX = 0.5;
 const SETTLE_MS = 800;
 const EASE_OUT = "cubic-bezier(0.22, 1, 0.36, 1)";
 
-interface LogMotionOptions {
+export interface LogMotionOptions {
   scroller: HTMLElement;
   /** The step list; it must be positioned so step offsets are measured against it. */
   list: HTMLElement;
@@ -31,6 +31,14 @@ interface LogMotionOptions {
   following: () => boolean;
   /** Whether the log is open; a collapsed log updates without motion. */
   visible: () => boolean;
+  /** Whether any child row is currently easing its own height. */
+  isGrowing: () => boolean;
+  /** Whether reduced motion is enabled. */
+  reducedMotion: () => boolean;
+  /** Whether the host window is currently hidden. */
+  documentHidden: () => boolean;
+  /** Subscribe to document visibility returning. */
+  onVisibilityReturn: (listener: () => void) => () => void;
 }
 
 /** Read how far a running glide has got, so the next change continues from there. */
@@ -40,12 +48,19 @@ function currentOffset(list: HTMLElement) {
 }
 
 export function attachLogMotion(options: LogMotionOptions) {
-  const { scroller, list, following, visible } = options;
-  const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
-  // Steps that have been laid out before; a row the list re-attaches is not new.
-  const seen = new WeakSet<Element>();
-  // Offsets within the list from the last settled layout. They ignore transforms and scrolling,
-  // and nothing outside the log changes them.
+  const {
+    scroller,
+    list,
+    following,
+    visible,
+    isGrowing,
+    reducedMotion,
+    documentHidden,
+    onVisibilityReturn,
+  } = options;
+  // Offsets within the list from the last settled layout, for every step laid out before; a row
+  // the list re-attaches is not new. They ignore transforms and scrolling, and nothing outside the
+  // log changes them.
   const tops = new WeakMap<Element, number>();
   let scrollTop = scroller.scrollTop;
   let glide: Animation | null = null;
@@ -68,10 +83,7 @@ export function attachLogMotion(options: LogMotionOptions) {
 
   const remember = () => {
     scrollTop = scroller.scrollTop;
-    for (const step of steps()) {
-      seen.add(step);
-      tops.set(step, step.offsetTop);
-    }
+    for (const step of steps()) tops.set(step, step.offsetTop);
   };
 
   const glideFrom = (delta: number) => {
@@ -98,7 +110,7 @@ export function attachLogMotion(options: LogMotionOptions) {
   // (a streamed reasoning preview) already moves the log smoothly, frame by frame; gliding on
   // top of that would lag it, so those resizes only keep the end in view.
   const reconcile = (cause: "steps" | "layout") => {
-    if (cause === "layout" && list.querySelector("[data-growing]") !== null) {
+    if (cause === "layout" && isGrowing()) {
       toEnd();
       remember();
       return;
@@ -107,18 +119,17 @@ export function attachLogMotion(options: LogMotionOptions) {
     // The last step that was on screen before measures how far the log moved.
     let anchorIndex = current.length - 1;
     while (anchorIndex >= 0 && !tops.has(current[anchorIndex])) anchorIndex -= 1;
-    const anchor = anchorIndex >= 0 ? current[anchorIndex] : null;
     const animate =
-      visible() && !reducedMotion.matches && !document.hidden && performance.now() >= settleUntil;
-
-    if (!animate) {
+      visible() && !reducedMotion() && !documentHidden() && performance.now() >= settleUntil;
+    if (!animate || anchorIndex < 0) {
       toEnd();
       remember();
       return;
     }
 
-    if (anchor !== null && following()) {
-      const before = (tops.get(anchor) ?? anchor.offsetTop) - scrollTop;
+    const anchor = current[anchorIndex];
+    if (following()) {
+      const before = tops.get(anchor)! - scrollTop;
       // Settle at the end now rather than waiting for scroll anchoring later in the frame.
       toEnd();
       const delta = before - (anchor.offsetTop - scroller.scrollTop);
@@ -127,13 +138,8 @@ export function attachLogMotion(options: LogMotionOptions) {
         glideFrom(delta);
       }
     }
-    if (anchor !== null) {
-      // Only steps after the anchor were appended; earlier fresh rows are a prepended page.
-      current
-        .slice(anchorIndex + 1)
-        .filter((step) => !seen.has(step))
-        .forEach(enter);
-    }
+    // Only steps after the anchor were appended; earlier fresh rows are a prepended page.
+    current.slice(anchorIndex + 1).forEach(enter);
     remember();
   };
 
@@ -145,11 +151,7 @@ export function attachLogMotion(options: LogMotionOptions) {
     scrollTop = scroller.scrollTop;
   };
   scroller.addEventListener("scroll", onScroll, { passive: true });
-  // Changes made while the window was hidden land at once when it returns.
-  const onVisibility = () => {
-    if (!document.hidden) settle();
-  };
-  document.addEventListener("visibilitychange", onVisibility);
+  const stopVisibility = onVisibilityReturn(settle);
   settle();
   toEnd();
   remember();
@@ -158,7 +160,7 @@ export function attachLogMotion(options: LogMotionOptions) {
     mutations.disconnect();
     resize.disconnect();
     scroller.removeEventListener("scroll", onScroll);
-    document.removeEventListener("visibilitychange", onVisibility);
+    stopVisibility();
     glide?.cancel();
   };
 }

@@ -1,86 +1,81 @@
 import { Cell, If, onSetup } from "retend";
 import { Button, Icon } from "squire-ui";
 
+import { ErrorToast } from "@/components/ui/ErrorToast";
 import {
   getChatGPTStatus,
   signOutChatGPT,
   startChatGPTSignIn,
   type ChatGPTStatus,
 } from "@/platform/desktopClient";
-import { useChat } from "@/scopes/ChatScope";
 import { errorMessage } from "@/utils/misc";
+
+import { useSettings } from "./SettingsScope";
 
 import classes from "./Providers.module.css";
 
+interface ChatGPTAction {
+  action: () => Promise<unknown>;
+  updateModels?: boolean;
+}
+
 function useChatGPTConnection() {
-  const { refreshProviders, modelDiscovery } = useChat();
+  const { device, refreshProviders } = useSettings();
   const status = Cell.source<ChatGPTStatus | null>(null);
-  const busy = Cell.source(false);
-  const error = Cell.source<string | null>(null);
-  const displayedError = Cell.derived(() => error.get() ?? status.get()?.error ?? null);
+  let disposed = false;
+
+  const loadStatus = Cell.task(async () => {
+    const next = await getChatGPTStatus(device.get());
+    if (!disposed) status.set(next);
+  });
+
+  const runAction = Cell.task(async ({ action, updateModels = true }: ChatGPTAction) => {
+    await action();
+    await loadStatus.runWith(undefined);
+    if (updateModels) refreshProviders();
+  });
+
+  const busy = runAction.pending;
+  const displayedError = Cell.derived(() => {
+    const cause = runAction.error.get() ?? loadStatus.error.get();
+    return cause !== null ? errorMessage(cause) : (status.get()?.error ?? null);
+  });
   const pending = Cell.derived(() => status.get()?.pending ?? false);
   const connected = Cell.derived(() => status.get()?.connected ?? false);
   const verificationUri = Cell.derived(() => status.get()?.verificationUri ?? null);
   const userCode = Cell.derived(() => status.get()?.userCode ?? null);
-  let disposed = false;
-
-  const refresh = async () => {
-    try {
-      const next = await getChatGPTStatus();
-      if (!disposed) status.set(next);
-      return next;
-    } catch (cause) {
-      if (!disposed) error.set(errorMessage(cause));
-      return null;
-    }
-  };
-
-  const changed = () => {
-    refreshProviders();
-    modelDiscovery.refresh("chatgpt");
-  };
 
   const waitForSignIn = async () => {
     for (let i = 0; i < 900 && !disposed; i++) {
-      await new Promise<void>((resolve) => window.setTimeout(resolve, 1000));
+      await new Promise<void>((resolve) => setTimeout(resolve, 1000));
       if (disposed) return;
-      const next = await refresh();
-      if (next && !next.pending) {
-        changed();
-        if (next.error) error.set(next.error);
+      await loadStatus.runWith(undefined);
+      const next = status.peek();
+      if (loadStatus.error.peek() === null && next && !next.pending) {
+        refreshProviders();
         return;
       }
     }
   };
 
-  const run = async (action: () => Promise<unknown>, updateModels = true) => {
-    if (busy.get()) return;
-    busy.set(true);
-    error.set(null);
-    try {
-      await action();
-      await refresh();
-      if (updateModels) changed();
-    } catch (cause) {
-      error.set(errorMessage(cause));
-    } finally {
-      busy.set(false);
-    }
-  };
-
   const start = () => {
-    void run(async () => {
-      await startChatGPTSignIn();
-      void waitForSignIn();
-    }, false);
+    if (busy.get()) return;
+    void runAction.runWith({
+      action: async () => {
+        await startChatGPTSignIn(device.get());
+        void waitForSignIn();
+      },
+      updateModels: false,
+    });
   };
 
   const signOut = () => {
-    void run(() => signOutChatGPT());
+    if (busy.get()) return;
+    void runAction.runWith({ action: () => signOutChatGPT(device.get()) });
   };
 
   onSetup(() => {
-    void refresh();
+    void loadStatus.runWith(undefined);
     return () => {
       disposed = true;
     };
@@ -94,7 +89,7 @@ export function ChatGPTConnection() {
     useChatGPTConnection();
 
   return (
-    <section class={classes.chatgptConnection} aria-label="ChatGPT account">
+    <section aria-label="ChatGPT account" class={classes.chatgptConnection}>
       <div class={classes.chatgptHeading}>
         <div>
           <h3>ChatGPT account</h3>
@@ -145,11 +140,7 @@ export function ChatGPTConnection() {
       {If(pending, () => (
         <p class={classes.chatgptNote}>Waiting for device authorization.</p>
       ))}
-      {If(displayedError, (message) => (
-        <p class={classes.chatgptError} role="alert">
-          {message}
-        </p>
-      ))}
+      <ErrorToast error={displayedError} />
     </section>
   );
 }

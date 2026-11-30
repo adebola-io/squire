@@ -1,10 +1,11 @@
 import { Cell } from "retend";
 
 import { discoverModels } from "@/platform/desktopClient";
+import type { DeviceId } from "@/platform/deviceScope";
 
-function createModelsCell(profileId: string) {
+function createModelsCell(device: DeviceId, profileId: string) {
   return Cell.derivedAsync(async (_get, signal) => {
-    return (await discoverModels(profileId, signal)).models;
+    return (await discoverModels(device, profileId, signal)).models;
   });
 }
 
@@ -15,8 +16,10 @@ interface CacheEntry {
   models: ModelsCell;
 }
 
-/** ChatScope-scoped discovery cache that survives model-picker unmounts. */
-export function createModelDiscoveryStore() {
+/** Discovery for one computer. Providers are configured on each computer, so a model list is
+ * only meaningful on the computer it came from.
+ */
+export function createModelDiscoveryStore(device: DeviceId) {
   // Discovery cells live as long as the owning scope so a model picker can come and go without
   // refetching; this context releases them when the scope is torn down.
   const context = Cell.context();
@@ -34,7 +37,7 @@ export function createModelDiscoveryStore() {
     }
     const entry = {
       revision,
-      models: Cell.runWithContext(context, () => createModelsCell(profileId)),
+      models: Cell.runWithContext(context, () => createModelsCell(device, profileId)),
     };
     cache.set(profileId, entry);
     return entry.models;

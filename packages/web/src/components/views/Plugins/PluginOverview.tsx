@@ -17,20 +17,19 @@ interface PluginOverviewProps {
 export function PluginOverview(props: PluginOverviewProps) {
   const { description, version, categories, publishedAt, update } = props;
   const { marketplace } = usePluginState();
+  const visibleCategories = (categories ?? []).filter((id) => id !== "featured-picks");
   const categoryNames = Cell.derived(() => {
     const known = marketplace.get().catalog?.groups.flatMap((group) => group.categories) ?? [];
-    return (
-      categories
-        ?.map((id) => known.find((category) => category.id === id)?.name ?? id)
-        .join(", ") ?? ""
-    );
+    return visibleCategories
+      .map((id) => known.find((category) => category.id === id)?.name ?? id)
+      .join(", ");
   });
   return (
-    <section class={classes.marketplaceOverview} aria-label="Overview">
+    <section aria-label="Overview" class={classes.marketplaceOverview}>
       <article class={classes.marketplaceOverviewRich}>
         <Markdown text={description} />
       </article>
-      <aside class={classes.marketplaceDetails} aria-label="Plugin information">
+      <aside aria-label="Plugin information" class={classes.marketplaceDetails}>
         <h2>Details</h2>
         <dl>
           {If(Boolean(version), () => (
@@ -45,7 +44,7 @@ export function PluginOverview(props: PluginOverviewProps) {
               <dd>{update?.version}</dd>
             </div>
           ))}
-          {If(Boolean(categories?.length), () => (
+          {If(visibleCategories.length > 0, () => (
             <div>
               <dt>Categories</dt>
               <dd>{categoryNames}</dd>

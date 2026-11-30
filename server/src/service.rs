@@ -47,7 +47,7 @@ fn print_help() {
     println!("Run Squire in the background, without a terminal.");
     println!();
     println!("USAGE:");
-    println!("    squire service install      Start Squire now and whenever this computer starts");
+    println!("    squire service install      Start Squire now and whenever this device starts");
     println!("    squire service uninstall    Stop it and remove the service");
     println!("    squire service status       Show whether it is running");
 }
@@ -77,13 +77,8 @@ fn executable() -> Result<PathBuf> {
 fn refuse_if_running_elsewhere() -> Result<()> {
     let paths = StoragePaths::resolve()?;
     if store::home_in_use(&paths)? {
-        let stop = if cfg!(target_os = "windows") {
-            "Ctrl+C in its window"
-        } else {
-            "`pkill -INT squire`"
-        };
         bail!(
-            "Squire is already running (started from a terminal). Stop it first with {stop}, \
+            "Squire is already running. Stop it first with `squire stop`, \
              then run `squire service install` again."
         );
     }
@@ -112,7 +107,9 @@ fn command_ok(program: &str, args: &[&str]) -> bool {
 
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows", test))]
 fn run_checked(program: &str, args: &[&str]) -> Result<()> {
-    let output = Command::new(program)
+    let mut command = Command::new(program);
+    crate::util::hide_console(&mut command);
+    let output = command
         .args(args)
         .output()
         .with_context(|| format!("running {program}"))?;
@@ -182,6 +179,14 @@ mod platform {
 
     fn active() -> bool {
         command_ok("systemctl", &["--user", "is-active", "--quiet", NAME])
+    }
+
+    pub(super) fn is_running() -> bool {
+        active()
+    }
+
+    pub(super) fn restart() -> Result<()> {
+        systemctl(&["restart", NAME])
     }
 
     /// Without lingering, a user's services stop at logout and start only at login.
@@ -298,6 +303,17 @@ mod platform {
 
     fn loaded() -> bool {
         command_ok("launchctl", &["print", &format!("{}/{LABEL}", domain())])
+    }
+
+    pub(super) fn is_running() -> bool {
+        loaded()
+    }
+
+    pub(super) fn restart() -> Result<()> {
+        run_checked(
+            "launchctl",
+            &["kickstart", "-k", &format!("{}/{LABEL}", domain())],
+        )
     }
 
     pub(super) fn install() -> Result<()> {
@@ -431,6 +447,15 @@ mod termux {
         sv(prefix, &["status", NAME])
             .output()
             .is_ok_and(|output| output.stdout.starts_with(b"run:"))
+    }
+
+    pub(super) fn is_running() -> bool {
+        running(&crate::util::termux_prefix())
+    }
+
+    pub(super) fn restart() -> Result<()> {
+        let prefix = crate::util::termux_prefix();
+        sv_until_supervised(&prefix, "restart")
     }
 
     fn write_executable(path: &Path, text: &str) -> Result<()> {
@@ -586,7 +611,8 @@ mod task_scheduler {
         time::{Duration, Instant},
     };
 
-    pub(super) const TASK: &str = "Squire";
+    /// Legacy global task name (pre-0.4.0); still cleaned up on install/uninstall.
+    pub(super) const LEGACY_TASK: &str = "Squire";
     const LAUNCH_FILE: &str = "launch.json";
     const PID_FILE: &str = "supervisor.pid";
     const STOP_FILE: &str = "stop";
@@ -594,6 +620,18 @@ mod task_scheduler {
     const SHUTDOWN_GRACE: Duration = Duration::from_secs(20);
     /// How long a new service gets to start Squire before install reports failure.
     const STARTUP_GRACE: Duration = Duration::from_secs(30);
+
+    pub(super) fn task_name_for_sid(sid: &str) -> String {
+        format!("Squire-{sid}")
+    }
+
+    fn task_name() -> String {
+        #[cfg(windows)]
+        if let Ok(sid) = crate::util::current_user_sid() {
+            return task_name_for_sid(&sid);
+        }
+        LEGACY_TASK.to_string()
+    }
 
     /// What the supervisor runs, written at install: the task's own arguments stay short.
     #[derive(Serialize, Deserialize)]
@@ -683,6 +721,12 @@ mod task_scheduler {
     }
 
     fn user() -> Result<String> {
+        // Task Scheduler XML `<UserId>` accepts a user SID string directly,
+        // avoiding `USERDOMAIN\USERNAME` failures on Microsoft Account / Entra ID.
+        #[cfg(windows)]
+        if let Ok(sid) = crate::util::current_user_sid() {
+            return Ok(sid);
+        }
         let name = env::var("USERNAME").context("finding the Windows user name")?;
         Ok(match env::var("USERDOMAIN") {
             Ok(domain) if !domain.is_empty() => format!("{domain}\\{name}"),
@@ -694,14 +738,15 @@ mod task_scheduler {
         paths.squire_home.join("service")
     }
 
-    /// Whether the task exists. A Task Scheduler that cannot be asked is an error, not an
-    /// absent task. `schtasks /Query`, and asking for a task or folder by name, fail the same
-    /// way for both, so this lists every task and looks for Squire's in the root folder.
-    fn registered() -> Result<bool> {
-        let filter = format!(r"$_.TaskPath -eq '\' -and $_.TaskName -eq '{TASK}'");
+    /// Whether `task` exists in the root Task Scheduler folder.
+    fn registered_task(task: &str) -> Result<bool> {
+        let escaped = task.replace('\'', "''");
+        let filter = format!(r"$_.TaskPath -eq '\' -and $_.TaskName -eq '{escaped}'");
         let script =
             format!("@(Get-ScheduledTask -ErrorAction Stop | Where-Object {{ {filter} }}).Count");
-        let output = Command::new("powershell.exe")
+        let mut command = Command::new("powershell.exe");
+        crate::util::hide_console(&mut command);
+        let output = command
             .args(["-NoProfile", "-NonInteractive", "-Command", &script])
             .output()
             .context("asking Task Scheduler for Squire's task")?;
@@ -740,13 +785,15 @@ mod task_scheduler {
     }
 
     fn kill_tree(pid: u32) {
-        let _ = Command::new("taskkill")
+        let mut command = Command::new("taskkill");
+        crate::util::hide_console(&mut command);
+        let _ = command
             .args(["/PID", &pid.to_string(), "/T", "/F"])
             .output();
     }
 
     /// Stops the service's Squire the way Ctrl+C would, then its supervisor and task.
-    fn stop(paths: &StoragePaths) -> Result<()> {
+    fn stop(paths: &StoragePaths, task: &str) -> Result<()> {
         let dir = service_dir(paths);
         if let Some(pid) = supervisor(&dir) {
             fs::write(dir.join(STOP_FILE), "")
@@ -758,7 +805,10 @@ mod task_scheduler {
                 kill_tree(pid);
             }
         }
-        let _ = run_checked("schtasks", &["/End", "/TN", TASK]);
+        let _ = run_checked("schtasks", &["/End", "/TN", task]);
+        if task != LEGACY_TASK {
+            let _ = run_checked("schtasks", &["/End", "/TN", LEGACY_TASK]);
+        }
         let _ = fs::remove_file(dir.join(STOP_FILE));
         let _ = fs::remove_file(dir.join(PID_FILE));
         if !wait_until(Duration::from_secs(10), || {
@@ -766,7 +816,7 @@ mod task_scheduler {
         }) {
             bail!(
                 "Squire's service did not stop; its home folder is still in use. Stop Squire \
-                 with `taskkill /IM squire.exe /F`, then run this command again."
+                 with `squire stop` (or `taskkill /IM squire.exe /F`), then run this command again."
             );
         }
         Ok(())
@@ -774,16 +824,34 @@ mod task_scheduler {
 
     /// The last lines of the service log, to show why Squire did not start.
     fn log_tail(log: &Path) -> String {
-        let text = fs::read_to_string(log).unwrap_or_default();
+        use std::io::{Read, Seek, SeekFrom};
+        let Ok(mut file) = fs::File::open(log) else {
+            return String::new();
+        };
+        const TAIL_BYTES: i64 = 16 * 1024;
+        if let Ok(len) = file.metadata().map(|m| m.len()) {
+            if len > TAIL_BYTES as u64 {
+                let _ = file.seek(SeekFrom::End(-TAIL_BYTES));
+            }
+        }
+        let mut buf = Vec::new();
+        let _ = file.take(TAIL_BYTES as u64).read_to_end(&mut buf);
+        let text = String::from_utf8_lossy(&buf);
         let lines: Vec<&str> = text.lines().collect();
         lines[lines.len().saturating_sub(15)..].join("\n")
     }
 
     pub(super) fn install() -> Result<()> {
         let paths = StoragePaths::resolve()?;
+        let task = task_name();
+        let has_current = registered_task(&task)?;
+        let has_legacy = task != LEGACY_TASK && registered_task(LEGACY_TASK).unwrap_or(false);
         // Reinstalling restarts the service, so an update or a changed PATH takes effect.
-        if registered()? {
-            stop(&paths)?;
+        if has_current || has_legacy {
+            stop(&paths, &task)?;
+        }
+        if has_legacy {
+            let _ = run_checked("schtasks", &["/Delete", "/TN", LEGACY_TASK, "/F"]);
         }
         refuse_if_running_elsewhere()?;
         // conhost's headless mode, in Windows 10 1809 and later, gives Squire the console it
@@ -824,7 +892,7 @@ mod task_scheduler {
             &[
                 "/Create",
                 "/TN",
-                TASK,
+                &task,
                 "/XML",
                 &xml_path.to_string_lossy(),
                 "/F",
@@ -832,7 +900,7 @@ mod task_scheduler {
         );
         let _ = fs::remove_file(&xml_path);
         created?;
-        run_checked("schtasks", &["/Run", "/TN", TASK])?;
+        run_checked("schtasks", &["/Run", "/TN", &task])?;
 
         // Squire takes its home lock as it starts; until it does, it is not running.
         if !wait_until(STARTUP_GRACE, || {
@@ -855,31 +923,68 @@ mod task_scheduler {
     pub(super) fn uninstall() -> Result<()> {
         let paths = StoragePaths::resolve()?;
         let dir = service_dir(&paths);
-        let registered = registered()?;
-        if !registered && !dir.exists() {
+        let task = task_name();
+        let has_current = registered_task(&task)?;
+        let has_legacy = task != LEGACY_TASK && registered_task(LEGACY_TASK).unwrap_or(false);
+        if !has_current && !has_legacy && !dir.exists() {
             println!("Squire is not installed as a service.");
             return Ok(());
         }
-        stop(&paths)?;
-        if registered {
-            run_checked("schtasks", &["/Delete", "/TN", TASK, "/F"])?;
+        stop(&paths, &task)?;
+        if has_current {
+            run_checked("schtasks", &["/Delete", "/TN", &task, "/F"])?;
+        }
+        if has_legacy {
+            let _ = run_checked("schtasks", &["/Delete", "/TN", LEGACY_TASK, "/F"]);
         }
         let _ = fs::remove_dir_all(&dir);
         println!("Stopped Squire and removed its service.");
         Ok(())
     }
 
+    pub(super) fn is_running() -> bool {
+        StoragePaths::resolve()
+            .ok()
+            .is_some_and(|paths| supervisor(&service_dir(&paths)).is_some())
+    }
+
+    pub(super) fn restart() -> Result<()> {
+        let paths = StoragePaths::resolve()?;
+        if is_running() {
+            // Ask the supervised Squire process to shut down gracefully and exit
+            // with `RESTART_EXIT_CODE`; the supervisor immediately relaunches the
+            // newly installed binary without terminating the caller via `schtasks /End`.
+            fs::write(paths.squire_home.join("restart"), b"")
+                .context("signaling Squire to restart")?;
+            return Ok(());
+        }
+        let task = task_name();
+        let active_task = if registered_task(&task)? {
+            task
+        } else if task != LEGACY_TASK && registered_task(LEGACY_TASK).unwrap_or(false) {
+            LEGACY_TASK.to_string()
+        } else {
+            bail!("Squire is not installed as a service.");
+        };
+        run_checked("schtasks", &["/Run", "/TN", &active_task])
+    }
+
     pub(super) fn status() -> Result<i32> {
-        if !registered()? {
+        let task = task_name();
+        let active_task = if registered_task(&task)? {
+            task
+        } else if task != LEGACY_TASK && registered_task(LEGACY_TASK).unwrap_or(false) {
+            LEGACY_TASK.to_string()
+        } else {
             println!("Squire is not running as a service.");
             return Ok(3);
-        }
+        };
         let paths = StoragePaths::resolve()?;
         let log = paths.log_dir().join("service.log");
         let supervised = supervisor(&service_dir(&paths)).is_some();
         if supervised && store::home_in_use(&paths)? {
             println!(
-                "Squire is running in the background (Task Scheduler task \"{TASK}\"). \
+                "Squire is running in the background (Task Scheduler task \"{active_task}\"). \
                  It starts when you log in."
             );
             println!("Logs: {}", log.display());
@@ -901,6 +1006,23 @@ mod task_scheduler {
         }
     }
 
+    /// Merges the live logon `PATH` with any additional entries captured at
+    /// `squire service install` time so tools installed later (Node, Python, Git)
+    /// are visible without reinstalling the service.
+    pub(super) fn merge_windows_path(current: Option<&str>, captured: &str) -> String {
+        let mut merged = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for source in current.into_iter().chain(std::iter::once(captured)) {
+            for entry in source.split(';').map(str::trim).filter(|s| !s.is_empty()) {
+                let normalized = entry.trim_end_matches(['\\', '/']).to_ascii_lowercase();
+                if seen.insert(normalized) {
+                    merged.push(entry);
+                }
+            }
+        }
+        merged.join(";")
+    }
+
     /// Starts Squire in its own process group, so Ctrl+Break can be sent to it alone.
     fn spawn(launch: &Launch) -> Result<Child> {
         let output = fs::OpenOptions::new()
@@ -911,10 +1033,17 @@ mod task_scheduler {
         let mut command = Command::new(&launch.exe);
         command
             .arg("--no-browser")
-            .envs(&launch.vars)
             .stdin(Stdio::null())
             .stdout(output.try_clone()?)
             .stderr(output);
+        let current_path = env::var("PATH").ok();
+        for (name, value) in &launch.vars {
+            if name.eq_ignore_ascii_case("PATH") {
+                command.env("PATH", merge_windows_path(current_path.as_deref(), value));
+            } else {
+                command.env(name, value);
+            }
+        }
         #[cfg(target_os = "windows")]
         {
             use std::os::windows::process::CommandExt;
@@ -977,9 +1106,16 @@ mod task_scheduler {
         if let Some(logs) = launch.log.parent() {
             let _ = fs::create_dir_all(logs);
         }
+        // Rotate oversized service logs (> 5 MiB) before spawning so they do not
+        // grow unboundedly across long Windows background uptime.
+        if fs::metadata(&launch.log).is_ok_and(|meta| meta.len() > 5 * 1024 * 1024) {
+            let backup = launch.log.with_extension("log.1");
+            let _ = fs::remove_file(&backup);
+            let _ = fs::rename(&launch.log, &backup);
+        }
         let stop_requested = || dir.join(STOP_FILE).exists();
         let mut delay = Duration::from_secs(5);
-        loop {
+        'supervise: loop {
             let started = Instant::now();
             match spawn(&launch) {
                 Ok(mut child) => loop {
@@ -989,6 +1125,11 @@ mod task_scheduler {
                     }
                     match child.try_wait() {
                         Ok(Some(status)) if status.success() => return Ok(0),
+                        Ok(Some(status)) if status.code() == Some(RESTART_EXIT_CODE) => {
+                            note(&launch.log, "Squire restarting after update");
+                            delay = Duration::from_secs(5);
+                            continue 'supervise;
+                        }
                         Ok(Some(status)) => {
                             note(&launch.log, &format!("Squire stopped ({status})"));
                             break;
@@ -1005,6 +1146,9 @@ mod task_scheduler {
             if started.elapsed() > Duration::from_secs(300) {
                 delay = Duration::from_secs(5);
             }
+            if stop_requested() {
+                return Ok(0);
+            }
             note(
                 &launch.log,
                 &format!("restarting in {} seconds", delay.as_secs()),
@@ -1019,12 +1163,12 @@ mod task_scheduler {
 
 #[cfg(target_os = "windows")]
 mod platform {
-    pub(super) use super::task_scheduler::{install, status, uninstall};
+    pub(super) use super::task_scheduler::{install, is_running, restart, status, uninstall};
 }
 
 #[cfg(target_os = "android")]
 mod platform {
-    pub(super) use super::termux::{install, status, uninstall};
+    pub(super) use super::termux::{install, is_running, restart, status, uninstall};
 }
 
 #[cfg(not(any(
@@ -1050,9 +1194,32 @@ mod platform {
     pub(super) fn status() -> Result<i32> {
         bail!(UNSUPPORTED)
     }
+
+    pub(super) fn is_running() -> bool {
+        false
+    }
+
+    pub(super) fn restart() -> Result<()> {
+        bail!(UNSUPPORTED)
+    }
 }
 
-fn install() -> Result<()> {
+/// Exit code used after an in-place update so a supervisor (Windows Task Scheduler)
+/// relaunches the new binary right away instead of treating the exit as a clean stop.
+pub const RESTART_EXIT_CODE: i32 = 75;
+
+/// Whether Squire is currently running under its installed background service.
+pub fn is_service_running() -> bool {
+    platform::is_running()
+}
+
+/// Restarts the installed background service so it picks up a newly installed binary.
+pub fn restart() -> Result<()> {
+    platform::restart()
+}
+
+/// Installs the service, or updates and restarts it, and starts Squire.
+pub fn install() -> Result<()> {
     platform::install()
 }
 
@@ -1062,4 +1229,29 @@ fn uninstall() -> Result<()> {
 
 fn status() -> Result<i32> {
     platform::status()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::task_scheduler::{merge_windows_path, task_name_for_sid};
+
+    #[test]
+    fn merge_windows_path_prefers_live_entries_and_deduplicates_case_insensitively() {
+        let merged = merge_windows_path(
+            Some(r"C:\Windows\System32;C:\Program Files\nodejs\"),
+            r"c:\program files\nodejs;C:\Users\ada\.local\bin;C:\Windows\System32",
+        );
+        assert_eq!(
+            merged,
+            r"C:\Windows\System32;C:\Program Files\nodejs\;C:\Users\ada\.local\bin"
+        );
+    }
+
+    #[test]
+    fn task_name_for_sid_scopes_per_user() {
+        assert_eq!(
+            task_name_for_sid("S-1-5-21-123-456-789-1001"),
+            "Squire-S-1-5-21-123-456-789-1001"
+        );
+    }
 }

@@ -48,3 +48,29 @@ impl StoragePaths {
         self.squire_home.join("plugin-data").join(plugin_id)
     }
 }
+
+/// Points `XDG_CACHE_HOME` inside the Squire home when the person's home cannot be written,
+/// as in Codex Cloud, where only the workspace is writable. Tools Squire runs (uv, Chromium,
+/// fontconfig) keep their caches there and otherwise fail before doing any work. Must run
+/// before any other thread starts, since it changes this process's environment.
+#[cfg(unix)]
+pub fn use_writable_cache_home(paths: &StoragePaths) {
+    if env::var_os("XDG_CACHE_HOME").is_some() {
+        return;
+    }
+    let Ok(home) = util::home_dir() else {
+        return;
+    };
+    if writable(&home.join(".cache")) {
+        return;
+    }
+    let cache = paths.squire_home.join("cache").join("xdg");
+    if writable(&cache) {
+        env::set_var("XDG_CACHE_HOME", &cache);
+    }
+}
+
+#[cfg(unix)]
+fn writable(dir: &Path) -> bool {
+    std::fs::create_dir_all(dir).is_ok() && tempfile::tempfile_in(dir).is_ok()
+}

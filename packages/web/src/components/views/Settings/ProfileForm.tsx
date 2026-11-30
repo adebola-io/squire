@@ -2,12 +2,13 @@ import { Cell, If } from "retend";
 import type { AsyncCell } from "retend";
 import { Button, Icon } from "squire-ui";
 
+import { ErrorToast } from "@/components/ui/ErrorToast";
 import { createProvider, updateProvider } from "@/platform/desktopClient";
 import type { DesktopProviderProfile } from "@/platform/desktopClient";
-import { useChat } from "@/scopes/ChatScope";
 import { formValues, useFormDirty, type FormBaseline } from "@/utils/formBaseline";
 
 import { ProviderFields } from "./ProviderFields";
+import { useSettings } from "./SettingsScope";
 
 import classes from "./Providers.module.css";
 
@@ -32,7 +33,7 @@ function useProfileForm(
   live: AsyncCell<DesktopProviderProfile | null> | undefined,
   onSaved?: (saved: DesktopProviderProfile) => void,
 ) {
-  const { refreshProviders } = useChat();
+  const { device, refreshProviders } = useSettings();
   // Values the fields were loaded or last saved with. `dirty` and `saved` are derived from them,
   // so no field listener has to keep the indicator in step.
   const baseline: FormBaseline = Cell.source({
@@ -60,11 +61,15 @@ function useProfileForm(
       sessionHeader: header.get() || undefined,
     };
     const result =
-      profile === undefined ? await createProvider(input) : await updateProvider(profile.id, input);
-    secret.set("");
-    // The fields now match what the server holds.
-    baseline.set(formValues(fields));
-    hasSaved.set(true);
+      profile === undefined
+        ? await createProvider(device.get(), input)
+        : await updateProvider(device.get(), profile.id, input);
+    Cell.batch(() => {
+      secret.set("");
+      // The fields now match what the server holds.
+      baseline.set(formValues(fields));
+      hasSaved.set(true);
+    });
     refreshProviders();
     onSaved?.(result);
   });
@@ -141,20 +146,14 @@ export function ProfileForm(props: ProfileFormProps) {
 
   // Use inline application errors instead of native validation popups.
   return (
-    <form class={classes.form} onSubmit--prevent={submit} aria-busy={task.pending} noValidate>
+    <form aria-busy={task.pending} noValidate class={classes.form} onSubmit--prevent={submit}>
       {/* Keep the field editable to preserve focus; the task rejects duplicate submissions. */}
       <fieldset class={classes.fieldset}>
         <ProviderFields fields={fields} errors={errors} existing={profile !== undefined} />
       </fieldset>
-      {If(task.error, (error) => {
-        return (
-          <p class={classes.error} role="alert" title={error.message}>
-            {error.message}
-          </p>
-        );
-      })}
+      <ErrorToast error={task.error} />
       <footer class={classes.formFooter}>
-        <span class={classes.saved} role="status">
+        <span role="status" class={classes.saved}>
           {If(saved, () => {
             return (
               <>

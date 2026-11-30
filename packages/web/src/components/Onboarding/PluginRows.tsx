@@ -7,6 +7,7 @@ import {
   type DesktopMarketplaceEntry,
   type DesktopPlugin,
 } from "@/platform/desktopClient";
+import { LOCAL_DEVICE } from "@/platform/deviceScope";
 import { useColorScheme } from "@/scopes/ColorSchemeScope";
 
 import classes from "./Onboarding.module.css";
@@ -22,10 +23,24 @@ export function InstalledChip(props: InstalledChipProps) {
   const iconReady = Cell.source(false);
   const iconFailed = Cell.source(false);
   const imageRef = Cell.source<HTMLImageElement | null>(null);
-  const icon = Cell.derived(() => pluginIconUrl(plugin.id, colorScheme.get()));
+  const icon = Cell.derived(() => pluginIconUrl(LOCAL_DEVICE, plugin.id, colorScheme.get()));
+  const handleLoad = () => {
+    Cell.batch(() => {
+      iconFailed.set(false);
+      iconReady.set(true);
+    });
+  };
+  const handleError = () => {
+    Cell.batch(() => {
+      iconReady.set(false);
+      iconFailed.set(true);
+    });
+  };
   icon.listen(() => {
-    iconReady.set(false);
-    iconFailed.set(false);
+    Cell.batch(() => {
+      iconReady.set(false);
+      iconFailed.set(false);
+    });
   });
   // A cached image may already be complete when the pill connects.
   onConnected(imageRef, (image) => {
@@ -33,22 +48,16 @@ export function InstalledChip(props: InstalledChipProps) {
   });
   return (
     <span class={classes.chip}>
-      <span class={classes.chipIcon} data-ready={iconReady} data-failed={iconFailed}>
+      <span data-ready={iconReady} data-failed={iconFailed} class={classes.chipIcon}>
         <img
           ref={imageRef}
           src={icon}
           alt=""
           aria-hidden="true"
-          onLoad={() => {
-            iconFailed.set(false);
-            iconReady.set(true);
-          }}
-          onError={() => {
-            iconReady.set(false);
-            iconFailed.set(true);
-          }}
+          onLoad={handleLoad}
+          onError={handleError}
         />
-        <Icon name="extension" class={classes.chipIconFallback} aria-hidden="true" />
+        <Icon name="extension" aria-hidden="true" class={classes.chipIconFallback} />
       </span>
       {plugin.name}
     </span>

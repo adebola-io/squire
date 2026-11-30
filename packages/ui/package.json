@@ -24,20 +24,19 @@
     "access": "public"
   },
   "scripts": {
-    "build": "node scripts/prepare-dist.mjs && tsc --project tsconfig.build.json && vite build && node scripts/prepare-styles.mjs",
+    "build": "node scripts/prepare-dist.mjs && tsc --project tsconfig.build.json && vite build",
     "watch": "node scripts/watch.mjs",
     "prepack": "pnpm build",
-    "generate:icons": "node scripts/generate-icons.js",
     "typecheck": "tsc --noEmit",
     "lint": "oxlint .",
     "format": "oxfmt . --write",
     "format:check": "oxfmt . --check"
   },
   "dependencies": {
-    "innate-ui": "https://pkg.pr.new/adebola-io/innate-ui@0a4d72a",
-    "retend": "https://pkg.pr.new/resuite/retend/retend@e89f6885",
-    "retend-utils": "https://pkg.pr.new/resuite/retend/retend-utils@e89f6885",
-    "retend-web": "https://pkg.pr.new/resuite/retend/retend-web@e89f6885"
+    "innate-ui": "https://pkg.pr.new/adebola-io/innate-ui@e6fdcba",
+    "retend": "https://pkg.pr.new/resuite/retend/retend@f7764b6",
+    "retend-utils": "https://pkg.pr.new/resuite/retend/retend-utils@f7764b6",
+    "retend-web": "https://pkg.pr.new/resuite/retend/retend-web@f7764b6"
   },
   "devDependencies": {
     "oxfmt": "^0.52.0",

@@ -1,6 +1,7 @@
 import { Button, Loader, ModalHeading } from "squire-ui";
 
 import type { DesktopMcpAuthorization } from "@/platform/desktopClient";
+import { openExternalUrl } from "@/platform/host";
 
 import classes from "./Plugins.module.css";
 
@@ -12,7 +13,7 @@ export function PluginModalMcpAuthorizeStep(props: PluginModalMcpAuthorizeStepPr
   const { authorization } = props;
 
   const openSignIn = () => {
-    window.open(authorization.authorizationUrl, "_blank", "noopener");
+    openExternalUrl(authorization.authorizationUrl);
   };
 
   return (
@@ -21,7 +22,7 @@ export function PluginModalMcpAuthorizeStep(props: PluginModalMcpAuthorizeStepPr
         title="Authorize MCP Server"
         subtitle="This server requires sign-in. Open the sign-in page below. Squire continues when sign-in is complete."
       />
-      <div class={classes.mcpAuthorizePanel} aria-busy="true">
+      <div aria-busy="true" class={classes.mcpAuthorizePanel}>
         <Loader label="Waiting for authorization" />
         <p title="Waiting for authorization">Waiting for authorization…</p>
         <Button variant="outline" type="button" onClick={openSignIn}>

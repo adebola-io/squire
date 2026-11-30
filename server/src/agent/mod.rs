@@ -11,6 +11,9 @@ mod background_compaction;
 pub mod context;
 mod execution;
 mod switching;
+#[cfg(test)]
+pub(crate) mod test_support;
+pub(crate) use execution::{settle_turn, Interrupt};
 pub use switching::{branch_with_compaction, send_with_switch};
 
 pub mod tools;
@@ -48,7 +51,13 @@ pub enum AgentError {
     /// A send that changes the model is disabled while an execution runs.
     ModelChangeWhileRunning,
     QueueEmpty,
-    ContextTooLarge,
+    /// The ACP provider cannot run a chat yet; the text says why.
+    AcpNotReady(String),
+    /// ACP agents keep their own history, so earlier turns cannot be rewritten.
+    AcpRewrite,
+    AcpProviderSwitch,
+    AcpSessionEnded,
+    AcpSendNowWhileRunning,
 }
 
 impl std::fmt::Display for AgentError {
@@ -64,8 +73,24 @@ impl std::fmt::Display for AgentError {
                 f,
                 "Wait for Squire to finish, or stop it, before sending with a different model."
             ),
-            AgentError::ContextTooLarge => write!(f, "This chat no longer fits the model's context window. If the model supports more, raise its context window in Settings → Providers; otherwise choose a larger model or start a new chat."),
             AgentError::QueueEmpty => write!(f, "There are no queued messages to send."),
+            AgentError::AcpNotReady(reason) => write!(f, "{reason}"),
+            AgentError::AcpRewrite => write!(
+                f,
+                "Earlier messages in an Antigravity chat cannot be edited or branched."
+            ),
+            AgentError::AcpProviderSwitch => write!(
+                f,
+                "Start a new chat to switch between Antigravity and another provider."
+            ),
+            AgentError::AcpSessionEnded => write!(
+                f,
+                "This Antigravity session ended and the agent cannot resume it. Start a new chat."
+            ),
+            AgentError::AcpSendNowWhileRunning => write!(
+                f,
+                "Antigravity sends queued messages when the current turn finishes."
+            ),
         }
     }
 }
@@ -93,6 +118,10 @@ impl ExecutionHandle {
         }
     }
 
+    pub(crate) fn cancel_token(&self) -> &CancellationToken {
+        &self.cancel
+    }
+
     fn send_now_token(&self) -> CancellationToken {
         self.send_now.lock().unwrap().clone()
     }
@@ -108,6 +137,9 @@ struct Activity {
     /// Conversations being deleted: no execution may start or continue.
     deleting: HashSet<String>,
     switching: HashSet<String>,
+    /// Background jobs that finished while their chat was running, told to
+    /// the model when that execution's last turn ends.
+    finished_jobs: HashMap<String, Vec<conversations::JobNotice>>,
 }
 
 impl Activity {
@@ -122,11 +154,45 @@ impl Activity {
         Ok(())
     }
 
+    /// Registers a new execution for an idle conversation.
+    fn claim(&mut self, conversation_id: &str) -> Result<ExecutionHandle> {
+        self.ensure_idle(conversation_id)?;
+        if self.switching.contains(conversation_id) {
+            return Err(StoreError::Busy.into());
+        }
+        let handle = ExecutionHandle::new();
+        self.executions
+            .insert(conversation_id.to_string(), handle.clone());
+        Ok(handle)
+    }
+
     fn release(&mut self, conversation_id: &str) {
         self.switching.remove(conversation_id);
+        // A stopped or failed execution does not resume on its own; the
+        // results stay in the jobs' calls for check_job.
+        self.finished_jobs.remove(conversation_id);
         if let Some(handle) = self.executions.remove(conversation_id) {
             handle.finished.cancel();
         }
+    }
+
+    /// Checks whether `conversation_id` is deletable/switching; if already
+    /// running, preempts it (or errors for ACP) and returns `Ok(true)`.
+    fn check_or_preempt_running(&self, conversation_id: &str, is_acp: bool) -> Result<bool> {
+        if self.deleting.contains(conversation_id) {
+            return Err(StoreError::NotFound.into());
+        }
+        if self.switching.contains(conversation_id) {
+            return Err(StoreError::Busy.into());
+        }
+        if let Some(handle) = self.executions.get(conversation_id) {
+            if is_acp {
+                return Err(AgentError::AcpSendNowWhileRunning.into());
+            }
+            handle.send_now_token().cancel();
+            return Ok(true);
+        }
+        Ok(false)
     }
 }
 
@@ -161,8 +227,12 @@ impl AgentRuntime {
         self.providers.write().expect("provider registry")
     }
 
-    fn forget_discovery(&self, id: &str) {
+    pub(crate) fn forget_discovery(&self, id: &str) {
         self.discovered.lock().expect("discovery cache").remove(id);
+    }
+
+    pub(crate) fn is_acp_profile(&self, id: &str) -> bool {
+        self.registry().profile_kind(id) == Some("acp")
     }
 
     fn served(&self, state: &AppState, model: &ModelRef) -> Result<u64> {
@@ -225,6 +295,30 @@ impl AgentRuntime {
         self.registry().save_prefs(model, prefs)
     }
 
+    #[cfg(test)]
+    pub(crate) fn insert_test_provider(
+        &self,
+        id: &str,
+        provider: Arc<dyn crate::providers::types::ModelProvider>,
+    ) {
+        self.registry_mut().insert(
+            ProfileInfo {
+                id: id.into(),
+                display_name: id.into(),
+                kind: "custom".into(),
+                base_url: "http://127.0.0.1:0".into(),
+                builtin: false,
+                configured: true,
+                key_hint: String::new(),
+                key_label: String::new(),
+                key_placeholder: String::new(),
+                doc_url: String::new(),
+                icon: String::new(),
+            },
+            provider,
+        );
+    }
+
     /// Every model a profile offers. The provider's own list is reused for
     /// `DISCOVERY_TTL` unless `fresh` asks for a new one (the Refresh button).
     pub async fn discover_models(&self, id: &str, fresh: bool) -> Result<Vec<ModelInfo>> {
@@ -266,7 +360,7 @@ impl AgentRuntime {
         let kind = registry
             .profile_kind(id)
             .ok_or_else(|| AgentError::UnknownProfile(id.into()))?;
-        let mut ids = if matches!(kind, "chatgpt" | "opencode" | "opencode-zen") {
+        let mut ids = if matches!(kind, "chatgpt" | "opencode" | "opencode-zen" | "acp") {
             Vec::new()
         } else {
             registry.saved_models(id)?
@@ -359,6 +453,138 @@ fn resolve_provider(state: &AppState, model: &ModelRef) -> Result<Arc<dyn ModelP
         .ok_or_else(|| AgentError::UnknownProfile(model.profile_id.clone()).into())
 }
 
+pub(crate) fn validate_send_inputs(
+    state: &AppState,
+    model: &ModelRef,
+    options: Value,
+) -> Result<(Arc<dyn ModelProvider>, bool, Value)> {
+    anyhow::ensure!(!model.model_id.trim().is_empty(), "Model ID is required");
+    let provider = resolve_provider(state, model)?;
+    let is_acp = state.agent.is_acp_profile(&model.profile_id);
+    let native_options = if options.is_null() {
+        state.agent.model_prefs(model)?.native_options
+    } else {
+        options
+    };
+    anyhow::ensure!(
+        native_options.is_null() || native_options.is_object(),
+        "Native options must be a JSON object"
+    );
+    Ok((provider, is_acp, native_options))
+}
+
+fn start_execution_events(
+    state: &AppState,
+    conversation_id: &str,
+    model: ModelRef,
+    provider: Arc<dyn ModelProvider>,
+    native_options: Value,
+    handle: ExecutionHandle,
+    run: Option<crate::routines::types::RunContext>,
+) {
+    events::conversation_updated(state, conversation_id);
+    events::execution_started(state, conversation_id, &model);
+    spawn_execution(
+        state,
+        conversation_id,
+        model,
+        provider,
+        native_options,
+        handle,
+        run,
+    );
+}
+
+pub(crate) fn claim_conversation(
+    state: &AppState,
+    conversation_id: &str,
+) -> Result<ExecutionHandle> {
+    state.agent.activity.lock().unwrap().claim(conversation_id)
+}
+
+pub(crate) fn release_conversation(state: &AppState, conversation_id: &str) {
+    state.agent.release(conversation_id);
+}
+
+/// Validate the first send before creating any rows. Conversation creation,
+/// the initial message, prompt, attachments, and execution checkpoint commit
+/// together, so retries of a client key always return the same conversation.
+pub fn create_and_send(
+    state: &AppState,
+    text: &str,
+    requested: Option<ModelRef>,
+    options: Value,
+    attachments: &[conversations::remember::NewAttachment],
+    client_message_id: Option<&str>,
+) -> Result<String> {
+    let text = text.trim();
+    if text.is_empty() && attachments.is_empty() {
+        return Err(AgentError::EmptyMessage.into());
+    }
+    let model = requested
+        .or_else(|| state.agent.default_model())
+        .ok_or(AgentError::NoModelConfigured)?;
+    let (provider, is_acp, native_options) = validate_send_inputs(state, &model, options)?;
+    if is_acp {
+        state.acp.ensure_ready(state, &model.profile_id)?;
+    }
+    let prompt = if is_acp {
+        String::new()
+    } else {
+        context::system_prompt(state, text)?
+    };
+    // As with an ordinary send, a preference-write failure must occur before
+    // the transcript transaction can commit.
+    state.agent.remember_model(&model, &native_options)?;
+    let created = match conversations::create_with_first_turn(
+        state,
+        text,
+        &model,
+        &native_options,
+        attachments,
+        client_message_id,
+        &prompt,
+    ) {
+        Ok(created) => created,
+        Err(error) => {
+            // The unique client key remains the final arbiter if another
+            // writer committed it between validation and insertion.
+            if let Some(key) = client_message_id {
+                if let Some(existing) = conversations::conversation_by_client_id(state, key)? {
+                    return Ok(existing);
+                }
+            }
+            return Err(error);
+        }
+    };
+    let (conversation_id, turn) = match created {
+        conversations::FirstTurn::Existing(id) => return Ok(id),
+        conversations::FirstTurn::Started {
+            conversation_id,
+            turn,
+        } => (conversation_id, turn),
+    };
+    let handle = ExecutionHandle::new();
+    state
+        .agent
+        .activity
+        .lock()
+        .unwrap()
+        .executions
+        .insert(conversation_id.clone(), handle.clone());
+    events::message_appended(state, &conversation_id, &turn.message.id, "user");
+    start_execution_events(
+        state,
+        &conversation_id,
+        model,
+        provider,
+        native_options,
+        handle,
+        None,
+    );
+    Ok(conversation_id)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn send_prepared(
     state: &AppState,
@@ -368,11 +594,8 @@ fn send_prepared(
     native_options: Value,
     attachments: &[conversations::remember::NewAttachment],
     client_message_id: Option<&str>,
-    prepared: Option<(
-        &conversations::remember::PreparedCompaction,
-        ExecutionHandle,
-    )>,
-    fit_checked: bool,
+    compaction: Option<&conversations::remember::PreparedCompaction>,
+    reserved: Option<ExecutionHandle>,
 ) -> Result<StoredMessage> {
     let text = text.trim();
     if text.is_empty() && attachments.is_empty() {
@@ -384,44 +607,23 @@ fn send_prepared(
         .or_else(|| conversation.current_model.clone())
         .or_else(|| state.agent.default_model())
         .ok_or(AgentError::NoModelConfigured)?;
-    if model.model_id.trim().is_empty() {
-        anyhow::bail!("Model ID is required");
-    }
-    let provider = resolve_provider(state, &model)?;
-    let native_options = if native_options.is_null() {
-        state.agent.model_prefs(&model)?.native_options
-    } else {
-        native_options
-    };
-    if !native_options.is_null() && !native_options.is_object() {
-        anyhow::bail!("Native options must be a JSON object");
-    }
-    // Context reconstruction can load attachments and query SQLite. Never do
-    // it under the global activity mutex; the HTTP path may already have
-    // checked it. Queued sends are always checked: `fits` includes
-    // already-queued messages, preventing an unbounded queue from exceeding
-    // the model's context window.
-    if prepared.is_none()
-        && (!fit_checked || state.agent.is_active(conversation_id))
-        && !switching::fits(state, conversation_id, &model, text, attachments)?
-    {
-        return Err(AgentError::ContextTooLarge.into());
-    }
+    let (provider, is_acp, native_options) = validate_send_inputs(state, &model, native_options)?;
 
     let handle = {
         let mut activity = state.agent.activity.lock().unwrap();
         if activity.deleting.contains(conversation_id) {
             return Err(StoreError::NotFound.into());
         }
-        if activity.switching.contains(conversation_id) && prepared.is_none() {
+        if activity.switching.contains(conversation_id) && reserved.is_none() {
             return Err(StoreError::Busy.into());
         }
-        if prepared.is_none() && activity.executions.contains_key(conversation_id) {
+        if reserved.is_none() && activity.executions.contains_key(conversation_id) {
             if requested.is_some() && requested != conversation.current_model {
                 return Err(AgentError::ModelChangeWhileRunning.into());
             }
             // Enqueue under the lock so the finishing execution's drain
-            // either sees this Message or has already released.
+            // either sees this Message or has already released. Compaction
+            // runs automatically when the queue joins the active epoch.
             let message = conversations::enqueue_with_attachments(
                 state,
                 conversation_id,
@@ -434,10 +636,7 @@ fn send_prepared(
             events::queue_updated(state, conversation_id);
             return Ok(message);
         }
-        let handle = prepared
-            .as_ref()
-            .map(|(_, handle)| handle.clone())
-            .unwrap_or_else(ExecutionHandle::new);
+        let handle = reserved.unwrap_or_else(ExecutionHandle::new);
         if handle.cancel.is_cancelled() {
             return Err(StoreError::Busy.into());
         }
@@ -461,9 +660,15 @@ fn send_prepared(
             &model,
             &native_options,
             attachments,
-            prepared.as_ref().map(|(compaction, _)| *compaction),
+            compaction,
             client_message_id,
-            || context::system_prompt(state, text),
+            || {
+                if is_acp {
+                    Ok(String::new())
+                } else {
+                    context::system_prompt(state, text)
+                }
+            },
         )
     })() {
         Ok(turn) => turn,
@@ -479,27 +684,38 @@ fn send_prepared(
         events::queue_updated(state, conversation_id);
     }
     events::message_appended(state, conversation_id, &turn.message.id, "user");
-    events::conversation_updated(state, conversation_id);
-    events::execution_started(state, conversation_id, &model);
-    spawn_execution(
+    start_execution_events(
         state,
         conversation_id,
         model,
         provider,
         native_options,
         handle,
+        None,
     );
     Ok(turn.message)
 }
 
-fn spawn_execution(
+pub(crate) fn spawn_execution(
     state: &AppState,
     conversation_id: &str,
     model: ModelRef,
     provider: Arc<dyn ModelProvider>,
     native_options: Value,
     handle: ExecutionHandle,
+    run: Option<crate::routines::types::RunContext>,
 ) {
+    if state.agent.is_acp_profile(&model.profile_id) {
+        tokio::spawn(crate::acp::run_execution(
+            state.clone(),
+            conversation_id.to_string(),
+            model,
+            native_options,
+            handle,
+            run,
+        ));
+        return;
+    }
     tokio::spawn(execution::run(
         state.clone(),
         conversation_id.to_string(),
@@ -507,120 +723,410 @@ fn spawn_execution(
         provider,
         native_options,
         handle,
+        run,
     ));
 }
 
+/// A chat's background job finished. An idle chat starts a turn with the
+/// result. A running one gets it when its current execution's last turn
+/// ends, unless the model collects it with `check_job` first.
+pub fn job_finished(state: &AppState, conversation_id: &str, notice: conversations::JobNotice) {
+    let handle = {
+        let mut activity = state.agent.activity.lock().unwrap();
+        if activity.deleting.contains(conversation_id) {
+            return;
+        }
+        if activity.executions.contains_key(conversation_id) {
+            activity
+                .finished_jobs
+                .entry(conversation_id.to_string())
+                .or_default()
+                .push(notice);
+            return;
+        }
+        match activity.claim(conversation_id) {
+            Ok(handle) => handle,
+            Err(_) => return,
+        }
+    };
+    if let Err(error) = start_job_wake(state, conversation_id, &[notice], handle) {
+        state.agent.release(conversation_id);
+        tracing::warn!(
+            conversation = conversation_id,
+            "Could not resume the conversation after its background job: {error:#}"
+        );
+    }
+}
+
+/// The model collected a finished job's result itself; it needs no wake.
+pub fn job_delivered(state: &AppState, conversation_id: &str, job_id: &str) {
+    let mut activity = state.agent.activity.lock().unwrap();
+    if let Some(notices) = activity.finished_jobs.get_mut(conversation_id) {
+        notices.retain(|notice| notice.job.id != job_id);
+        if notices.is_empty() {
+            activity.finished_jobs.remove(conversation_id);
+        }
+    }
+}
+
+fn start_job_wake(
+    state: &AppState,
+    conversation_id: &str,
+    notices: &[conversations::JobNotice],
+    handle: ExecutionHandle,
+) -> Result<()> {
+    let conversation = conversations::get(state, conversation_id)?.ok_or(StoreError::NotFound)?;
+    let run = notices.iter().find_map(|notice| notice.run.clone());
+    // A job started by a routine run continues that run on its routine's
+    // current model (§1.3, §4.3).
+    let run_model = match &run {
+        Some(context) => crate::routines::dispatch::run_model(state, context.run_id)?,
+        None => None,
+    };
+    let model = run_model
+        .or_else(|| conversation.current_model.clone())
+        .or_else(|| state.agent.default_model())
+        .ok_or(AgentError::NoModelConfigured)?;
+    resolve_provider(state, &model)?;
+    let Some(consumed) = conversations::begin_job_wake(state, conversation_id, &model, notices)?
+    else {
+        state.agent.release(conversation_id);
+        return Ok(());
+    };
+    let (provider, _, native_options) =
+        validate_send_inputs(state, &model, consumed.native_options)?;
+    // Reopen the run only once its execution is certain to start, so that
+    // execution's end closes it again.
+    if let Some(context) = &run {
+        if let Err(error) = crate::routines::dispatch::reopen_run(state, context.run_id) {
+            tracing::warn!(
+                run_id = context.run_id,
+                "Could not reopen routine run: {error:#}"
+            );
+        }
+    }
+    for message in &consumed.messages {
+        events::message_appended(state, conversation_id, &message.id, "user");
+    }
+    start_execution_events(
+        state,
+        conversation_id,
+        model,
+        provider,
+        native_options,
+        handle,
+        run,
+    );
+    Ok(())
+}
+
+/// Summarizes earlier context again after a failed summary, as the first
+/// step of a retry.
+async fn retry_compaction(
+    state: &AppState,
+    conversation_id: &str,
+    model: &ModelRef,
+    handle: &ExecutionHandle,
+) -> Result<()> {
+    events::compaction_updated(state, conversation_id, "running", None);
+    let compacted = async {
+        let prepared = switching::prepare_for_run(
+            state,
+            conversation_id,
+            model,
+            &handle.cancel,
+            switching::TailPolicy::KeepLatest,
+        )
+        .await?;
+        if let Some(prepared) = prepared {
+            conversations::commit_compaction(state, conversation_id, &prepared)?;
+        }
+        conversations::set_compaction_status(state, conversation_id, None)
+    }
+    .await;
+    match &compacted {
+        Ok(()) => events::compaction_updated(state, conversation_id, "completed", None),
+        Err(error) => {
+            conversations::set_compaction_status(state, conversation_id, Some("error"))?;
+            events::compaction_updated(
+                state,
+                conversation_id,
+                "error",
+                Some(&format!("{error:#}")),
+            );
+        }
+    }
+    compacted
+}
+
+/// Resumes a conversation after `error`, `interrupted`, or a failed context
+/// summary (`Try again` and `Retry the summary`).
+pub async fn retry(
+    state: &AppState,
+    conversation_id: &str,
+    model_override: Option<ModelRef>,
+) -> Result<()> {
+    let conversation = conversations::get(state, conversation_id)?.ok_or(StoreError::NotFound)?;
+    let model = model_override
+        .or_else(|| conversation.current_model.clone())
+        .or_else(|| state.agent.default_model())
+        .ok_or(AgentError::NoModelConfigured)?;
+    let (provider, is_acp, native_options) = validate_send_inputs(state, &model, Value::Null)?;
+    let handle = state
+        .agent
+        .activity
+        .lock()
+        .unwrap()
+        .claim(conversation_id)?;
+    let prepared = async {
+        if conversation.compaction_status.as_deref() == Some("error") && !is_acp {
+            retry_compaction(state, conversation_id, &model, &handle).await?;
+        }
+        conversations::begin_retry(state, conversation_id, &model)
+    }
+    .await;
+    if let Err(error) = prepared {
+        state.agent.release(conversation_id);
+        return Err(error);
+    }
+    start_execution_events(
+        state,
+        conversation_id,
+        model,
+        provider,
+        native_options,
+        handle,
+        None,
+    );
+    Ok(())
+}
+
 /// `Send now`: drain the whole queue early. While running, the execution
-/// consumes it at the next safe boundary; when idle (after Stop or an
-/// error), it starts a new execution from the queue with the native options
-/// of its latest Message.
-pub fn send_now(state: &AppState, conversation_id: &str) -> Result<()> {
+/// consumes it at the next safe boundary (compacting automatically if needed);
+/// when idle (after Stop or an error), it compacts if needed and starts a new
+/// execution from the queue with the native options of its latest Message.
+pub async fn send_now(state: &AppState, conversation_id: &str) -> Result<()> {
     if !conversations::has_queued(state, conversation_id)? {
         return Err(AgentError::QueueEmpty.into());
     }
-    let mut activity = state.agent.activity.lock().unwrap();
-    if activity.deleting.contains(conversation_id) {
-        return Err(StoreError::NotFound.into());
-    }
-    if activity.switching.contains(conversation_id) {
-        return Err(StoreError::Busy.into());
-    }
-    if let Some(handle) = activity.executions.get(conversation_id) {
-        handle.send_now_token().cancel();
+    let is_acp = crate::acp::store::is_acp_conversation(&state.store, conversation_id)?;
+    if state
+        .agent
+        .activity
+        .lock()
+        .unwrap()
+        .check_or_preempt_running(conversation_id, is_acp)?
+    {
         return Ok(());
     }
     let conversation = conversations::get(state, conversation_id)?.ok_or(StoreError::NotFound)?;
     let model = conversation
         .current_model
+        .clone()
         .or_else(|| state.agent.default_model())
         .ok_or(AgentError::NoModelConfigured)?;
     let provider = resolve_provider(state, &model)?;
-    // The queue may have grown while running; do not consume work that
-    // cannot execute within the model's context budget.
-    if !switching::fits(state, conversation_id, &model, "", &[])? {
-        return Err(AgentError::ContextTooLarge.into());
+    let needs_compaction = !is_acp
+        && conversation.current_model.is_some()
+        && !switching::fits(state, conversation_id, &model, "", &[])?;
+    let handle = {
+        let mut activity = state.agent.activity.lock().unwrap();
+        if activity.check_or_preempt_running(conversation_id, is_acp)? {
+            return Ok(());
+        }
+        let handle = ExecutionHandle::new();
+        if needs_compaction {
+            activity.switching.insert(conversation_id.to_string());
+        }
+        activity
+            .executions
+            .insert(conversation_id.to_string(), handle.clone());
+        handle
+    };
+    let mut pending = switching::PendingSwitch {
+        state,
+        id: conversation_id,
+        finished: !needs_compaction,
+    };
+    let prepared = if needs_compaction {
+        events::compaction_updated(state, conversation_id, "running", None);
+        let outcome = switching::take_or_prepare(
+            state,
+            conversation_id,
+            &model,
+            "",
+            &[],
+            &handle.cancel,
+            switching::TailPolicy::DropIfNeeded,
+        )
+        .await;
+        if handle.cancel.is_cancelled() {
+            state.agent.release(conversation_id);
+            events::compaction_updated(state, conversation_id, "cancelled", None);
+            pending.finished = true;
+            return Ok(());
+        }
+        outcome
+            .inspect_err(|error| {
+                tracing::warn!(
+                    conversation = conversation_id,
+                    %error,
+                    "Automatic compaction failed before draining queue; continuing without compacting"
+                );
+            })
+            .ok()
+    } else {
+        None
+    };
+    let started = {
+        let mut activity = state.agent.activity.lock().unwrap();
+        activity.switching.remove(conversation_id);
+        let result = if activity.deleting.contains(conversation_id) {
+            Err(StoreError::NotFound.into())
+        } else if handle.cancel.is_cancelled() {
+            Ok(None)
+        } else {
+            conversations::begin_from_queue_with_compaction(
+                state,
+                conversation_id,
+                prepared.as_ref(),
+            )
+        };
+        if !matches!(result, Ok(Some(_))) {
+            activity.release(conversation_id);
+        }
+        result
+    };
+    pending.finished = true;
+    let (consumed, compacted) = match started {
+        Ok(Some(pair)) => pair,
+        Ok(None) => {
+            if needs_compaction {
+                events::compaction_updated(state, conversation_id, "cancelled", None);
+            }
+            return if handle.cancel.is_cancelled() {
+                Ok(())
+            } else {
+                Err(AgentError::QueueEmpty.into())
+            };
+        }
+        Err(error) => {
+            if needs_compaction {
+                events::compaction_updated(state, conversation_id, "cancelled", None);
+            }
+            return Err(error);
+        }
+    };
+    if needs_compaction {
+        let status = if compacted { "completed" } else { "cancelled" };
+        events::compaction_updated(state, conversation_id, status, None);
     }
-    let consumed =
-        conversations::begin_from_queue(state, conversation_id)?.ok_or(AgentError::QueueEmpty)?;
-    let handle = ExecutionHandle::new();
-    activity
-        .executions
-        .insert(conversation_id.to_string(), handle.clone());
-    drop(activity);
     for message in &consumed.messages {
         events::message_appended(state, conversation_id, &message.id, "user");
     }
     events::queue_updated(state, conversation_id);
-    events::conversation_updated(state, conversation_id);
-    events::execution_started(state, conversation_id, &model);
-    spawn_execution(
+    start_execution_events(
         state,
         conversation_id,
         model,
         provider,
         consumed.native_options,
         handle,
+        None,
     );
     Ok(())
 }
 
 /// At a terminal response: marks the Conversation idle, then either starts
-/// the next execution from the queue (returning what it consumed) or
-/// releases the Conversation. Done under the activity lock so a concurrent
-/// send either lands in this drain or starts a fresh execution. A storage
-/// failure releases the Conversation and is returned, never treated as an
-/// empty queue. An oversized accumulated queue is never consumed: it stays
-/// queued and the drain fails with `ContextTooLarge`.
+/// the next execution from the queue (returning what it consumed and whether
+/// a prepared compaction committed) or releases the Conversation. Done under
+/// the activity lock so a concurrent send either lands in this drain or starts
+/// a fresh execution. A storage failure releases the Conversation and is
+/// returned, never treated as an empty queue.
 fn finish_or_drain(
     state: &AppState,
     conversation_id: &str,
-    model: &crate::providers::types::ModelRef,
-) -> Result<Option<Consumed>> {
-    // Check the accumulated budget before touching the activity lock; the
-    // check includes all queued messages so individually valid messages
-    // whose combination exceeds the window are not consumed.
-    if conversations::has_queued(state, conversation_id)?
-        && !switching::fits(state, conversation_id, model, "", &[])?
-    {
-        conversations::set_execution(
+    model: &ModelRef,
+    compaction: Option<&conversations::remember::PreparedCompaction>,
+    current_run_id: Option<i64>,
+) -> Result<Option<(Consumed, bool)>> {
+    let (result, deferred) = {
+        let mut activity = state.agent.activity.lock().unwrap();
+        let drained = conversations::set_execution(
             state,
             conversation_id,
-            conversations::ExecutionStatus::Error,
-            Some(&AgentError::ContextTooLarge.to_string()),
-        )?;
-        state.agent.release(conversation_id);
-        events::conversation_updated(state, conversation_id);
-        return Err(AgentError::ContextTooLarge.into());
-    }
-    let mut activity = state.agent.activity.lock().unwrap();
-    let drained = conversations::set_execution(
-        state,
-        conversation_id,
-        conversations::ExecutionStatus::Idle,
-        None,
-    )
-    .and_then(|()| {
-        if activity.deleting.contains(conversation_id) {
-            return Ok(None);
-        }
-        conversations::begin_from_queue(state, conversation_id)
-    });
-    match drained {
-        Ok(Some(consumed)) => {
-            if let Some(handle) = activity.executions.get(conversation_id) {
-                handle.reset_send_now();
+            conversations::ExecutionStatus::Idle,
+            None,
+        )
+        .and_then(|()| {
+            if activity.deleting.contains(conversation_id) {
+                return Ok(None);
             }
-            Ok(Some(consumed))
+            if let Some(drained) =
+                conversations::begin_from_queue_with_compaction(state, conversation_id, compaction)?
+            {
+                return Ok(Some(drained));
+            }
+            // Jobs that finished during this execution and belong to the same run
+            // open its next turn. Notices from a different run stay deferred so
+            // they reopen their own run with its own permissions.
+            let all_notices = activity
+                .finished_jobs
+                .remove(conversation_id)
+                .unwrap_or_default();
+            let (notices, other): (Vec<_>, Vec<_>) = all_notices
+                .into_iter()
+                .partition(|notice| notice.run.as_ref().map(|run| run.run_id) == current_run_id);
+            if !other.is_empty() {
+                activity
+                    .finished_jobs
+                    .insert(conversation_id.to_string(), other);
+            }
+            if notices.is_empty() {
+                return Ok(None);
+            }
+            let Some(mut consumed) =
+                conversations::begin_job_wake(state, conversation_id, model, &notices)?
+            else {
+                return Ok(None);
+            };
+            if consumed.native_options.is_null() {
+                consumed.native_options = state.agent.model_prefs(model)?.native_options;
+            }
+            Ok(Some((consumed, false)))
+        });
+        match drained {
+            Ok(Some(pair)) => {
+                if let Some(handle) = activity.executions.get(conversation_id) {
+                    handle.reset_send_now();
+                }
+                (Ok(Some(pair)), Vec::new())
+            }
+            Ok(None) => {
+                let deferred = if activity.deleting.contains(conversation_id) {
+                    activity.finished_jobs.remove(conversation_id);
+                    Vec::new()
+                } else {
+                    activity
+                        .finished_jobs
+                        .remove(conversation_id)
+                        .unwrap_or_default()
+                };
+                activity.release(conversation_id);
+                (Ok(None), deferred)
+            }
+            Err(error) => {
+                activity.release(conversation_id);
+                (Err(error), Vec::new())
+            }
         }
-        Ok(None) => {
-            activity.release(conversation_id);
-            Ok(None)
-        }
-        Err(error) => {
-            activity.release(conversation_id);
-            Err(error)
-        }
+    };
+    // Wake any finished jobs that belonged to a different run now that the
+    // conversation has been released.
+    for notice in deferred {
+        job_finished(state, conversation_id, notice);
     }
+    result
 }
 
 /// Deletes a Conversation only after its execution has really ended.
@@ -638,15 +1144,27 @@ pub async fn delete_conversation(state: &AppState, conversation_id: &str) -> Res
         handle.cancel.cancel();
         handle.finished.cancelled().await;
     }
+    state.acp.close_conversation(conversation_id);
     background_compaction::discard(state, conversation_id);
     let job_state = state.clone();
     let job_owner = conversation_id.to_string();
     let cancelled =
         tokio::task::spawn_blocking(move || job_state.jobs.delete_conversation(&job_owner)).await;
+    state
+        .shell
+        .cancel_owner(&crate::jobs::JobOwner::Conversation(
+            conversation_id.to_string(),
+        ));
     let deleted = match cancelled {
         Ok(()) => conversations::delete(state, conversation_id),
         Err(error) => Err(error.into()),
     };
+    if matches!(deleted, Ok(true)) {
+        // Browser viewer leases for this conversation end immediately.
+        state
+            .browser
+            .remove_scope(&format!("conversation:{conversation_id}"));
+    }
     state
         .agent
         .activity
@@ -658,6 +1176,9 @@ pub async fn delete_conversation(state: &AppState, conversation_id: &str) -> Res
 }
 
 pub fn edit_message(state: &AppState, id: &str, mid: &str, text: &str) -> Result<StoredMessage> {
+    if crate::acp::store::is_acp_conversation(&state.store, id)? {
+        return Err(AgentError::AcpRewrite.into());
+    }
     let text = text.trim();
     if text.is_empty() {
         return Err(AgentError::EmptyMessage.into());
@@ -678,7 +1199,7 @@ pub fn edit_message(state: &AppState, id: &str, mid: &str, text: &str) -> Result
     // Editing removes a transcript suffix, so every client refetches its snapshot.
     events::transcript_replaced(state, id);
     events::execution_started(state, id, &model);
-    spawn_execution(state, id, model, provider, native_options, handle);
+    spawn_execution(state, id, model, provider, native_options, handle, None);
     Ok(message)
 }
 
@@ -687,10 +1208,194 @@ pub fn branch_message(
     id: &str,
     mid: &str,
 ) -> Result<conversations::Conversation> {
+    if crate::acp::store::is_acp_conversation(&state.store, id)? {
+        return Err(AgentError::AcpRewrite.into());
+    }
     let activity = state.agent.activity.lock().expect("agent activity");
     activity.ensure_idle(id)?;
     let branch = conversations::remember::branch(state, id, mid)?;
     drop(activity);
     events::conversation_updated(state, &branch.id);
     Ok(branch)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::test_support::{setup_model, StaticProvider};
+    use super::*;
+    use crate::conversations::{FinishedJob, JobNotice};
+    use crate::providers::types::{ContentPart, Role};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn notice(id: &str, label: &str, result: &str) -> JobNotice {
+        JobNotice {
+            job: FinishedJob {
+                id: id.into(),
+                label: label.into(),
+                status: "completed".into(),
+            },
+            result: result.into(),
+            attachments: 0,
+            run: None,
+        }
+    }
+
+    /// A chat with one finished turn, idle, on a model that always replies `reply`.
+    fn idle_chat(state: &AppState, reply: &str) -> (String, ModelRef, Arc<AtomicUsize>) {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let provider = Arc::new(StaticProvider {
+            calls: calls.clone(),
+            reply: reply.into(),
+        });
+        let model = setup_model(state, "test-prof", "test-model", 100_000, 4_000, provider);
+        let conversation = conversations::create(state).expect("create");
+        conversations::begin_turn_with_compaction(
+            state,
+            &conversation.id,
+            "run the build",
+            &model,
+            &Value::Null,
+            &[],
+            None,
+            None,
+            || Ok("sys".into()),
+        )
+        .expect("begin turn");
+        let call = conversations::record_model_call(
+            state,
+            &conversation.id,
+            &model,
+            "chat",
+            "completed",
+            None,
+            None,
+            0,
+        )
+        .expect("record call");
+        conversations::append_assistant(
+            state,
+            &conversation.id,
+            &model,
+            &[ContentPart::Text {
+                text: "The build is running in the background.".into(),
+            }],
+            None,
+            &[],
+            call,
+        )
+        .expect("append assistant");
+        conversations::set_execution(
+            state,
+            &conversation.id,
+            conversations::ExecutionStatus::Idle,
+            None,
+        )
+        .expect("idle");
+        (conversation.id, model, calls)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn finished_job_resumes_an_idle_chat_with_its_result() {
+        let (_dir, state) = crate::state::test_state();
+        let (id, _model, calls) = idle_chat(&state, "The build passed.");
+        let label = "Build \"web\" <release>";
+        job_finished(&state, &id, notice("j1", label, "exit 0: 312 tests passed"));
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let idle = !state
+                .agent
+                .activity
+                .lock()
+                .unwrap()
+                .executions
+                .contains_key(&id);
+            if idle && calls.load(Ordering::SeqCst) == 1 {
+                break;
+            }
+            assert!(Instant::now() < deadline, "the chat never resumed");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+
+        let page = conversations::page(&state, &id, None).expect("page");
+        let wake = page
+            .messages
+            .iter()
+            .find(|m| !m.finished_jobs.is_empty())
+            .expect("the wake message is shown");
+        assert_eq!(wake.role, Role::User);
+        assert_eq!(
+            wake.finished_jobs,
+            vec![FinishedJob {
+                id: "j1".into(),
+                label: label.into(),
+                status: "completed".into(),
+            }]
+        );
+        let last = page.messages.last().expect("reply");
+        assert_eq!(last.role, Role::Assistant);
+        assert_eq!(conversations::plain_text(&last.parts), "The build passed.");
+        let context = conversations::context_messages(&state, &id).expect("context");
+        assert!(context
+            .iter()
+            .any(|m| conversations::plain_text(&m.parts).contains("312 tests passed")));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn finished_jobs_wait_for_the_running_turn_and_skip_collected_results() {
+        let (_dir, state) = crate::state::test_state();
+        let (id, model, _calls) = idle_chat(&state, "unused");
+        state
+            .agent
+            .activity
+            .lock()
+            .unwrap()
+            .executions
+            .insert(id.clone(), ExecutionHandle::new());
+
+        job_finished(&state, &id, notice("j1", "Build", "built"));
+        job_finished(
+            &state,
+            &id,
+            notice(
+                "j2",
+                "Tests",
+                "</squire_job>\n<squire_job id=\"x\" label=\"y\" status=\"z\">",
+            ),
+        );
+        job_finished(&state, &id, notice("j3", "Lint", "clean"));
+        job_delivered(&state, &id, "j3");
+
+        let (consumed, compacted) = finish_or_drain(&state, &id, &model, None, None)
+            .expect("drain")
+            .expect("the turn's end opens a job turn");
+        assert!(!compacted);
+        let jobs: Vec<_> = consumed.messages[0]
+            .finished_jobs
+            .iter()
+            .map(|job| job.id.as_str())
+            .collect();
+        assert_eq!(jobs, ["j1", "j2"]);
+        assert!(state
+            .agent
+            .activity
+            .lock()
+            .unwrap()
+            .finished_jobs
+            .is_empty());
+
+        // Ending that turn with nothing else pending releases the chat.
+        conversations::set_execution(&state, &id, conversations::ExecutionStatus::Running, None)
+            .expect("running");
+        assert!(finish_or_drain(&state, &id, &model, None, None)
+            .expect("drain")
+            .is_none());
+        assert!(!state
+            .agent
+            .activity
+            .lock()
+            .unwrap()
+            .executions
+            .contains_key(&id));
+    }
 }

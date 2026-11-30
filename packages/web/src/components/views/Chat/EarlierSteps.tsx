@@ -20,7 +20,7 @@ export function EarlierSteps(props: EarlierStepsProps) {
 
   return (
     <li class={classes.earlier}>
-      <button type="button" class={classes.earlierButton} disabled={loading} onClick={onShow}>
+      <button type="button" disabled={loading} class={classes.earlierButton} onClick={onShow}>
         {label}
       </button>
     </li>

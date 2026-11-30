@@ -31,7 +31,7 @@ function GroupChip(props: GroupChipProps) {
     search.set("");
   };
   return (
-    <button type="button" class={classes.marketplaceGroup} aria-pressed={pressed} onClick={select}>
+    <button type="button" aria-pressed={pressed} class={classes.marketplaceGroup} onClick={select}>
       {option.name}
     </button>
   );
@@ -42,7 +42,7 @@ export function MarketplaceGroupFilter(props: MarketplaceGroupFilterProps) {
   const { options, activeGroup } = props;
   return (
     <FadeScroll direction="horizontal" class={classes.marketplaceGroupScroll}>
-      <div class={classes.marketplaceGroups} role="group" aria-label="Plugin groups">
+      <div role="group" aria-label="Plugin groups" class={classes.marketplaceGroups}>
         {For(
           options,
           (option) => (

@@ -1,9 +1,10 @@
 //! Builds the frozen system prompt and model requests (plan 008).
 //!
-//! The behavioural core lives in `prompts/system.md` and
-//! `prompts/rich-markdown.md`, embedded at compile time. The environment
-//! sections below (OS, workspace trees, skills, plugins) are captured at
-//! the start of a Conversation and frozen for prompt caching.
+//! Squire's voice lives in `prompts/system.md` and `prompts/rich-markdown.md`,
+//! embedded at compile time and shared with ACP chats; `prompts/native.md` holds
+//! what only Squire's own chats get. The environment sections below (OS,
+//! workspace trees, skills, plugins) are captured at the start of a
+//! Conversation and frozen for prompt caching.
 //! Paths in the tree are hints, never authorization:
 //! native tools check the live roots at dispatch.
 
@@ -18,12 +19,15 @@ use crate::{
 use anyhow::{Context, Result};
 use serde_json::Value;
 
-/// Behavioural core: the general-purpose system prompt and rich presentation guidance.
-const STATIC_CORE: &str = concat!(
+/// Squire's voice and presentation rules, shared with ACP chats.
+const SHARED_BEHAVIOUR: &str = concat!(
     include_str!("../../../prompts/system.md"),
     "\n\n",
     include_str!("../../../prompts/rich-markdown.md")
 );
+
+/// Instructions for Squire's own chats; an ACP agent never sees this file.
+const NATIVE_INSTRUCTIONS: &str = include_str!("../../../prompts/native.md");
 
 /// Builds the prompt that gets frozen into the Conversation. Failing to read
 /// roots or skills is an error, never an empty list: a transient failure
@@ -44,14 +48,15 @@ pub fn system_prompt(state: &AppState, initial_task: &str) -> Result<String> {
         plugin_list
     };
     let relevant_actions = plugins::initial_actions_text(&suggested_actions);
+    let preferences = crate::personalization::prompt_section_from_store(&state.store)
+        .map(|section| format!("\n\n{section}"))
+        .unwrap_or_default();
     let mut prompt = format!(
-        "{STATIC_CORE}\n\n\
+        "{SHARED_BEHAVIOUR}\n\n{NATIVE_INSTRUCTIONS}{preferences}\n\n\
          Workspace trees (three levels; common generated folders omitted; large folders shortened):\n{roots}\n\n\
          Skills (expand with use_skills):\n{skills}\n\n\
          Plugins available to Squire:\n{plugin_list}\n\n\
-         Squire finds plugin actions through search_actions and calls them using use_action \
-         with a discovered `plugin.action` and its arguments.The user's goal can be achieved by combining \
-         actions in one way or another.",
+         Run and discover Plugin Actions via `squire action` in `shell` (see the `shell` tool description).",
     );
     if !relevant_actions.is_empty() {
         prompt.push_str("\n\n");

@@ -6,6 +6,7 @@ import type { DesktopPluginPreview, DesktopPluginPreviewIcons } from "@/platform
 import { useColorScheme } from "@/scopes/ColorSchemeScope";
 import { pluralize } from "@/utils/misc";
 
+import type { SecretDraftStore } from "./PluginModalDrafts";
 import { PluginSecretField } from "./PluginSecretField";
 
 import classes from "./Plugins.module.css";
@@ -17,10 +18,15 @@ export interface PluginWithSecrets {
 
 interface PluginSecretSetupProps {
   plugins: AsyncCell<PluginWithSecrets[]>;
+  secrets: SecretDraftStore;
 }
 
-function PluginSecretGroup(props: PluginWithSecrets) {
-  const { iconDataUrls, plugin } = props;
+interface PluginSecretGroupProps extends PluginWithSecrets {
+  secrets: SecretDraftStore;
+}
+
+function PluginSecretGroup(props: PluginSecretGroupProps) {
+  const { iconDataUrls, plugin, secrets } = props;
   const colorScheme = useColorScheme();
   const collapsed = Cell.source(false);
   const iconDataUrl = Cell.derived(() => iconDataUrls?.[colorScheme.get()] ?? null);
@@ -32,11 +38,11 @@ function PluginSecretGroup(props: PluginWithSecrets) {
   };
 
   return (
-    <li class={classes.pluginSecretGroup} data-collapsed={collapsed}>
+    <li data-collapsed={collapsed} class={classes.pluginSecretGroup}>
       <button
-        class={classes.pluginSecretHeader}
         type="button"
         title={toggleTitle}
+        class={classes.pluginSecretHeader}
         onClick={toggleCollapsed}
       >
         <div
@@ -44,11 +50,11 @@ function PluginSecretGroup(props: PluginWithSecrets) {
           style={{ "--plugin-theme-color": plugin.themeColor }}
         >
           {If(iconDataUrl, (src) => (
-            <img class={classes.pluginPreviewIconImage} src={src} alt="" />
+            <img src={src} alt="" class={classes.pluginPreviewIconImage} />
           ))}
         </div>
         <span>
-          <span class={classes.pluginSecretName} title={plugin.name}>
+          <span title={plugin.name} class={classes.pluginSecretName}>
             {plugin.name}
           </span>
           <span class={classes.pluginSecretCount}>
@@ -59,9 +65,16 @@ function PluginSecretGroup(props: PluginWithSecrets) {
       </button>
       {If(expanded, () => (
         <div class={classes.pluginSecretFields}>
-          {For(plugin.secrets, (secret) => (
-            <PluginSecretField pluginId={plugin.id} secret={secret} />
-          ))}
+          {For(plugin.secrets, (secret) => {
+            const value = secrets.cellFor(plugin.id, secret.name);
+            return (
+              <PluginSecretField
+                secret={secret}
+                value={value}
+                onValueChange={(next) => value.set(next)}
+              />
+            );
+          })}
         </div>
       ))}
     </li>
@@ -69,13 +82,13 @@ function PluginSecretGroup(props: PluginWithSecrets) {
 }
 
 export function PluginSecretSetup(props: PluginSecretSetupProps) {
-  const { plugins } = props;
+  const { plugins, secrets } = props;
 
   return If(plugins, (plugins) => (
     <FadeScroll class={classes.pluginSecretListScroll}>
       <ul class={classes.pluginSecretList}>
         {For(plugins, ({ iconDataUrls, plugin }) => (
-          <PluginSecretGroup iconDataUrls={iconDataUrls} plugin={plugin} />
+          <PluginSecretGroup iconDataUrls={iconDataUrls} plugin={plugin} secrets={secrets} />
         ))}
       </ul>
     </FadeScroll>

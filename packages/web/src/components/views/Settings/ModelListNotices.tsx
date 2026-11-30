@@ -1,5 +1,5 @@
-import { Cell, If, type SourceCell } from "retend";
-import { Button } from "squire-ui";
+import { Cell, If } from "retend";
+import { Button, Field } from "squire-ui";
 
 import { useLiveValue } from "@/utils/fieldValue";
 
@@ -33,17 +33,18 @@ export function CustomModelForm(props: CustomModelFormProps) {
   return If(open, () => {
     return (
       <form class={classes.customModel} onSubmit--prevent={submit}>
-        <label class={classes.field}>
-          <span class={classes.fieldLabel}>Model ID</span>
+        <Field id="custom-model-id" class={classes.field}>
+          <Field.Label class={classes.fieldLabel}>Model ID</Field.Label>
           <input
             ref={customRef}
-            class={classes.input}
+            id="custom-model-id-control"
             value={customId}
             placeholder="e.g. provider/model-name"
+            class={classes.input}
             onInput={setId}
           />
-        </label>
-        <Button type="submit" variant="outline" class={classes.quietButton} disabled={disabled}>
+        </Field>
+        <Button type="submit" variant="outline" disabled={disabled} class={classes.quietButton}>
           Set up
         </Button>
       </form>
@@ -55,17 +56,14 @@ interface ModelListEmptyProps {
   noModels: Cell<boolean>;
   noMatches: Cell<boolean>;
   searchTerm: Cell<string>;
-  showCustom: SourceCell<boolean>;
+  onOpenCustom: () => void;
   onUseSearch: () => void;
   onClearSearch: () => void;
 }
 
 /** Empty and filtered-empty states with setup and search actions. */
 export function ModelListEmpty(props: ModelListEmptyProps) {
-  const { noModels, noMatches, searchTerm, showCustom, onUseSearch, onClearSearch } = props;
-  const openCustom = () => {
-    showCustom.set(true);
-  };
+  const { noModels, noMatches, searchTerm, onOpenCustom, onUseSearch, onClearSearch } = props;
 
   return (
     <>
@@ -73,7 +71,7 @@ export function ModelListEmpty(props: ModelListEmptyProps) {
         return (
           <div class={classes.emptyRow}>
             <p class={classes.status}>This provider listed no models.</p>
-            <Button variant="outline" class={classes.quietButton} onClick={openCustom}>
+            <Button variant="outline" class={classes.quietButton} onClick={onOpenCustom}>
               Set up a model by ID
             </Button>
           </div>
@@ -82,7 +80,7 @@ export function ModelListEmpty(props: ModelListEmptyProps) {
       {If(noMatches, () => {
         return (
           <div class={classes.emptyRow}>
-            <p class={classes.status} title={searchTerm}>
+            <p title={searchTerm} class={classes.status}>
               No models match “{searchTerm}”.
             </p>
             <Button variant="outline" class={classes.quietButton} onClick={onUseSearch}>

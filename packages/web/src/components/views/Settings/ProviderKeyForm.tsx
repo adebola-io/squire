@@ -1,11 +1,13 @@
 import { type AsyncCell, Cell, If } from "retend";
 import { Button, Icon } from "squire-ui";
 
+import { ErrorToast } from "@/components/ui/ErrorToast";
 import { updateProvider } from "@/platform/desktopClient";
 import type { DesktopProviderProfile } from "@/platform/desktopClient";
-import { useChat } from "@/scopes/ChatScope";
 import { useLiveValue } from "@/utils/fieldValue";
 import { useSecretVisibility } from "@/utils/secretField";
+
+import { useSettings } from "./SettingsScope";
 
 import classes from "./Providers.module.css";
 
@@ -26,25 +28,19 @@ function KeyStatus(props: KeyStatusProps) {
       <span class={classes.keyLabel}>{label}</span>
       {If(savedKey, (text) => {
         return (
-          <span class={classes.keySavedHint} title={text}>
+          <span title={text} class={classes.keySavedHint}>
             <Icon name="padlock" aria-hidden="true" />
             {text}
           </span>
         );
       })}
-      <span class={classes.keyHint} title={hint}>
+      <span title={hint} class={classes.keyHint}>
         {hint}
       </span>
-      {If(error, (failure) => {
-        return (
-          <span class={classes.keyError} role="alert" title={failure.message}>
-            {failure.message}
-          </span>
-        );
-      })}
+      <ErrorToast error={error} />
       {If(saved, () => {
         return (
-          <span class={classes.keySaved} role="status">
+          <span role="status" class={classes.keySaved}>
             <Icon name="checkmark" aria-hidden="true" />
             Saved
           </span>
@@ -60,19 +56,21 @@ interface ProviderKeyFormProps {
 
 /** Built-in provider API-key form with visibility and save controls. */
 function useKeyForm(profile: DesktopProviderProfile) {
-  const { refreshProviders, providers } = useChat();
+  const { device, providers, refreshProviders } = useSettings();
   const secret = Cell.source("");
   const visibility = useSecretVisibility();
   const hasSaved = Cell.source(false);
   const task = Cell.task(async () => {
-    await updateProvider(profile.id, {
+    await updateProvider(device.get(), profile.id, {
       displayName: profile.displayName,
       kind: profile.kind,
       baseUrl: profile.baseUrl,
       apiKey: secret.get() || undefined,
     });
-    secret.set("");
-    hasSaved.set(true);
+    Cell.batch(() => {
+      secret.set("");
+      hasSaved.set(true);
+    });
     refreshProviders();
   });
   const saved = Cell.derived(() => {
@@ -135,7 +133,7 @@ export function ProviderKeyForm(props: ProviderKeyFormProps) {
   const { secret, saved, task, visibility } = form;
 
   return (
-    <form class={classes.keyForm} onSubmit--prevent={form.submit} aria-busy={task.pending}>
+    <form aria-busy={task.pending} class={classes.keyForm} onSubmit--prevent={form.submit}>
       <div class={classes.keyRow}>
         <KeyStatus
           label={profile.keyLabel}
@@ -156,14 +154,14 @@ export function ProviderKeyForm(props: ProviderKeyFormProps) {
           />
           <button
             type="button"
-            class={classes.keyToggle}
             title={visibility.label}
             aria-label={visibility.label}
+            class={classes.keyToggle}
             onClick={visibility.toggle}
           >
             <Icon name={visibility.icon} aria-hidden="true" />
           </button>
-          <Button type="submit" class={classes.keySave} disabled={form.saveDisabled}>
+          <Button type="submit" disabled={form.saveDisabled} class={classes.keySave}>
             {form.saveLabel}
           </Button>
         </div>

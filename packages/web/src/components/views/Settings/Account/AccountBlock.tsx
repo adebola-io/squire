@@ -19,13 +19,13 @@ interface AccountBlockProps {
 export function AccountBlock(props: AccountBlockProps) {
   const { tone, headline, title, detail, actions, busy = false } = props;
   return (
-    <div class={classes.block} aria-busy={busy}>
-      <h2 class={classes.headline} title={title}>
+    <div aria-busy={busy} class={classes.block}>
+      <h2 title={title} class={classes.headline}>
         {headline}
       </h2>
       <div class={classes.detail}>
-        <span class={classes.dotLine} aria-hidden="true">
-          <span class={classes.dot} data-tone={tone} />
+        <span aria-hidden="true" class={classes.dotLine}>
+          <span data-tone={tone} class={classes.dot} />
         </span>
         <p class={classes.detailText}>{detail}</p>
       </div>

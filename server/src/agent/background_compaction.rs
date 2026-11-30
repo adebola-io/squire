@@ -75,8 +75,16 @@ pub(super) fn schedule(state: &AppState, id: &str, model: &ModelRef, estimated: 
     let cancel = CancellationToken::new();
     let task_cancel = cancel.clone();
     let task = tokio::spawn(async move {
-        let result =
-            switching::prepare(&state_clone, &id_owned, &task_model, "", &[], &task_cancel).await;
+        let result = switching::prepare(
+            &state_clone,
+            &id_owned,
+            &task_model,
+            "",
+            &[],
+            &task_cancel,
+            switching::TailPolicy::KeepLatest,
+        )
+        .await;
         if result.is_err() {
             // Otherwise the failed attempt would hold the slot, and nothing
             // would be prepared until the conversation's next send.
@@ -156,13 +164,12 @@ pub(super) async fn take(
         // messages stay verbatim if they fit. Edits explicitly discard the
         // cache, and epoch changes fail the check above.
         let metadata = state.agent.metadata(target)?;
-        let tail = conversations::context_since(
+        let tail = conversations::estimate_context(
             state,
             id,
             Some(target),
             metadata.vision,
             prepared.cut_seq,
-            conversations::UnfinishedCalls::Omit,
         )?;
         let available = switching::budget(state, target, text, attachments)?
             .saturating_sub(switching::queued_cost(state, id, metadata.vision)?);

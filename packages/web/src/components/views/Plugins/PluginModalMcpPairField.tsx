@@ -4,19 +4,21 @@ import { Field, Textarea } from "squire-ui";
 
 export interface PairField {
   id: string;
+  value: SourceCell<string>;
   error: SourceCell<string | null>;
   invalid: Cell<boolean>;
   validate: (event: Event) => void;
 }
 
-export function usePairField(id: string): PairField {
+export function usePairField(id: string, value: SourceCell<string>): PairField {
   const error = Cell.source<string | null>(null);
   const invalid = Cell.derived(() => error.get() !== null);
   const validate = (event: Event) => {
     const target = event.currentTarget as HTMLTextAreaElement;
+    value.set(target.value);
     error.set(validatePairs(target.value));
   };
-  return { id, error, invalid, validate };
+  return { id, value, error, invalid, validate };
 }
 
 function validatePairs(value: string): string | null {
@@ -38,16 +40,15 @@ function validatePairs(value: string): string | null {
 interface PairTextareaProps {
   field: PairField;
   label: string;
-  name: string;
   placeholder: string;
 }
 
 export function PairTextarea(props: PairTextareaProps) {
-  const { field, label, name, placeholder } = props;
+  const { field, label, placeholder } = props;
   return (
     <Field id={field.id} invalid={field.invalid}>
       <Field.Label>{label}</Field.Label>
-      <Textarea name={name} rows={3} placeholder={placeholder} onInput={field.validate} />
+      <Textarea value={field.value} rows={3} placeholder={placeholder} onInput={field.validate} />
       {If(field.error, (message) => (
         <Field.ErrorMessage>{message}</Field.ErrorMessage>
       ))}

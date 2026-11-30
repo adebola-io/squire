@@ -1,0 +1,124 @@
+/*
+ * One confirmation for every destructive action: the sheet the task list opens, so a delete reads
+ * the same wherever it is triggered. The chrome mirrors the task sheet — a ruled header with a
+ * close button, the message, then a ruled footer.
+ */
+
+.dialog[data-size] {
+  inline-size: min(calc(100dvw - var(--squire-space-2)), 32rem);
+  padding: 0;
+  border: 1px solid var(--line-highlight);
+  border-radius: var(--squire-round-lg);
+  background: var(--foreground);
+}
+
+.form {
+  display: flex;
+  flex-direction: column;
+  max-block-size: calc(100dvh - var(--squire-space-2));
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--squire-space-2);
+  padding: var(--squire-space-3) var(--squire-space-3) 0;
+}
+
+.title {
+  flex: 1;
+  min-inline-size: 0;
+  overflow: hidden;
+  font: var(--text-heading);
+  line-height: 1.25;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* The close button sits on the header's padding, so pull it back to the title's edge. */
+.close {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  inline-size: var(--squire-click-icon);
+  block-size: var(--squire-click-icon);
+  min-inline-size: 0;
+  min-block-size: 0;
+  margin-inline-end: calc((var(--squire-click-icon) - var(--squire-space-2)) / -2);
+  padding: 0;
+  border-radius: var(--squire-round-md);
+  color: var(--shallow);
+  transition:
+    background-color var(--squire-duration-fast) var(--squire-easing-standard),
+    color var(--squire-duration-fast) var(--squire-easing-standard);
+
+  & svg {
+    inline-size: var(--squire-space-2);
+    block-size: var(--squire-space-2);
+  }
+
+  &:hover:not(:disabled) {
+    background: var(--hover-state);
+    color: var(--base);
+  }
+
+  &:active:not(:disabled) {
+    scale: var(--squire-scale-press-soft);
+  }
+
+  &:disabled {
+    opacity: 0.4;
+  }
+}
+
+.body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--squire-space-3);
+  min-block-size: 0;
+  padding: var(--squire-space-3);
+  overflow-y: auto;
+}
+
+.message {
+  color: var(--shallow);
+  font: var(--text-body);
+  line-height: 1.5;
+  /* The app sets nowrap on everything; the sentence has to wrap. */
+  white-space: normal;
+  text-wrap: wrap;
+}
+
+.foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--squire-space-1);
+  padding: var(--squire-space-2) var(--squire-space-3);
+  border-block-start: 1px solid var(--fainter-stroke);
+}
+
+.button {
+  justify-content: center;
+  gap: var(--squire-space-1);
+  min-block-size: 0;
+  padding: var(--squire-click-pad-block) var(--squire-click-pad-inline);
+  border: 1px solid var(--line-highlight);
+  border-radius: var(--squire-round-md);
+  font: var(--text-body);
+  white-space: nowrap;
+
+  &[data-tone="danger"] {
+    border-color: var(--traffic-red);
+    color: var(--traffic-red);
+  }
+
+  &:hover:not(:disabled) {
+    opacity: 0.88;
+  }
+
+  &:disabled {
+    opacity: 0.4;
+  }
+}

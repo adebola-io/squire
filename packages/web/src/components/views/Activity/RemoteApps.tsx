@@ -20,13 +20,13 @@ export function RemoteApps(props: RemoteAppsProps) {
     <Dialog id={dialogId} open={open} onOpenChange={(next) => open.set(next)}>
       <Dialog.Trigger>
         <button type="button" class={classes.banner}>
-          <span class={classes.iconStack} aria-hidden="true">
+          <span aria-hidden="true" class={classes.iconStack}>
             <span class={classes.stackTile}>
               <Icon name="plus" class={classes.stackIcon} />
             </span>
           </span>
           <span class={classes.bannerTitle}>Connect an app</span>
-          <Icon name="caret" class={classes.bannerCaret} aria-hidden="true" />
+          <Icon name="caret" aria-hidden="true" class={classes.bannerCaret} />
         </button>
       </Dialog.Trigger>
       <Dialog.Content size="large">

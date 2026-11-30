@@ -1,0 +1,6 @@
+.icon {
+  flex: none;
+  inline-size: var(--squire-space-3);
+  block-size: var(--squire-space-3);
+  color: var(--chat-text-muted);
+}

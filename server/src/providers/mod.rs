@@ -61,6 +61,7 @@ pub struct ProviderRegistry {
     profiles: BTreeMap<String, ProfileEntry>,
     default_model: Option<ModelRef>,
     chatgpt: Option<Arc<crate::chatgpt::Manager>>,
+    acp: Option<Arc<crate::acp::AcpRuntime>>,
 }
 
 impl ProviderRegistry {
@@ -90,6 +91,11 @@ impl ProviderRegistry {
                 let mut info = entry.info.clone();
                 if info.kind == "chatgpt" {
                     info.configured = self.chatgpt.as_ref().is_some_and(|auth| auth.configured());
+                } else if info.kind == "acp" {
+                    info.configured = self
+                        .acp
+                        .as_ref()
+                        .is_some_and(|acp| acp.is_configured(&info.id));
                 }
                 info
             })

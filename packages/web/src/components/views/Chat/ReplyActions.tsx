@@ -34,11 +34,11 @@ export function ReplyActions(props: ReplyActionsProps) {
       <CopyButton text={copyText} label="Copy reply" />
       <button
         type="button"
-        class={classes.actionButton}
         disabled={branchDisabled}
-        onClick={branchHere}
         title="Branch into a new chat from this reply"
         aria-label="Branch into a new chat from this reply"
+        class={classes.actionButton}
+        onClick={branchHere}
       >
         <Icon name="branch" aria-hidden="true" />
       </button>

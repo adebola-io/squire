@@ -1,145 +1,90 @@
 import { Cell, If, Switch } from "retend";
-import { Button, Icon } from "squire-ui";
+import { Icon } from "squire-ui";
 
-import { installMarketplaceWasm, updateMarketplaceWasm } from "@/platform/desktopClient";
+import { DeviceMarks } from "@/components/ui/Device/DeviceMarks";
 import type { DesktopMarketplaceEntry } from "@/platform/desktopClient";
+import { LOCAL_DEVICE } from "@/platform/deviceScope";
+import { useDevices } from "@/scopes/DevicesScope";
 import { usePluginState } from "@/scopes/PluginScope";
 
-import { MarketplaceMcpConnect } from "./MarketplaceMcpConnect";
+import { MarketplaceInstallMenu } from "./MarketplaceInstallMenu";
 
 import classes from "./Plugins.module.css";
 
-interface MarketplaceInstallActionProps {
+/** Onboarding and the plugin page install on one computer; this keeps that entry point here. */
+export { MarketplaceInstallAction } from "./MarketplaceInstallAction";
+
+interface MarketplaceCardActionProps {
   entry: DesktopMarketplaceEntry;
-  compact?: boolean;
 }
 
-function useMarketplaceInstall(entry: DesktopMarketplaceEntry) {
-  const { operations } = usePluginState();
-  const mutate = Cell.task(async (kind: "install" | "update") => {
-    await (kind === "update" ? updateMarketplaceWasm : installMarketplaceWasm)(entry);
-  });
-  const latest = Cell.derivedAsync(async (get) =>
-    (await get(operations)).filter((op) => op.integrationId === entry.manifest.id).at(-1),
+/**
+ * The computers a listing is on, beside its name: what the card says about it, not something to
+ * press, so it sits in the card's text rather than with its action.
+ */
+export function MarketplaceCardMarks(props: MarketplaceCardActionProps) {
+  const { entry } = props;
+  const { listings } = usePluginState();
+  const { multiple } = useDevices();
+  const rows = listings(entry);
+  const installed = Cell.derived(() =>
+    rows
+      .get()
+      .filter((row) => row.installed)
+      .map((row) => row.device),
   );
-  /** Patch updates install themselves; only an approval update needs a button. */
-  const pendingUpdate = entry.update?.kind === "approval" ? entry.update : null;
-  const error = Cell.derivedAsync(async (get) => {
-    const taskError = get(mutate.error)?.message;
-    const operation = await get(latest);
-    return taskError ?? (operation?.status === "failed" ? operation.error : null);
-  });
-  const status = Cell.derivedAsync(async (get) => {
-    if (
-      get(mutate.pending) ||
-      ["queued", "running", "cancelling"].includes((await get(latest))?.status ?? "")
-    )
-      return "loading";
-    if ((entry.installation === "not_installed" || entry.update) && (await get(error)))
-      return "failed";
-    if (pendingUpdate) return "update";
-    return entry.installation === "not_installed" ? "available" : "installed";
-  });
-  const busy = entry.installation === "not_installed" ? "Installing…" : "Updating…";
-  const label = Cell.derivedAsync(async (get) => {
-    const failure = await get(error);
-    if (failure) return `Retry ${entry.manifest.name}: ${failure}`;
-    return pendingUpdate
-      ? `Update ${entry.manifest.name} to ${pendingUpdate.version}`
-      : `Install ${entry.manifest.name}`;
-  });
-  const retryKind =
-    entry.installation === "not_installed" ? ("install" as const) : ("update" as const);
-  return { mutate, status, busy, error, label, retryKind };
+  const marked = Cell.derived(() => multiple.get() && installed.get().length > 0);
+  // A mark on a computer with a newer release waiting says so in its tooltip.
+  const notes = Cell.derived(
+    () =>
+      new Map(
+        rows
+          .get()
+          .filter((row) => row.installed && row.update)
+          .map((row) => [row.device, "update available"]),
+      ),
+  );
+  return If(marked, () => <DeviceMarks devices={installed} notes={notes} />);
 }
 
-/** Both discovery cards and detail pages use the same backend operation. */
-export function MarketplaceInstallAction(props: MarketplaceInstallActionProps) {
-  const { entry, compact = false } = props;
-  const { mutate, status, busy, error, label, retryKind } = useMarketplaceInstall(entry);
-  const button = (kind: "install" | "update", retry = false) => {
-    const failed = retry || undefined;
-    const isUpdate = kind === "update";
-    const run = () => void mutate.runWith(kind);
-    const icon = retry ? (
-      <span aria-hidden="true">!</span>
-    ) : isUpdate ? (
-      <Icon name="upload" aria-hidden="true" />
-    ) : (
-      <span class={classes.marketplaceCardPlus} aria-hidden="true">
-        +
-      </span>
-    );
-    const text = retry ? "Retry" : isUpdate ? `Update to ${entry.update?.version}` : "Install";
-    return compact ? (
-      <button
-        class={classes.marketplaceCardAction}
-        type="button"
-        data-failed={failed}
-        title={label}
-        aria-label={label}
-        disabled={mutate.pending}
-        onClick={run}
-      >
-        {icon}
-      </button>
-    ) : (
-      <Button type="button" disabled={mutate.pending} onClick={run}>
-        {text}
-      </Button>
-    );
-  };
+/**
+ * A Discover card's trailing edge: the installed check once this computer has the listing,
+ * otherwise a menu to install it on the computers that lack it.
+ */
+export function MarketplaceCardAction(props: MarketplaceCardActionProps) {
+  const { entry } = props;
+  const { listings } = usePluginState();
+  const rows = listings(entry);
+  const installedLocally = Cell.derived(() =>
+    rows.get().some((row) => row.device === LOCAL_DEVICE && row.ready && row.installed),
+  );
+  // A computer whose catalog has not been read yet is neither installed nor missing.
+  const missing = Cell.derived(() => rows.get().filter((row) => row.ready && !row.installed));
+  const reachable = Cell.derived(() => missing.get().filter((row) => row.online).length);
+  // Several computers cannot share one authorization pop-up, so a batch is only offered for a
+  // Plugin that installs without a hosted sign-in.
+  const batchable = Cell.derived(() => reachable.get() > 1 && entry.manifest.runtime !== "mcp");
+  const action = Cell.derived(() =>
+    installedLocally.get() || reachable.get() === 0 ? "installed" : "available",
+  );
 
   return (
-    <>
-      {Switch(status, {
-        installed: () =>
-          compact ? (
-            <span
-              class={[classes.marketplaceCardAction, classes.marketplaceCardInstalled]}
-              role="status"
-              aria-label={`${entry.manifest.name} installed`}
-              title="Installed"
-            >
-              <Icon name="checkmark" aria-hidden="true" />
-            </span>
-          ) : (
-            <span class={classes.pluginDisabled}>Installed</span>
-          ),
-        loading: () =>
-          compact ? (
-            <span
-              class={classes.marketplaceCardAction}
-              role="status"
-              aria-label={busy}
-              title={busy}
-            >
-              <Icon name="loading" class={classes.marketplaceCardSpinner} aria-hidden="true" />
-            </span>
-          ) : (
-            <span class={classes.pluginDisabled}>{busy}</span>
-          ),
-        update: () => button("update"),
-        failed: () =>
-          entry.manifest.runtime === "mcp" ? (
-            <MarketplaceMcpConnect entry={entry} iconTrigger={compact} retry />
-          ) : (
-            button(retryKind, true)
-          ),
-        available: () =>
-          entry.manifest.runtime === "mcp" ? (
-            <MarketplaceMcpConnect entry={entry} iconTrigger={compact} />
-          ) : (
-            button("install")
-          ),
+    <span class={classes.marketplaceCardTrailing}>
+      {Switch(action, {
+        available: () => (
+          <MarketplaceInstallMenu entry={entry} rows={missing} batchable={batchable} />
+        ),
+        installed: () => (
+          <span
+            role="status"
+            aria-label={`${entry.manifest.name} installed`}
+            title="Installed"
+            class={[classes.marketplaceCardAction, classes.marketplaceCardInstalled]}
+          >
+            <Icon name="checkmark" aria-hidden="true" />
+          </span>
+        ),
       })}
-      {If(!compact, () =>
-        If(error, (message) => (
-          <p class={classes.detailError} role="alert">
-            {message}
-          </p>
-        )),
-      )}
-    </>
+    </span>
   );
 }

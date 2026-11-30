@@ -1,10 +1,18 @@
-import type { SourceCell } from "retend";
+import type { Cell, SourceCell } from "retend";
 
-const MOBILE = "(max-width: 48rem)";
 const EDGE_WIDTH = 36;
 const DRAG_SLOP = 12;
 const FLING_DISTANCE = 40;
 const FLING_VELOCITY = 0.45;
+
+export interface SidebarRuntimeOptions {
+  element: HTMLDialogElement;
+  panel: HTMLElement;
+  sidebarIsOpen: SourceCell<boolean>;
+  isNarrow: Cell<boolean>;
+  prefersReducedMotion: Cell<boolean>;
+  subscribeRoute: (listener: () => void) => () => void;
+}
 
 interface Gesture {
   id: number;
@@ -27,24 +35,38 @@ function findTouch(touches: TouchList, id: number): Touch | undefined {
 }
 
 /** Mount mobile gestures and synchronize the native modal with the shared sidebar cell. */
-export function mountSidebar(
-  element: HTMLDialogElement,
-  sidebarIsOpen: SourceCell<boolean>,
-  subscribeRoute: (listener: () => void) => () => void,
-) {
-  const mobile = window.matchMedia(MOBILE);
-  const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
-  const panel = element.querySelector("aside") as HTMLElement;
+export function mountSidebar(options: SidebarRuntimeOptions) {
+  const { element, panel, sidebarIsOpen, isNarrow, prefersReducedMotion, subscribeRoute } = options;
   let gesture: Gesture | null = null;
+  // Tracks the last open state `sync` handled, so it can tell a real toggle (which animates)
+  // from a sync caused by a layout change (which does not).
+  let wasOpen = sidebarIsOpen.peek();
 
   const clearStyles = () => {
     panel.style.removeProperty("transform");
     element.style.removeProperty("--sidebar-progress");
     delete element.dataset.swiping;
   };
+  // Skip rendering and focusability only when the sidebar is fully closed. Flipping `inert`
+  // here instead would restyle the entire chat list on every toggle, before the animation
+  // starts; `content-visibility` does not inherit and is a one-element change.
+  const setContentHidden = (hidden: boolean) => {
+    if (hidden) {
+      if (!element.hasAttribute("data-sidebar-hidden")) {
+        element.setAttribute("data-sidebar-hidden", "");
+      }
+    } else if (element.hasAttribute("data-sidebar-hidden")) {
+      element.removeAttribute("data-sidebar-hidden");
+    }
+  };
   const finishTransition = () => {
-    if (!mobile.matches || !element.open) return;
-    if (!sidebarIsOpen.get()) element.close();
+    if (sidebarIsOpen.get()) {
+      clearStyles();
+      setContentHidden(false);
+      return;
+    }
+    setContentHidden(true);
+    if (isNarrow.peek() && element.open) element.close();
     clearStyles();
   };
   const onTransitionEnd = (event: TransitionEvent) => {
@@ -67,7 +89,7 @@ export function mountSidebar(
     delete element.dataset.swiping;
     animateTo(open);
     if (sidebarIsOpen.get() !== open) sidebarIsOpen.set(open);
-    if (reducedMotion.matches || Math.abs(progress - Number(open)) < 0.001) {
+    if (prefersReducedMotion.peek() || Math.abs(progress - Number(open)) < 0.001) {
       finishTransition();
     }
   };
@@ -140,7 +162,7 @@ export function mountSidebar(
     else stopTracking();
   };
   const onTouchStart = (event: TouchEvent) => {
-    if (!mobile.matches || gesture || event.touches.length !== 1) return;
+    if (!isNarrow.peek() || gesture || event.touches.length !== 1) return;
     for (const modal of document.querySelectorAll("dialog:modal")) {
       if (modal !== element) return;
     }
@@ -170,24 +192,36 @@ export function mountSidebar(
   };
 
   const sync = () => {
-    if (mobile.matches) {
-      if (sidebarIsOpen.get()) {
+    const open = sidebarIsOpen.get();
+    const toggled = open !== wasOpen;
+    wasOpen = open;
+    if (isNarrow.peek()) {
+      if (open) {
+        setContentHidden(false);
         if (!element.matches(":modal")) {
           if (element.open) element.close();
           element.showModal();
         }
       } else if (element.open && !element.matches(":modal")) {
         element.close();
+        setContentHidden(true);
       } else if (element.open && !gesture?.dragging) {
         animateTo(false);
-        if (reducedMotion.matches) finishTransition();
+        if (prefersReducedMotion.peek() || !toggled) finishTransition();
+      } else if (!gesture?.dragging) {
+        setContentHidden(true);
       }
     } else {
       stopTracking();
       clearStyles();
+      if (open) {
+        setContentHidden(false);
+      } else if (prefersReducedMotion.peek() || !toggled) {
+        setContentHidden(true);
+      }
       if (!element.open || element.matches(":modal")) {
         if (element.open) element.close();
-        element.show();
+        element.setAttribute("open", "");
       }
     }
   };
@@ -199,14 +233,14 @@ export function mountSidebar(
   element.addEventListener("close", onClose);
   window.addEventListener("touchstart", onTouchStart, { passive: true });
   sync();
-  mobile.addEventListener("change", sync);
+  const stopWatchingNarrow = isNarrow.listen(sync);
   const stopWatchingOpen = sidebarIsOpen.listen(sync);
   const stopWatchingRoute = subscribeRoute(() => {
-    if (mobile.matches && sidebarIsOpen.get()) sidebarIsOpen.set(false);
+    if (isNarrow.peek() && sidebarIsOpen.get()) sidebarIsOpen.set(false);
   });
   return () => {
     stopTracking();
-    mobile.removeEventListener("change", sync);
+    stopWatchingNarrow();
     panel.removeEventListener("transitionend", onTransitionEnd);
     element.removeEventListener("close", onClose);
     window.removeEventListener("touchstart", onTouchStart);

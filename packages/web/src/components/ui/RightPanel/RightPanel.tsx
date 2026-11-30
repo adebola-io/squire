@@ -1,17 +1,35 @@
-import { Cell, For, If, onConnected, type SourceCell } from "retend";
+import { Cell, For, If, onConnected, onSetup } from "retend";
+import { useResizeObserver } from "retend-utils/hooks";
 import { JSX } from "retend/jsx-runtime";
 import { FadeScroll, Icon } from "squire-ui";
 
 import { LoadingState } from "@/components/ui/LoadingState";
+import { useLayout } from "@/scopes/LayoutScope";
+import { useEdgeResize } from "@/utils/hooks";
 import { errorMessage } from "@/utils/misc";
 
+import { ContainerBottomSheet } from "./ContainerBottomSheet";
+
 import classes from "./RightPanel.module.css";
+
+/** Container inline width threshold (in rem) above which the inspector docks on the right. */
+const SIDE_PANEL_THRESHOLD_REM = 58;
+
+function sidePanelThresholdPx(): number {
+  if (typeof window === "undefined" || typeof document === "undefined") return 928;
+  const rootSize = Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
+  return SIDE_PANEL_THRESHOLD_REM * (Number.isFinite(rootSize) && rootSize > 0 ? rootSize : 16);
+}
 
 /**
  * Wait for panel CSS animations and transitions. Abort obsolete waits when the selection
  * changes.
  */
-function waitForPanelMotion(element: HTMLElement, signal: AbortSignal): Promise<void> {
+function waitForPanelMotion(
+  element: HTMLElement,
+  surface: HTMLElement | null,
+  signal: AbortSignal,
+): Promise<void> {
   return new Promise((resolve) => {
     let frame = 0;
     const done = () => {
@@ -31,7 +49,6 @@ function waitForPanelMotion(element: HTMLElement, signal: AbortSignal): Promise<
       }
       // Apply `data-open` before querying active animations.
       void getComputedStyle(element).width;
-      const surface = element.querySelector("[data-right-panel-surface]");
       const animations = [element, surface]
         .flatMap((node) => node?.getAnimations() ?? [])
         .filter((animation) => animation.playState === "running");
@@ -44,43 +61,46 @@ interface RightPanelProps {
   children: JSX.Children;
   open: Cell<boolean>;
   title: Cell<string>;
+  /** When true, always dock inside the parent flex row (container already measured >= 58rem). */
+  scopedSide?: boolean;
   onClose: () => void;
-  element: SourceCell<HTMLDialogElement | null>;
+  onElementChange?: (element: HTMLElement | null) => void;
+  onSurfaceChange?: (surface: HTMLElement | null) => void;
 }
 
-export function RightPanel(props: RightPanelProps) {
-  const { children, open, title, onClose, element } = props;
-  const width = Cell.source("var(--squire-right-panel-width)");
-  // Update width directly during dragging.
+function useRightPanelLifecycle(props: RightPanelProps) {
+  const { open, scopedSide = false, onClose, onElementChange, onSurfaceChange } = props;
+  const element = Cell.source<HTMLDialogElement | null>(null);
+  const surface = Cell.source<HTMLDivElement | null>(null);
+  const { rightPanelWidth, isNarrow } = useLayout();
   const resizing = Cell.source(false);
+  const resize = {
+    resizing,
+    ...useEdgeResize({
+      target: surface,
+      edge: "left",
+      limits: () => ({ min: 360, max: 720 }),
+      onResize: (width) => rightPanelWidth.set(`${width}px`),
+      resizing,
+    }),
+  };
 
   const onCancel = (event: Event) => {
     event.preventDefault();
     onClose();
   };
 
-  const startResize = (event: PointerEvent) => {
-    const handle = event.currentTarget as HTMLElement;
-    const panel = handle.parentElement as HTMLElement;
-    const right = panel.getBoundingClientRect().right;
-    resizing.set(true);
-    const move = (event: PointerEvent) => {
-      width.set(`${Math.min(Math.max(right - event.clientX, 360), 720)}px`);
-    };
-    const stop = () => {
-      resizing.set(false);
-      window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", stop);
-    };
-    window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", stop);
-  };
+  element.listen((node) => onElementChange?.(node));
+  surface.listen((node) => onSurfaceChange?.(node));
+  onSetup(() => () => {
+    onElementChange?.(null);
+    onSurfaceChange?.(null);
+  });
 
   onConnected(element, (dialog) => {
-    const mobile = window.matchMedia("(max-width: 48rem)");
     const controller = new AbortController();
     const sync = () => {
-      if (mobile.matches) {
+      if (!scopedSide && isNarrow.get()) {
         if (open.get()) {
           if (!dialog.matches(":modal")) {
             if (dialog.open) dialog.close();
@@ -88,7 +108,7 @@ export function RightPanel(props: RightPanelProps) {
           }
         } else if (dialog.open) {
           // Keep the sheet in the top layer until its closing animation finishes.
-          void waitForPanelMotion(dialog, controller.signal).then(() => {
+          void waitForPanelMotion(dialog, surface.peek(), controller.signal).then(() => {
             if (!controller.signal.aborted && !open.get() && dialog.open) dialog.close();
           });
         }
@@ -98,45 +118,60 @@ export function RightPanel(props: RightPanelProps) {
       }
     };
     sync();
-    mobile.addEventListener("change", sync);
+    const stopNarrow = isNarrow.listen(sync);
     const stopWatching = open.listen(sync);
     return () => {
       controller.abort();
-      mobile.removeEventListener("change", sync);
+      stopNarrow();
       stopWatching();
     };
   });
+
+  return { element, surface, resize, onCancel };
+}
+
+export function RightPanel(props: RightPanelProps) {
+  const { children, open, title, scopedSide = false, onClose } = props;
+  const { element, surface, resize, onCancel } = useRightPanelLifecycle(props);
+  const scopedSideAttr = scopedSide ? "true" : undefined;
 
   // Animate the outer layout width while keeping the inner surface at a fixed width.
   return (
     <dialog
       ref={element}
-      class={classes.rightPanel}
       aria-label={title}
-      onCancel={onCancel}
       data-right-panel
+      data-scoped-side={scopedSideAttr}
       data-open={open}
-      data-resizing={resizing}
-      style={{ "--right-panel-width": width }}
+      data-resizing={resize.resizing}
+      class={classes.rightPanel}
+      onCancel={onCancel}
     >
-      <div class={classes.rightPanelSurface} data-right-panel-surface>
-        <div class={classes.rightPanelResizeHandle} onPointerDown={startResize} />
+      <div ref={surface} data-right-panel-surface class={classes.rightPanelSurface}>
+        <div
+          class={classes.rightPanelResizeHandle}
+          onPointerDown={resize.onPointerDown}
+          onPointerMove={resize.onPointerMove}
+          onPointerUp={resize.stopResize}
+          onPointerCancel={resize.stopResize}
+          onLostPointerCapture={resize.onLostPointerCapture}
+        />
         <div class={classes.rightPanelHeader}>
           <button
             type="button"
+            aria-label="Back to conversation"
             class={classes.rightPanelBackBtn}
             onClick={onClose}
-            aria-label="Back to conversation"
           >
             <Icon name="arrow" aria-hidden="true" />
           </button>
           <span class={classes.rightPanelTitle}>{title}</span>
           <button
             type="button"
-            class={classes.rightPanelCloseBtn}
-            onClick={onClose}
             title="Close panel"
             aria-label="Close panel"
+            class={classes.rightPanelCloseBtn}
+            onClick={onClose}
           >
             <Icon name="cancel" aria-hidden="true" />
           </button>
@@ -165,33 +200,65 @@ export function preparedPanel<T>(
   return { key, title, prepare, render: (prepared) => render(prepared as T) };
 }
 
+/** Panel content that needs no async preparation step. */
+export function staticPanel(
+  key: string,
+  render: () => JSX.Template,
+  title = "Details",
+): PanelContent {
+  return preparedPanel(
+    key,
+    () => Promise.resolve(null),
+    () => render(),
+    title,
+  );
+}
+
 interface SidePanelProps {
   /** Selected panel content; null when closed. */
   content: Cell<PanelContent | null>;
   onClose: () => void;
+  /**
+   * Optional container element to observe. When provided, inline width >= 58rem renders the docked
+   * right side panel, and < 58rem renders a bottom sheet scoped strictly inside that container.
+   */
+  container?: Cell<HTMLElement | null>;
+  /** Whether to present inside `container` at all. When false the panel uses the window, as it
+   * does without a container (defaults to true). */
+  scoped?: Cell<boolean>;
+  /** Whether Escape should close this panel (defaults to true). */
+  active?: Cell<boolean>;
 }
 
-/**
- * Open the panel before preparing its content. Keep the previous body until replacement content
- * is ready or the closing animation finishes.
- */
-export function SidePanel(props: SidePanelProps) {
-  const { content, onClose } = props;
-  const element = Cell.source<HTMLDialogElement | null>(null);
+function useSidePanelState(props: SidePanelProps) {
+  const { content, container, scoped } = props;
+  const element = Cell.source<HTMLElement | null>(null);
+  const surface = Cell.source<HTMLElement | null>(null);
   const animationReady = Cell.source(false);
   const shownKey = Cell.source<string | null>(null);
+  const containerWidth = Cell.source<number | null>(
+    container?.peek()?.getBoundingClientRect().width ?? null,
+  );
   const selectedKey = Cell.derived(() => content.get()?.key ?? null);
   const selectedTitle = Cell.derived(() => content.get()?.title ?? "Tool details");
   const isOpen = Cell.derived(() => selectedKey.get() !== null);
+  const presentation = Cell.derived<"viewport" | "side" | "bottom-sheet">(() => {
+    if (container === undefined || scoped?.get() === false) return "viewport";
+    const width = containerWidth.get();
+    if (width === null) return "bottom-sheet";
+    return width >= sidePanelThresholdPx() ? "side" : "bottom-sheet";
+  });
 
   const present = Cell.derivedAsync(async (get, signal) => {
     if (get(isOpen)) return true;
     const panel = get(element);
-    if (panel !== null) await waitForPanelMotion(panel, signal);
+    if (panel !== null) await waitForPanelMotion(panel, surface.peek(), signal);
     return false;
   });
 
-  const slots = Cell.derivedAsync(async (get) => ((await get(present)) ? [{ key: "panel" }] : []));
+  const slots = Cell.derivedAsync(async (get) =>
+    (await get(present)) ? [{ key: get(presentation) }] : [],
+  );
 
   const bodies = Cell.derivedAsync(async (get, signal) => {
     const key = get(selectedKey);
@@ -206,7 +273,7 @@ export function SidePanel(props: SidePanelProps) {
     if (panel === null) return [];
 
     // Start expensive preparation after the opening animation finishes.
-    await waitForPanelMotion(panel, signal);
+    await waitForPanelMotion(panel, surface.peek(), signal);
     if (signal.aborted) return [];
     animationReady.set(true);
     const current = content.peek();
@@ -235,6 +302,7 @@ export function SidePanel(props: SidePanelProps) {
       ];
     }
   });
+
   const showLoading = Cell.derived(
     () => isOpen.get() && animationReady.get() && shownKey.get() === null && bodies.pending.get(),
   );
@@ -243,24 +311,83 @@ export function SidePanel(props: SidePanelProps) {
       shownKey.get() !== null && selectedKey.get() !== null && shownKey.get() !== selectedKey.get(),
   );
 
-  return For(
+  if (container !== undefined) {
+    onConnected(container, (node) => {
+      containerWidth.set(node.getBoundingClientRect().width);
+    });
+    useResizeObserver(container, (entries) => {
+      const entry = entries[0];
+      if (entry !== undefined) containerWidth.set(entry.contentRect.width);
+    });
+  }
+
+  return {
+    element,
+    surface,
+    selectedTitle,
+    isOpen,
     slots,
-    () => (
-      <RightPanel element={element} open={isOpen} title={selectedTitle} onClose={onClose}>
-        {If(showLoading, () => (
-          <LoadingState region label="Loading details…" />
-        ))}
-        {For(
-          bodies,
-          (body) => (
-            <div class={classes.rightPanelBody} inert={switching}>
-              {body.render()}
-            </div>
-          ),
-          { key: "key" },
-        )}
-      </RightPanel>
-    ),
+    bodies,
+    showLoading,
+    switching,
+  };
+}
+
+/**
+ * Open the panel before preparing its content. Keep the previous body until replacement content
+ * is ready or the closing animation finishes.
+ */
+export function SidePanel(props: SidePanelProps) {
+  const { onClose, active } = props;
+  const state = useSidePanelState(props);
+
+  const renderBody = () => (
+    <>
+      {If(state.showLoading, () => (
+        <LoadingState region label="Loading details…" />
+      ))}
+      {For(
+        state.bodies,
+        (body) => (
+          <div inert={state.switching} class={classes.rightPanelBody}>
+            {body.render()}
+          </div>
+        ),
+        { key: "key" },
+      )}
+    </>
+  );
+
+  return For(
+    state.slots,
+    (slot) => {
+      if (slot.key === "bottom-sheet") {
+        return (
+          <ContainerBottomSheet
+            open={state.isOpen}
+            title={state.selectedTitle}
+            active={active}
+            onElementChange={(node) => state.element.set(node)}
+            onSurfaceChange={(node) => state.surface.set(node)}
+            onClose={onClose}
+          >
+            {renderBody()}
+          </ContainerBottomSheet>
+        );
+      }
+      return (
+        <RightPanel
+          open={state.isOpen}
+          title={state.selectedTitle}
+          scopedSide={slot.key === "side"}
+          onElementChange={(node) => state.element.set(node)}
+          onSurfaceChange={(node) => state.surface.set(node)}
+          onClose={onClose}
+        >
+          {renderBody()}
+        </RightPanel>
+      );
+    },
     { key: "key" },
   );
 }

@@ -27,6 +27,10 @@ pub const LEASE_INTERVAL: Duration = Duration::from_secs(60);
 /// connection as half-open and reconnects. The Worker answers each lease.
 pub const LEASE_TIMEOUT: Duration = Duration::from_secs(150);
 pub const MAX_SOCKET_MESSAGE_BYTES: usize = 1024 * 1024;
+/// A binary frame on the device socket starts with the tunnel id as raw UUID bytes.
+pub const TUNNEL_ID_BYTES: usize = 16;
+/// The opaque tunnel payload after that prefix, from the relay protocol v1.
+pub const TUNNEL_FRAME_BYTES: usize = 65_535;
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -42,6 +46,14 @@ pub enum Incoming {
     },
     Cancel {
         id: String,
+    },
+    TunnelOpen {
+        id: String,
+    },
+    TunnelClose {
+        id: String,
+        #[serde(default)]
+        reason: Option<String>,
     },
     #[serde(other)]
     Other,
@@ -72,6 +84,11 @@ pub enum Outgoing {
         data: Option<Value>,
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<NativeError>,
+    },
+    TunnelClose {
+        id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
     },
 }
 

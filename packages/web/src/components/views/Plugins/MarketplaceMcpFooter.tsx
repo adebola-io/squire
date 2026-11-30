@@ -1,5 +1,7 @@
-import { Cell, If } from "retend";
+import { Cell } from "retend";
 import { Button } from "squire-ui";
+
+import { ErrorToast } from "@/components/ui/ErrorToast";
 
 import type { MarketplaceMcpFlow } from "./MarketplaceMcpConnect";
 
@@ -43,28 +45,27 @@ export function MarketplaceMcpFooter(props: MarketplaceMcpFooterProps) {
     flow.step.get() === "connecting" && busy.get() ? true : undefined,
   );
   const label = Cell.derived(() => action.get().label);
+  const handleActionClick = () => {
+    action.get().run?.();
+  };
   return (
     <footer class={classes.modalFooter}>
-      {If(flow.error, (message) => (
-        <p class={[classes.modalError, classes.marketplaceNotice]} role="alert">
-          {message}
-        </p>
-      ))}
+      <ErrorToast error={flow.error} />
       <div class={classes.modalActions}>
         <Button
-          class={classes.modalActionButton}
           variant="outline"
           type="button"
+          class={classes.modalActionButton}
           onClick={flow.close}
         >
           Cancel
         </Button>
         <Button
-          class={classes.modalActionButton}
           type={buttonType}
           disabled={disabled}
           data-busy={busyState}
-          onClick={() => action.get().run?.()}
+          class={classes.modalActionButton}
+          onClick={handleActionClick}
         >
           {label}
         </Button>

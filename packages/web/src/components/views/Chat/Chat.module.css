@@ -24,7 +24,16 @@
 /* Keyboard avoidance translates only the composer; the transcript stays put. */
 @media (max-width: 48rem) {
   .column[data-keyboard-visible] {
-    background: var(--background-dim-soft);
+    isolation: isolate;
+  }
+
+  .column[data-keyboard-visible]::before {
+    content: "";
+    position: absolute;
+    z-index: -1;
+    inset-block: 0;
+    inset-inline: calc(-1 * var(--squire-space-2));
+    background: var(--background);
   }
 }
 
@@ -57,7 +66,7 @@
 }
 
 .chatView[data-mode="conversation"] {
-  padding-block-start: var(--squire-space-4);
+  padding-block-start: var(--squire-space-2);
 }
 
 .homeIntro {
@@ -77,6 +86,24 @@
   inline-size: var(--chat-home-mark-size);
   block-size: var(--chat-home-mark-size);
   color: var(--base);
+  transform-origin: 50% 55%;
+  animation: chat-mark-bloom 720ms cubic-bezier(0.34, 1.2, 0.64, 1) both;
+}
+
+@keyframes chat-mark-bloom {
+  from {
+    opacity: 0;
+    scale: 0.72;
+    rotate: -12deg;
+  }
+  55% {
+    opacity: 1;
+  }
+  to {
+    opacity: 1;
+    scale: 1;
+    rotate: 0deg;
+  }
 }
 
 .greeting {
@@ -112,12 +139,6 @@
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .greetingWord {
-    animation: none;
-  }
-}
-
 /* Let the transcript scroll independently above the persistent composer. Its loading and
    pending states affect only this content pane, never the composer. */
 .conversationContent {
@@ -128,26 +149,122 @@
   min-block-size: 0;
   transition: opacity var(--squire-duration-reveal) ease;
 
-  & > .transcriptScroll {
+  & > .transcriptFrame {
     flex: 1 1 0;
     min-block-size: 0;
   }
 }
 
-/* Dim pending transcript content and make it inert immediately. */
-.conversationContent[data-pending] {
+/* Holds the transcript and the way back to its end, which must not scroll with the messages. */
+.transcriptFrame {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-inline-size: 0;
+}
+
+.jumpToEnd {
+  position: absolute;
+  /* Beside the message column, in the gutter its centring leaves free, so it never sits on a line. */
+  inset-block-end: var(--squire-space-2);
+  inset-inline-end: var(--squire-space-4);
+  display: grid;
+  place-items: center;
+  inline-size: 1.75rem;
+  block-size: 1.75rem;
+  padding: 0;
+  /* Faint through its ink, not its box: a translucent disc lets the text it floats over show
+     through and reads as a smudge. `--base` is ink here, `--background` the page. */
+  color: color-mix(in srgb, var(--shallow) 68%, transparent);
+  background: var(--background);
+  border: 1px solid var(--fainter-stroke);
+  border-radius: 999px;
+  box-shadow: 0 2px 6px color-mix(in srgb, var(--base) 10%, transparent);
+  cursor: pointer;
+  transition: color var(--squire-duration-quick, 150ms) ease;
+
+  & svg {
+    inline-size: 64%;
+    block-size: 64%;
+  }
+
+  &:hover,
+  &:focus-visible {
+    color: var(--shallow);
+  }
+
+  &:focus-visible {
+    outline: var(--squire-focus-ring);
+    outline-offset: var(--squire-space-quarter);
+  }
+}
+
+/* A conversation whose computer is off: one card, centred in the pane, the same card the
+   browser shows when it cannot reach its computer. */
+.offlineChat {
+  flex: 1 1 0;
+  align-items: center;
+  justify-content: center;
+  padding: var(--squire-space-3);
+}
+
+.offlineCard {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--squire-space-1);
+  inline-size: min(100%, calc(var(--squire-space-17) * 2));
+  padding: var(--squire-space-3);
+  border: var(--squire-surface-stroke) solid var(--line-highlight);
+  border-radius: var(--squire-round-md);
+  background: var(--foreground);
+}
+
+/* The computer's kind, in a small tile. */
+.offlineMark {
+  display: grid;
+  place-items: center;
+  inline-size: var(--squire-space-5);
+  block-size: var(--squire-space-5);
+  margin-block-end: var(--squire-space-1);
+  border: var(--squire-surface-stroke) solid var(--line-highlight);
+  border-radius: var(--squire-round-sm);
+  color: var(--shallow);
+
+  svg {
+    inline-size: var(--squire-space-2);
+    block-size: var(--squire-space-2);
+  }
+}
+
+.offlineTitle {
+  font: var(--text-body);
+  font-weight: 500;
+  color: var(--base);
+}
+
+.offlineMeta {
+  font: var(--text-small);
+  color: var(--faint);
+}
+
+.offlineActions {
+  display: flex;
+  gap: var(--squire-space-1);
+  margin-block-start: var(--squire-space-1);
+}
+
+/* Dim pending transcript content and make it inert immediately. The header's title and routine
+   actions belong to the same conversation, so they dim with it. */
+.conversationContent[data-pending],
+.paneBar[data-pending] :is(.paneBarTitle, .paneBarAction, .paneBarNote) {
   opacity: 0.5;
 }
 
-/* With reduced motion, delay the dim to avoid flashing during quick page loads. */
-@media (prefers-reduced-motion: reduce) {
-  .conversationContent {
-    transition-duration: 0s;
-  }
-
-  .conversationContent[data-pending] {
-    transition-delay: var(--squire-delay-loading);
-  }
+.paneBarTitle,
+.paneBarAction,
+.paneBarNote {
+  transition: opacity var(--squire-duration-reveal) ease;
 }
 
 .transcriptScroll {
@@ -175,9 +292,7 @@
   flex-direction: column;
   width: min(100%, var(--chat-column-width));
   min-inline-size: 0;
-  /* Match the composer's maximum width. End close to the last message so the bottom of the
-     transcript is the bottom of the view. */
-  padding-block: var(--squire-space-2) var(--squire-space-3);
+  padding-block: var(--squire-space-2) calc(var(--chat-pill-height) + var(--squire-space-1));
   padding-inline: 0;
   list-style: none;
   container-type: inline-size;
@@ -195,6 +310,33 @@
   font: var(--text-small);
 }
 
+/*
+ * Compaction has no message of its own. A rule across the column with a short label marks where
+ * the summary begins, in the transcript at the point it happened rather than over the composer.
+ */
+.compactionLine {
+  display: flex;
+  align-items: center;
+  gap: calc(var(--squire-space-1) + var(--squire-space-half));
+  padding-block: var(--squire-space-1);
+  color: var(--chat-text-muted);
+  font: var(--text-small);
+  white-space: nowrap;
+}
+
+.compactionRule {
+  flex: 1;
+  block-size: 1px;
+  background: var(--fainter-stroke);
+}
+
+.compactionLabel {
+  flex: 0 1 auto;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 /* Turns ----------------------------------------------------------------- */
 
 /* Allow message grids to shrink so code blocks handle their own overflow. */
@@ -202,11 +344,25 @@
   display: flex;
   flex-direction: column;
   gap: 0;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 180px;
 }
 
 /* Space messages apart. */
 .turn + .turn {
   padding-block-start: var(--squire-space-1);
+}
+
+/* Turns the summary stands in for read quieter than the conversation that follows the line. */
+.turn[data-archived="true"] {
+  opacity: 0.66;
+
+  /* A photograph keeps its colour at two thirds and still pulls the eye away from the summary, so
+     images step back further than the text around them. Brand marks in links stay as they are. */
+  & img:not([data-brand]) {
+    filter: saturate(0.25) contrast(0.92);
+    opacity: 0.5;
+  }
 }
 
 /* Animate new user bubbles and queued messages; assistant answers reveal in place. */
@@ -237,7 +393,7 @@
 }
 
 .showMore {
-  padding-inline: var(--squire-space-half);
+  padding: var(--squire-click-pad-block) var(--squire-click-pad-inline);
   font: var(--text-small);
   color: var(--shallow);
   border-radius: var(--squire-round-sm);
@@ -281,7 +437,7 @@
    at its foot on the side the message is aligned to. */
 .userBubble {
   align-self: end;
-  max-width: 70%;
+  max-width: 80%;
   padding-block: calc(var(--squire-space-1) + var(--squire-space-half));
   padding-inline: calc(var(--squire-space-1) + var(--squire-space-half));
   background-color: var(--chat-user-bubble);
@@ -298,7 +454,6 @@
 }
 
 .messageText {
-  font: var(--text-answer);
   line-height: var(--squire-leading-prose);
   white-space: pre-wrap;
   text-wrap: wrap;
@@ -310,8 +465,6 @@
 /* Render escaped user Markdown with the shared message font. */
 .answer.userMarkdown {
   --answer-block-gap: var(--squire-space-half);
-
-  font: var(--text-answer);
   line-height: var(--squire-leading-prose);
 
   & :where(h3, h4, h5, h6) {
@@ -323,7 +476,8 @@
   }
 }
 
-.workSection {
+.workSection,
+.modelPickerGroup {
   display: flex;
   flex-direction: column;
   min-inline-size: 0;
@@ -356,8 +510,8 @@
   gap: var(--squire-space-half);
   min-inline-size: 0;
   max-inline-size: 100%;
-  padding-block: var(--squire-space-half);
-  padding-inline: 0;
+  /* No inline pad: it has no fill, and its text lines up with the reply below it. */
+  padding: var(--squire-click-pad-block) 0;
   font: var(--text-body);
   font-variant-numeric: tabular-nums;
   text-align: start;
@@ -402,9 +556,65 @@
   white-space: nowrap;
 }
 
+/* The same sweep as the active work log step, while the turn works, in the header's own ink
+ * (`--shallow`, `--base` on hover or focus) so the text keeps its colour as the light passes. */
+.replyHeader[data-phase="working"] .workStatus {
+  --work-ink: var(--shallow);
+  color: transparent;
+  background-image: linear-gradient(
+    90deg,
+    var(--work-ink) 0%,
+    var(--work-ink) 35%,
+    color-mix(in srgb, var(--work-ink) 40%, var(--background)) 50%,
+    var(--work-ink) 65%,
+    var(--work-ink) 100%
+  );
+  background-size: 250% 100%;
+  background-clip: text;
+  animation: work-shimmer var(--chat-shimmer-duration) linear infinite;
+}
+
+.workToggle:is(:hover, :focus-visible) .workStatus {
+  --work-ink: var(--base);
+}
+
+@keyframes work-shimmer {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: 0% 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .replyHeader[data-phase="working"] .workStatus {
+    color: inherit;
+    background-image: none;
+    animation: none;
+  }
+}
+
+/* "· 12s" after "Working": same voice as the status, digits fixed-width so it does not jitter. */
+.workElapsed {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--squire-space-half);
+  font: var(--text-body);
+  font-variant-numeric: tabular-nums;
+  color: inherit;
+  white-space: nowrap;
+}
+
+.workElapsedDot {
+  opacity: 0.6;
+}
+
 /*
  * Reserve space for hidden actions and disable their pointer events. Keep actions visible on
- * touch devices.
+ * touch devices. The row's own height leaves room around the icon buttons, so pull it back up into
+ * the reply's gap instead of adding one.
  */
 .messageActions {
   display: inline-flex;
@@ -425,9 +635,14 @@
 }
 
 /* A reply's actions sit at the start of the column, under its answer; a
-   user message's at the end, under its bubble. */
+   user message's at the end, under its bubble. Give a reply's row a little air
+   above it, since the buttons' padding leaves only a sliver under the text. */
 .reply > .messageActions {
   align-self: flex-start;
+  margin-block-start: var(--squire-space-half);
+
+  /* Line the first icon's ink up with the reply's text, as the composer's attach button does. */
+  translate: calc(var(--squire-click-pad-block) * -1) 0;
 }
 
 .reply[data-reveal] > .messageActions {
@@ -436,8 +651,12 @@
     calc(var(--chat-reveal-wait, 0ms) + var(--chat-answer-reveal-duration)) forwards;
 }
 
+/* Mirror the reply's spacing and inset, so the row clears the bubble and the last icon's
+   edge meets the bubble's edge. */
 .userMessage > .messageActions {
   align-self: end;
+  margin-block-start: var(--squire-space-half);
+  translate: var(--squire-click-pad-block) 0;
 }
 
 .reply:hover .messageActions,
@@ -448,21 +667,14 @@
   pointer-events: auto;
 }
 
-@media (hover: none) {
-  .messageActions {
-    opacity: 1;
-    pointer-events: auto;
-  }
-}
-
 .actionButton {
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  inline-size: var(--squire-space-2);
-  block-size: var(--squire-space-2);
-  padding: 0;
+  inline-size: var(--squire-click-icon);
+  block-size: var(--squire-click-icon);
+  padding: var(--squire-click-pad-block);
   color: var(--chat-text-muted);
   border-radius: var(--squire-round-xs);
   transition: scale var(--squire-duration-fast) var(--squire-easing-standard);
@@ -492,6 +704,10 @@
     width: var(--squire-space-2);
     height: var(--squire-space-2);
   }
+
+  &[data-done] svg {
+    animation: chat-icon-pop 260ms var(--squire-easing-spring);
+  }
 }
 
 /* Inset plugin logos within the shared icon frame. */
@@ -507,6 +723,8 @@
 .toolIconGlyph {
   width: 100%;
   height: 100%;
+  /* Grow past the box towards a plugin logo's mark; the glyph still fits inside the frame. */
+  transform: scale(var(--chat-glyph-scale));
 }
 
 .toolIconLogo {
@@ -533,38 +751,6 @@
   width: var(--squire-space-2);
   height: var(--squire-space-2);
   animation: chat-spin var(--squire-duration-spin) linear infinite;
-}
-
-.statusButton {
-  display: inline-flex;
-  flex-direction: row;
-  min-inline-size: 0;
-
-  align-items: center;
-  gap: var(--squire-space-half);
-  padding-inline: var(--squire-space-half);
-  font: var(--text-small);
-  color: var(--chat-text-muted);
-  border-radius: var(--squire-round-sm);
-
-  &:hover,
-  &:focus-visible {
-    color: var(--base);
-    background-color: var(--hover-state-lighter);
-  }
-
-  &:active:not(:disabled) {
-    background-color: var(--hover-state);
-  }
-
-  &:disabled {
-    opacity: var(--squire-opacity-faded);
-  }
-
-  svg {
-    width: var(--squire-space-2);
-    height: var(--squire-space-2);
-  }
 }
 
 /* A queued message has not been sent yet: a dashed edge sets it apart, while
@@ -602,6 +788,7 @@
       p,
       ul,
       ol,
+      dl,
       blockquote,
       pre,
       div,
@@ -621,8 +808,10 @@
   }
 }
 
-/* Reveal the fully rendered answer only after the work log has vacated its space. */
-.reply[data-reveal] .assistantContent > .answer {
+/* Fade the fully rendered answer in only after the work log has vacated its space. Routine
+   cards created in the turn arrive with it. */
+.reply[data-reveal] .assistantContent > .answer,
+.reply[data-reveal] > .routineCard {
   animation: chat-answer-reveal var(--chat-answer-reveal-duration) var(--chat-motion-easing)
     backwards;
   animation-delay: var(--chat-reveal-wait, 0ms);
@@ -639,9 +828,19 @@
 .answer * {
   white-space: normal;
   text-wrap: wrap;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
   user-select: text;
   -webkit-user-select: text;
+}
+
+/* A service's mark beside a link to it, seated with the text and following its size. */
+.brandMark {
+  display: inline-block;
+  inline-size: 0.9em;
+  block-size: 0.9em;
+  margin-inline-end: 0.3em;
+  object-fit: contain;
+  vertical-align: -0.1em;
 }
 
 .answer {
@@ -682,28 +881,45 @@
     vertical-align: middle;
   }
 
-  /* Scale heading spacing with the heading size. */
+  /*
+   * Step reply headings down by level. Markdown's h1–h3 arrive as h3–h5, and every level now
+   * shares the body face, so size and weight carry the hierarchy instead of the typeface.
+   */
   & :where(h3, h4, h5, h6) {
     margin-block-end: var(--squire-space-1);
-    padding-block-start: var(--squire-space-1);
-    font: var(--text-subheading);
-    font-size: 1.1em;
-    font-weight: 600;
+    padding-block-start: var(--squire-space-2);
+    font-size: 1em;
+    font-weight: 550;
+    line-height: 1.25;
   }
 
-  & :where(h5, h6) {
-    font-size: 1em;
+  & :where(h3) {
+    font-size: 1.5em;
     font-weight: 600;
+    letter-spacing: -0.015em;
+  }
+
+  & :where(h4) {
+    font-size: 1.3em;
+  }
+
+  & :where(h5) {
+    font-size: 1.12em;
+  }
+
+  & :where(h6) {
+    color: var(--chat-text-muted);
   }
 
   & a {
-    color: light-dark(#412e76, #d0c7ff);
+    color: light-dark(#1a5fb4, #9bc2ff);
     text-decoration: underline;
     text-underline-offset: 0.3em;
     text-decoration-color: color-mix(in srgb, currentColor, transparent 70%);
 
+    /* Shift toward the text colour, which darkens the link in light and lightens it in dark. */
     &:hover {
-      color: var(--accent);
+      color: color-mix(in srgb, currentColor 78%, var(--base));
     }
   }
 
@@ -755,8 +971,15 @@
       no-repeat;
   }
 
+  /* Mark inline code with a faint surface instead of a box, and keep it whole when it wraps. */
   & :not(pre) > code {
     font: var(--log-font);
+    padding-block: 0.1em;
+    padding-inline: 0.3em;
+    background-color: light-dark(#0000000d, #ffffff21);
+    border-radius: var(--squire-round-xs);
+    box-decoration-break: clone;
+    -webkit-box-decoration-break: clone;
   }
 
   /* Preserve code lines and scroll horizontally. */
@@ -786,11 +1009,13 @@
     overflow: hidden;
   }
 
+  /* Rule the header off from the code it belongs to. */
   & [data-code-header] {
     display: flex;
     align-items: center;
     gap: var(--squire-space-1);
     padding-block: var(--squire-space-half);
+    border-block-end: var(--squire-surface-stroke) solid var(--line-highlight);
   }
 
   & [data-code-language] {
@@ -802,11 +1027,19 @@
     color: var(--chat-text-muted);
   }
 
-  & [data-copy-code] {
+  & .codeCopy {
     display: inline-flex;
     align-items: center;
     justify-content: center;
     margin-inline-start: auto;
+    /*
+     * The target centres its 16px glyph, and the artwork keeps 2px of its own viewBox on each side,
+     * so pull the box out until the glyph's ink sits on the code's padding line instead of 10px
+     * inside it.
+     */
+    margin-inline-end: calc(-1 * (var(--squire-space-1) + var(--squire-space-quarter)));
+    /* The global button reset adds the click pad; the glyph would shrink into it. */
+    padding: 0;
     inline-size: var(--squire-space-4);
     block-size: var(--squire-space-4);
     color: var(--chat-text-muted);
@@ -858,25 +1091,27 @@
     font-variant-numeric: tabular-nums;
   }
 
-  /*
-   * Reserve one third of the table for the first column. Keep specificity low so table variants
-   * can override it.
-   */
-  & :where(table th:first-child, table td:first-child) {
-    inline-size: 30%;
-  }
-
   & th,
   & td {
-    padding-block: var(--squire-space-half);
+    padding-block: var(--squire-space-1);
     padding-inline: var(--squire-space-1);
-    border-block-end: var(--squire-surface-stroke) solid var(--fainter-stroke);
+    border-block-end: 1px solid var(--fainter-stroke);
     text-align: start;
     vertical-align: top;
   }
 
+  & :where(th, td):first-child {
+    padding-inline-start: 0;
+  }
+
+  & :where(th, td):last-child {
+    padding-inline-end: 0;
+  }
+
   & th {
     border-block-end-color: var(--line-highlight);
+    color: var(--shallow);
+    font: var(--text-small);
     font-weight: 600;
   }
 
@@ -916,8 +1151,16 @@
   flex-direction: column;
 }
 
-/* The two optional composer indicators share a single row, rather than
-   positioning independently at opposite sides of the composer. */
+/*
+ * The two optional composer indicators share a single row, floated above the composer rather than
+ * given a row of its own. The transcript's end is already dissolved by its own fade, so the marks
+ * sit on that soft edge with the messages still readable behind them.
+ *
+ * Out of flow is the point: a mark arrives when its own state loads, which is after the chat it
+ * belongs to has painted. In flow it lifted the transcript by its full height as it appeared and
+ * dropped it again as it left, every time a conversation opened. Nothing is reserved for it either
+ * way, so the transcript keeps its height and the marks simply arrive.
+ */
 .composerIndicators {
   position: absolute;
   inset-block-end: calc(100% + var(--squire-space-1));
@@ -934,19 +1177,6 @@
   flex: none;
 }
 
-.composerError {
-  font: var(--text-small);
-  color: var(--error);
-  white-space: pre-wrap;
-  text-wrap: wrap;
-  overflow-wrap: anywhere;
-}
-
-.composerStatus {
-  font: var(--text-small);
-  color: var(--chat-text-muted);
-}
-
 /* Keep job controls visually attached to the composer without changing its height. */
 .backgroundJobs {
   position: relative;
@@ -959,23 +1189,18 @@
 }
 
 .backgroundJobsPanel {
-  position: absolute;
-  inset-inline-start: 0;
-  bottom: calc(100% + var(--squire-space-1));
-  inline-size: min(36rem, calc(100dvw - 2 * var(--squire-space-3)));
+  padding: 0;
+  /* Fill the chat column the transcript and composer share, rather than its own width. */
+  inline-size: min(var(--chat-column-width), calc(100dvw - 2 * var(--squire-space-3)));
+  max-inline-size: min(var(--chat-column-width), calc(100dvw - 2 * var(--squire-space-3)));
   min-inline-size: 0;
   max-block-size: min(40dvh, calc(var(--squire-space-17) * 3));
   overflow-x: hidden;
   overflow-y: auto;
-  border: 1px solid var(--line-highlight);
-  border-radius: var(--squire-round-lg);
+  /* A composer popover, like the model picker: shadow only, no stroke of its own. */
+  border-radius: var(--squire-round-md);
   background: var(--foreground);
-  box-shadow: 0 var(--squire-space-2) var(--squire-space-5)
-    color-mix(in srgb, var(--background) 70%, transparent);
-}
-
-.backgroundJobsPanel[hidden] {
-  display: none;
+  box-shadow: var(--chat-picker-shadow);
 }
 
 .backgroundJobList {
@@ -1016,7 +1241,8 @@
   }
 }
 
-.backgroundJobMain {
+.backgroundJobMain,
+.attachFileText {
   display: flex;
   flex: 1 1 0;
   flex-direction: column;
@@ -1045,8 +1271,9 @@
   display: grid;
   place-items: center;
   flex: none;
-  inline-size: calc(var(--squire-space-3) + var(--squire-space-half));
-  block-size: calc(var(--squire-space-3) + var(--squire-space-half));
+  inline-size: var(--squire-click-icon);
+  block-size: var(--squire-click-icon);
+  padding: var(--squire-click-pad-block);
   color: var(--shallow);
   background: transparent;
   border: 0;
@@ -1068,31 +1295,15 @@
   }
 }
 
-.backgroundJobsNote {
-  padding-block: 0 calc(var(--squire-space-1) + var(--squire-space-half));
-  padding-inline: calc(var(--squire-space-2) - var(--squire-space-quarter));
-  color: var(--faint);
-  font: var(--text-small);
-  white-space: normal;
-  text-wrap: wrap;
-}
-
-.backgroundJobPills {
-  display: flex;
-  align-items: center;
-  gap: var(--squire-space-1);
-  min-inline-size: 0;
-  max-inline-size: 100%;
-}
-
 .backgroundJobTrigger {
   display: inline-flex;
   align-items: center;
   gap: var(--squire-space-1);
-  block-size: calc(var(--squire-space-4) + var(--squire-space-quarter));
   max-inline-size: 100%;
-  padding-inline: var(--squire-space-1);
-  border: 1px solid var(--line-highlight);
+  block-size: var(--chat-pill-height);
+  padding: var(--squire-click-pad-block) var(--squire-click-pad-inline);
+  /* Match the Button-based pill beside it, down to the stroke width. */
+  border: var(--squire-surface-stroke) solid var(--line-highlight);
   border-radius: var(--squire-round-md);
   background: var(--foreground);
   color: var(--shallow);
@@ -1104,7 +1315,7 @@
   }
 
   &:focus-visible {
-    outline: var(--squire-focus-width) solid var(--accent);
+    outline: var(--squire-focus-ring);
     outline-offset: var(--squire-space-quarter);
   }
 }
@@ -1122,18 +1333,8 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   font-weight: 500;
-  color: transparent;
-  background-image: linear-gradient(
-    90deg,
-    var(--base) 0%,
-    var(--base) 35%,
-    color-mix(in srgb, var(--base) 40%, var(--background)) 50%,
-    var(--base) 65%,
-    var(--base) 100%
-  );
-  background-size: 250% 100%;
-  background-clip: text;
-  animation: chat-shimmer var(--chat-shimmer-duration) linear infinite;
+  color: var(--base);
+  animation: chat-shimmer var(--chat-shimmer-duration) ease-in-out infinite;
 }
 
 .backgroundJobAvatars {
@@ -1146,8 +1347,8 @@
   display: grid;
   place-items: center;
   flex: none;
-  inline-size: calc(var(--squire-space-2) + var(--squire-space-half) + var(--squire-space-quarter));
-  block-size: calc(var(--squire-space-2) + var(--squire-space-half) + var(--squire-space-quarter));
+  inline-size: var(--squire-space-3);
+  block-size: var(--squire-space-3);
   border: 1px solid var(--faint);
   border-radius: var(--squire-round-full);
   background: var(--foreground);
@@ -1181,24 +1382,35 @@
   }
 }
 
-@media (pointer: coarse) {
-  .backgroundJobStop {
-    inline-size: var(--squire-target-min);
-    block-size: var(--squire-target-min);
+.composerField,
+.historyItem,
+.modelPickerRow,
+.modelPickerCustom {
+  display: flex;
+  min-inline-size: 0;
+  & > :nth-child(1) {
+    flex: 1 1 0;
+    min-inline-size: 0;
+  }
+}
+
+.searchField,
+.modelPickerSearch,
+.modelPickerReasoningTrigger,
+.modelPickerRow > span {
+  display: flex;
+  min-inline-size: 0;
+  align-items: center;
+  gap: var(--squire-space-1);
+  & > :nth-child(2) {
+    flex: 1 1 0;
+    min-inline-size: 0;
   }
 }
 
 /* Use an accent underline for focus. */
 .composerField {
   position: relative;
-  display: flex;
-  flex-direction: row;
-  min-inline-size: 0;
-  & > :nth-child(1) {
-    flex: 1 1 0;
-    min-inline-size: 0;
-  }
-
   align-items: end;
   gap: var(--squire-space-1);
   padding-block-end: var(--squire-space-1);
@@ -1206,63 +1418,6 @@
 
   &:has(.composerInput:focus-visible) {
     border-block-end-color: var(--accent);
-  }
-}
-
-/* Draw the existing underline from the left on the first composer mount. Keep focus
-   and drag colors intact while the normal border is temporarily transparent. */
-.composer[data-entrance] .composerField {
-  border-block-end-color: transparent;
-
-  &::after {
-    content: "";
-    position: absolute;
-    inset-inline: 0;
-    inset-block-end: 0;
-    block-size: var(--squire-focus-width);
-    background: var(--chat-composer-rule);
-    transform-origin: left center;
-    pointer-events: none;
-    animation: chat-composer-rule-in var(--squire-duration-switch) var(--chat-motion-easing) both;
-  }
-
-  &:has(.composerInput:focus-visible)::after {
-    background: var(--accent);
-  }
-}
-
-.composer[data-entrance][data-dragging] .composerField::after {
-  background: var(--accent);
-}
-
-/* Controls appear only after the underline finishes drawing. */
-.composer[data-entrance] :is(.composerSend, .composerTools) {
-  animation: chat-composer-actions-in var(--squire-duration-fast) var(--chat-motion-easing)
-    var(--squire-duration-switch) both;
-}
-
-@keyframes chat-composer-rule-in {
-  from {
-    transform: scaleX(0);
-  }
-  to {
-    transform: scaleX(1);
-  }
-}
-
-@keyframes chat-composer-actions-in {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .composer[data-entrance] .composerField::after,
-  .composer[data-entrance] :is(.composerSend, .composerTools) {
-    animation: none;
   }
 }
 
@@ -1290,10 +1445,43 @@
   }
 }
 
+/*
+ * The slot owns the ring. It stays mounted and carries the send state, so the loader is drawn by
+ * the control it belongs to instead of by a wrapper that can outlive the glyph it frames.
+ */
 .composerSend {
+  position: relative;
   display: flex;
   flex: none;
   align-items: center;
+  /* Match the send button, so the ring lands on its edge. */
+  inline-size: calc(var(--squire-space-3) + var(--squire-click-pad-block) * 2);
+  block-size: calc(var(--squire-space-3) + var(--squire-click-pad-block) * 2);
+}
+
+.composerSend::before,
+.composerSend::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border: var(--chat-loader-stroke) solid transparent;
+  border-radius: var(--squire-round-full);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.composerSend[data-send-state="stop"]::before,
+.composerSend[data-send-state="sending"]::before {
+  border-color: var(--hover-state);
+  opacity: 1;
+}
+
+/* Spin only while the slot is busy, so an idle slot never runs an animation. */
+.composerSend[data-send-state="stop"]::after,
+.composerSend[data-send-state="sending"]::after {
+  border-block-start-color: var(--base);
+  opacity: 1;
+  animation: chat-spin var(--squire-duration-spin) linear infinite;
 }
 
 .sendButton {
@@ -1301,8 +1489,10 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  width: var(--squire-space-4);
-  height: var(--squire-space-4);
+  /* A 24px glyph plus one click pad on each side. */
+  width: calc(var(--squire-space-3) + var(--squire-click-pad-block) * 2);
+  height: calc(var(--squire-space-3) + var(--squire-click-pad-block) * 2);
+  padding: var(--squire-click-pad-block);
   color: var(--base);
   border-radius: var(--squire-round-sm);
 
@@ -1323,41 +1513,17 @@
   svg {
     width: var(--squire-space-3);
     height: var(--squire-space-3);
+    transition: translate var(--squire-duration-fast) var(--squire-easing-standard);
   }
 }
 
-/* Match the Stop loader to the Send button size. */
-.stopLoader {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  width: var(--squire-space-4);
-  height: var(--squire-space-4);
-
-  &::before,
-  &::after {
-    content: "";
-    position: absolute;
-    inset: 0;
-    border: var(--chat-loader-stroke) solid transparent;
-    border-radius: var(--squire-round-full);
-    pointer-events: none;
-  }
-
-  &::before {
-    border-color: var(--hover-state);
-  }
-
-  &::after {
-    border-block-start-color: var(--base);
-    animation: chat-spin var(--squire-duration-spin) linear infinite;
-  }
+/* The send arrow only slides in the idle state; under a ring it has nowhere to go. */
+.composerSend[data-send-state="idle"] .sendButton:hover:not(:disabled) svg {
+  translate: var(--squire-space-quarter) 0;
 }
 
 /* Inset the glyph within the loader ring. */
-.stopButton {
+.composerSend[data-send-state="stop"] .sendButton {
   border-radius: var(--squire-round-full);
 
   svg {
@@ -1383,13 +1549,11 @@
   align-items: center;
   justify-content: center;
   gap: var(--squire-space-half);
-  min-inline-size: var(--squire-space-4);
-  min-block-size: var(--squire-space-4);
+  padding: var(--squire-click-pad-block) var(--squire-click-pad-inline);
   font: var(--text-body);
   color: var(--chat-text-muted);
   border-radius: var(--squire-round-sm);
-  padding-inline: var(--squire-space-1);
-  translate: calc(var(--squire-space-1) * -1);
+  translate: calc(var(--squire-click-pad-inline) * -1);
 
   &:hover,
   &:focus-visible {
@@ -1405,7 +1569,9 @@
     opacity: var(--squire-opacity-faded);
   }
 
+  /* The row can be tight on a phone; the label gives way, the icon does not. */
   & svg {
+    flex: none;
     inline-size: var(--squire-space-2);
     block-size: var(--squire-space-2);
   }
@@ -1454,6 +1620,18 @@
   }
 
   height: calc(100dvh - var(--squire-space-8) - var(--squire-space-1));
+
+  &[data-dragging-chat="true"] {
+    user-select: none;
+    cursor: grabbing;
+  }
+}
+
+.sidebarNav {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--squire-space-quarter);
 }
 
 .history {
@@ -1476,36 +1654,133 @@
   flex-direction: column;
   gap: var(--squire-space-half);
   min-width: 0;
+  border-radius: var(--squire-round-sm);
+  transition: background-color var(--squire-duration-fast) var(--squire-easing-standard);
+
+  &[data-drop-target="true"] {
+    outline: var(--squire-surface-stroke) dashed var(--line-highlight);
+    outline-offset: calc(var(--squire-surface-stroke) * -1);
+  }
+
+  &[data-drop-target="true"][data-drop-over="true"] {
+    outline-color: var(--accent);
+    background-color: var(--hover-state-lighter);
+  }
 }
 
+.pinDropZone {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--squire-space-1);
+  min-block-size: var(--squire-space-5);
+  margin-block-start: var(--squire-space-half);
+  padding: var(--squire-space-1) var(--squire-space-2);
+  border: var(--squire-surface-stroke) dashed var(--line-highlight);
+  border-radius: var(--squire-round-sm);
+  font: var(--text-small);
+  color: var(--chat-text-muted);
+  transition:
+    border-color var(--squire-duration-fast) var(--squire-easing-standard),
+    background-color var(--squire-duration-fast) var(--squire-easing-standard),
+    color var(--squire-duration-fast) var(--squire-easing-standard);
+
+  & > svg {
+    flex: none;
+    inline-size: var(--squire-space-2);
+    block-size: var(--squire-space-2);
+  }
+
+  &[data-over="true"] {
+    border-color: var(--accent);
+    background-color: var(--hover-state-lighter);
+    color: var(--base);
+  }
+}
+
+/* Cover the bottom nav row while dragging so the chat list never shifts underneath. */
+.pinDropZoneOverlay {
+  position: absolute;
+  inset-inline: 0;
+  inset-block-end: 0;
+  z-index: var(--squire-z-raised);
+  margin-block-start: 0;
+  background-color: var(--background-dim);
+
+  &[data-over="true"] {
+    background-color: var(--foreground);
+  }
+}
+
+/* Stack the rows the fluid list used to lay out, without its reflow animation. */
 .historyGroupList {
   display: flex;
   flex-direction: column;
-  gap: var(--squire-space-half);
   min-width: 0;
   padding: 0;
+  margin: 0;
   list-style: none;
 }
 
-.historyHeading {
+.historyGroupRow {
+  min-inline-size: 0;
+}
+
+.historyHeadingRow {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--squire-space-1);
   padding-block: var(--squire-space-2) var(--squire-space-half);
   padding-inline: var(--squire-space-1);
+}
+
+.historyHeading {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font: var(--text-small);
   color: var(--chat-text-muted);
+}
+
+.historyDropHint {
+  flex: none;
+  font: var(--text-small);
+  color: var(--accent);
 }
 
 /* Overlap row links and actions in the same grid area. */
 .historyItem {
   position: relative;
-  display: flex;
-  flex-direction: row;
-  min-inline-size: 0;
-  & > :nth-child(1) {
-    flex: 1 1 0;
-    min-inline-size: 0;
+
+  &[data-dragging="true"] {
+    opacity: 0;
+    pointer-events: none;
+  }
+}
+
+.dragPreview {
+  position: fixed;
+  inset-block-start: 0;
+  inset-inline-start: 0;
+  z-index: var(--squire-z-overlay);
+  background-color: var(--innate-color-control);
+  box-shadow: var(--innate-shadow-popover);
+  pointer-events: none;
+  will-change: transform;
+
+  &[data-returning="true"] {
+    background-color: transparent;
+    box-shadow: none;
+    transition:
+      transform var(--squire-duration-enter) var(--squire-easing-entrance),
+      background-color var(--squire-duration-enter) var(--squire-easing-standard),
+      box-shadow var(--squire-duration-enter) var(--squire-easing-standard);
   }
 
-  min-width: 0;
+  &[data-returning="true"][data-selected="true"] {
+    background-color: var(--selected-state);
+  }
 }
 
 .historyButton {
@@ -1521,8 +1796,8 @@
   text-decoration: none;
   border-radius: var(--squire-round-sm);
 
-  &:hover,
-  &:focus-visible {
+  &:hover:not([data-selected]),
+  &:focus-visible:not([data-selected]) {
     background-color: var(--hover-state-lighter);
   }
 
@@ -1530,15 +1805,12 @@
     outline-offset: calc(var(--squire-focus-width) * -1);
   }
 
-  &:active,
-  &[data-selected] {
+  &:active {
     background-color: var(--hover-state);
   }
 
-  /* Disable interaction while a row is being deleted. */
-  &[aria-disabled="true"] {
-    opacity: var(--squire-opacity-faded);
-    pointer-events: none;
+  &[data-selected] {
+    background-color: var(--selected-state);
   }
 }
 
@@ -1574,6 +1846,7 @@
   }
 }
 
+/* The title line reserves the indicator box, so a row is one height with or without markers. */
 .historyTitle {
   display: flex;
   flex-direction: row;
@@ -1581,6 +1854,7 @@
   gap: var(--squire-space-half);
   inline-size: 100%;
   min-inline-size: 0;
+  min-block-size: var(--chat-history-indicator-size);
 }
 
 .historyTitleText {
@@ -1589,6 +1863,36 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.historyRoutineIcon {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: calc(var(--squire-space-2) - var(--squire-space-quarter));
+  block-size: calc(var(--squire-space-2) - var(--squire-space-quarter));
+  color: var(--chat-text-muted);
+
+  & svg {
+    inline-size: 100%;
+    block-size: 100%;
+  }
+}
+
+.historyErrorMark {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: var(--squire-space-2);
+  block-size: var(--squire-space-2);
+  color: var(--error);
+
+  & svg {
+    inline-size: 100%;
+    block-size: 100%;
+  }
 }
 
 .historyIndicators {
@@ -1600,32 +1904,56 @@
   margin-inline-start: auto;
 }
 
+/* Lift the indicator above the row link's global 44px hit-area pseudo-element, which
+   otherwise takes every pointer hit and leaves the icon's tooltip unreachable. Only
+   where hover exists: on touch the row link should keep every tap. */
+@media (hover: hover) {
+  .historyBrowser,
+  .historyRemote {
+    position: relative;
+    z-index: 1;
+  }
+}
+
+.historyRemote,
 .historyBrowser {
   display: inline-flex;
   align-items: center;
-  gap: var(--squire-space-half);
   flex: none;
   color: var(--chat-text-muted);
+
+  /* A glyph fills about 68% of its frame, so a 20px box draws roughly 14px of mark. */
+  & svg {
+    inline-size: var(--chat-history-indicator-size);
+    block-size: var(--chat-history-indicator-size);
+  }
 }
-.historyBrowser svg {
-  inline-size: var(--squire-space-2);
-  block-size: var(--squire-space-2);
+
+.historyRemote {
+  cursor: help;
 }
-.historyBrowserDot {
-  display: block;
-  inline-size: calc(var(--squire-space-1) - var(--squire-space-quarter));
-  block-size: calc(var(--squire-space-1) - var(--squire-space-quarter));
-  border-radius: var(--squire-round-full);
-  background: var(--success);
+
+/* The tooltip is teleported outside the narrow sidebar. Constrain the bubble,
+   wrap long device names, and keep it inside the available viewport width. */
+.historyRemoteTooltip {
+  box-sizing: border-box;
+  inline-size: max-content;
+  min-inline-size: 0;
+  max-inline-size: min(calc(var(--squire-space-16) * 2), calc(100vw - var(--squire-space-4)));
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: normal;
+  text-align: start;
 }
 
 .historySpinner {
-  width: calc(var(--squire-space-1) + var(--squire-space-half));
-  height: calc(var(--squire-space-1) + var(--squire-space-half));
+  inline-size: var(--chat-history-indicator-size);
+  block-size: var(--chat-history-indicator-size);
   animation: chat-spin var(--squire-duration-spin) linear infinite;
 }
 
-.historyPreview {
+.historyPreview,
+.searchRowPreview {
   min-height: 1lh;
   min-width: 0;
   overflow: hidden;
@@ -1669,14 +1997,20 @@
   }
 }
 
+@keyframes chat-icon-pop {
+  from {
+    opacity: 0;
+    scale: 0.4;
+  }
+  60% {
+    opacity: 1;
+    scale: 1.15;
+  }
+}
+
 @keyframes chat-answer-reveal {
   from {
     opacity: 0;
-    clip-path: inset(0 0 100% 0);
-  }
-  to {
-    opacity: 1;
-    clip-path: inset(0);
   }
 }
 
@@ -1686,23 +2020,38 @@
   }
 }
 
-/* Animate a background 2.5 times the text width from 100% to 0%. */
+/* Compositor-only pulse to avoid per-frame background-clip repaints on low-end GPUs. */
 @keyframes chat-shimmer {
-  from {
-    background-position: 100% 0;
+  0%,
+  100% {
+    opacity: 1;
   }
-  to {
-    background-position: 0% 0;
+  50% {
+    opacity: 0.52;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
+  /* With reduced motion, delay the dim to avoid flashing during quick page loads. */
+  .conversationContent,
+  .paneBarTitle,
+  .paneBarAction,
+  .paneBarNote {
+    transition-duration: 0s;
+  }
+
+  .conversationContent[data-pending],
+  .paneBar[data-pending] :is(.paneBarTitle, .paneBarAction, .paneBarNote) {
+    transition-delay: var(--squire-delay-loading);
+  }
+
   .messageActions,
   .actionButton,
   .workToggleCaret,
   .editCancel,
   .editSubmit,
-  .attachRemove {
+  .attachRemove,
+  .dragPreview[data-returning="true"] {
     transition: none;
   }
 
@@ -1714,25 +2063,27 @@
     scale: none;
   }
 
+  .composerSend[data-send-state="idle"] .sendButton:hover:not(:disabled) svg {
+    translate: none;
+  }
+
+  .greetingWord,
+  .homeMark,
   .spinner,
-  .stopLoader::after,
+  .composerSend::after,
   .historySpinner,
   .modelPickerReasoningSpinner,
+  .backgroundJobTriggerLabel,
   .toolIcon[data-motion] > .toolIconLogo,
   .turn[data-entering] > .userGroup > .userMessage,
   .turn > .userMessage[data-queued],
-  .reply[data-reveal] .assistantContent > .answer {
+  .reply[data-reveal] .assistantContent > .answer,
+  .reply[data-reveal] > .routineCard {
     animation: none;
   }
 
   .reply[data-reveal] > .messageActions {
     visibility: visible;
-    animation: none;
-  }
-
-  .backgroundJobTriggerLabel {
-    color: var(--base);
-    background-image: none;
     animation: none;
   }
 }
@@ -1805,6 +2156,7 @@
   /* Use the editor frame as the focus indicator. */
   &:focus-visible {
     outline: none;
+    box-shadow: none;
   }
 }
 
@@ -1816,6 +2168,8 @@
   flex-direction: row;
   min-inline-size: 0;
   block-size: var(--chat-actions-height);
+  /* Match the actions row's own spacing above it, so the editor adds no height. */
+  margin-block-start: var(--squire-space-half);
 
   align-items: center;
   gap: var(--squire-space-half);
@@ -1829,7 +2183,7 @@
   justify-content: center;
   block-size: 100%;
   min-height: 0;
-  padding-inline: calc(var(--squire-space-1) + var(--squire-space-half));
+  padding-inline: var(--squire-click-pad-inline);
   font: var(--text-small);
   border-radius: var(--squire-round-md);
   transition: scale var(--squire-duration-fast) var(--squire-easing-standard);
@@ -1887,98 +2241,23 @@
   }
 }
 
-.historyPreview[data-error] {
-  color: var(--error);
-}
-
 .historyMenuTrigger {
   min-inline-size: 0;
   inline-size: 100%;
 }
 
-/* The history context menu is placed in the modal sidebar on mobile. */
+/* The history context menu wears the shared options menu's look; this places it, at the pointer,
+ * and in the modal sidebar on mobile. */
 .historyActionsMenu {
   position: fixed;
   inset: auto;
   z-index: var(--squire-z-overlay);
-  display: flex;
-  flex-direction: column;
-  min-inline-size: calc(var(--squire-space-17) * 1.1);
   max-inline-size: calc(100dvw - var(--squire-space-2));
-  gap: var(--squire-space-quarter);
-  margin: 0;
-  padding: var(--squire-space-half);
   overflow: visible;
-  border: var(--squire-surface-stroke) solid var(--fainter-stroke);
-  border-radius: var(--squire-round-md);
-  background: var(--innate-color-base);
-  color: var(--innate-color-text);
-  box-shadow: var(--innate-shadow-tooltip-stack);
-  font: var(--text-small);
 }
 
 .historyActionsMenu:not(:popover-open) {
   display: none;
-}
-
-.historyMenuItem {
-  display: flex;
-  align-items: center;
-  inline-size: 100%;
-  min-block-size: var(--squire-space-4);
-  gap: var(--squire-space-1);
-  padding-inline: var(--squire-space-1);
-  border: 0;
-  border-radius: var(--squire-round-sm);
-  background: transparent;
-  color: inherit;
-  font: var(--text-small);
-  text-align: start;
-  cursor: pointer;
-
-  & svg {
-    inline-size: var(--squire-space-2);
-    block-size: var(--squire-space-2);
-  }
-
-  &:hover:not(:disabled),
-  &:focus-visible {
-    background: var(--hover-state-lighter);
-  }
-
-  &:active:not(:disabled) {
-    background: var(--hover-state);
-  }
-
-  &:focus-visible {
-    outline: var(--squire-focus-ring);
-    outline-offset: calc(var(--squire-space-quarter) * -1);
-  }
-
-  &:disabled {
-    opacity: var(--squire-opacity-faded);
-    cursor: default;
-  }
-
-  &[data-tone="danger"] {
-    color: var(--error);
-  }
-}
-
-.historyMenuError {
-  padding-inline: var(--squire-space-1);
-  font: var(--text-small);
-  color: var(--error);
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
-
-.searchShortcut {
-  font: var(--text-small);
-  color: var(--chat-text-muted);
-  border: 1px solid var(--fainter-stroke);
-  border-radius: var(--squire-round-sm);
-  padding-inline: var(--squire-space-half);
 }
 
 /* Apply one focus ring to the search container. */
@@ -1999,24 +2278,14 @@
 }
 
 .searchField {
-  display: flex;
-  flex-direction: row;
-  min-inline-size: 0;
-  & > :nth-child(2) {
-    flex: 1 1 0;
-    min-inline-size: 0;
-  }
-
-  align-items: center;
-  gap: var(--squire-space-1);
   padding: var(--squire-space-2);
   border-block-end: 1px solid var(--fainter-stroke);
   border-start-start-radius: calc(var(--squire-round-lg) - var(--squire-surface-stroke));
   border-start-end-radius: calc(var(--squire-round-lg) - var(--squire-surface-stroke));
 
   &:focus-within {
-    border-color: var(--accent);
-    box-shadow: inset 0 0 0 1px var(--accent);
+    border-color: var(--squire-focus-color);
+    box-shadow: inset 0 0 0 1px var(--squire-focus-color);
   }
 
   & svg {
@@ -2057,8 +2326,9 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  inline-size: var(--squire-space-4);
-  block-size: var(--squire-space-4);
+  inline-size: var(--squire-click-icon);
+  block-size: var(--squire-click-icon);
+  padding: var(--squire-click-pad-block);
   color: var(--chat-text-muted);
   border-radius: var(--squire-round-full);
 
@@ -2104,29 +2374,82 @@
   color: var(--chat-text-muted);
 }
 
-.searchRow {
+.searchRowItem {
   display: flex;
-  flex-direction: column;
-  gap: var(--squire-text-gap);
-  width: 100%;
-  min-width: 0;
-  padding: var(--squire-space-1);
-  text-align: start;
+  align-items: center;
+  gap: var(--squire-space-half);
+  min-inline-size: 0;
   border-radius: var(--squire-round-sm);
 
-  &:hover {
+  &:hover:not([data-active]):not([data-menu-open="true"]) {
     background-color: var(--hover-state-lighter);
   }
 
-  &:active,
-  &[data-active] {
-    background-color: var(--hover-state);
+  &[data-active],
+  &[data-menu-open="true"] {
+    background-color: var(--selected-state);
   }
 
   /* Mark the active result while keyboard focus stays in the input. */
   &[data-active] {
     outline: var(--squire-focus-ring);
     outline-offset: calc(var(--squire-focus-width) * -1);
+  }
+
+  &:is(:hover, :focus-within, [data-active], [data-menu-open="true"]) .searchRowMenuBtn {
+    opacity: 1;
+  }
+}
+
+.searchRow,
+.searchRowRename {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  gap: var(--squire-text-gap);
+  min-inline-size: 0;
+  padding: var(--squire-click-pad-block) var(--squire-click-pad-inline);
+  text-align: start;
+  border-radius: var(--squire-round-sm);
+}
+
+.searchRow:focus-visible {
+  outline: none;
+}
+
+.searchRowMenuBtn {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  inline-size: var(--squire-click-icon);
+  block-size: var(--squire-click-icon);
+  margin-inline-end: var(--squire-space-half);
+  padding: 0;
+  border-radius: var(--squire-round-sm);
+  color: var(--chat-text-muted);
+  opacity: 0;
+  transition:
+    opacity var(--squire-duration-fast) var(--squire-easing-standard),
+    background-color var(--squire-duration-fast) var(--squire-easing-standard),
+    color var(--squire-duration-fast) var(--squire-easing-standard);
+
+  & svg {
+    inline-size: var(--squire-space-2);
+    block-size: var(--squire-space-2);
+  }
+
+  &:hover,
+  &:focus-visible,
+  &[aria-expanded="true"] {
+    background: var(--hover-state-lighter);
+    color: var(--base);
+    opacity: 1;
+  }
+}
+
+@media (hover: none) {
+  .searchRowMenuBtn {
+    opacity: 1;
   }
 }
 
@@ -2147,16 +2470,6 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.searchRowPreview {
-  min-height: 1lh;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font: var(--text-small);
-  color: var(--chat-text-muted);
 }
 
 .searchMark {
@@ -2293,14 +2606,6 @@
   color: var(--chat-text-muted);
 }
 
-.attachFileText {
-  display: flex;
-  flex-direction: column;
-  flex: 1 1 0;
-  min-inline-size: 0;
-  gap: var(--squire-space-quarter);
-}
-
 .attachFileName {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2328,11 +2633,11 @@
   inset-inline-end: calc(var(--squire-space-half) * -1.5);
   display: flex;
   flex-direction: column;
-  padding: 0;
+  padding: var(--squire-click-pad-block);
   align-items: center;
   justify-content: center;
-  width: var(--squire-space-3);
-  height: var(--squire-space-3);
+  width: var(--squire-click-icon);
+  height: var(--squire-click-icon);
   border-radius: var(--squire-round-full);
   color: var(--chat-text-muted);
   background-color: var(--foreground);
@@ -2357,6 +2662,11 @@
 }
 
 @media (hover: none) {
+  .messageActions {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
   .attachRemove:not(:disabled) {
     opacity: 1;
   }
@@ -2364,12 +2674,34 @@
 
 /* Expand the invisible touch target to 44px. */
 @media (pointer: coarse) {
+  .backgroundJobStop {
+    inline-size: var(--squire-target-min);
+    block-size: var(--squire-target-min);
+  }
+
   .attachRemove::before {
     content: "";
     position: absolute;
     inset: calc(var(--squire-space-1) * -1.25);
     border-radius: var(--squire-round-full);
   }
+}
+
+.attachUploading {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  border-radius: var(--squire-round-lg);
+  background: color-mix(in srgb, var(--foreground) 75%, transparent);
+  color: var(--base);
+  pointer-events: none;
+}
+
+.attachThumb[data-kind="file"] .attachUploading {
+  inset: 0 auto 0 var(--squire-space-1);
+  inline-size: var(--squire-space-5);
+  border-radius: var(--squire-round-md);
 }
 
 /* Match placeholder height to loaded tiles to avoid layout shifts. */
@@ -2489,14 +2821,90 @@
   text-overflow: ellipsis;
 }
 .modelOptions {
-  min-width: 0;
+  min-inline-size: var(--squire-space-17);
   margin-inline-start: auto;
   font: var(--text-small);
+}
+/* The computer a chat runs on sits right before the model, so the two read as one group. */
+.composerDevice {
+  display: flex;
+  flex-shrink: 0;
+  min-inline-size: 0;
+  margin-inline-start: auto;
+  font: var(--text-small);
+
+  /* An icon-only trigger must keep both padding edges when the model name is long. */
+  & .modelTrigger {
+    flex-shrink: 0;
+    justify-content: center;
+    min-inline-size: calc(var(--squire-space-2) + 2 * var(--squire-click-pad-inline));
+  }
+
+  /* Both triggers carry their own inline padding, so the row's full gap would read as two
+   * separate groups; half of it keeps them one. */
+  & + .modelOptions {
+    margin-inline-start: calc(var(--squire-space-1) * -1);
+  }
+}
+/* Holds the computer trigger's place while the computers are read, so the row does not open a gap
+ * and then close it. */
+.composerDeviceSkeleton {
+  inline-size: var(--squire-space-17);
+  block-size: 0.75em;
+}
+
+/* A wide composer names the computer beside its mark, so no caret is needed. */
+.composerDeviceCaret {
+  display: none;
+}
+
+/* Where the chat pane is narrow, the computer is its icon; its name stays in the tooltip and the
+ * accessible label, and the model keeps the room. Without the name, the chevron and an outline are
+ * what say the mark can be tapped. */
+@container chat-pane (max-width: 34rem) {
+  .composerDeviceName {
+    display: none;
+  }
+
+  .composerDevice .modelTrigger {
+    border: 1px solid var(--fainter-stroke);
+    border-radius: var(--squire-round-pill);
+  }
+
+  .composerDeviceCaret {
+    display: block;
+    inline-size: var(--squire-space-1);
+    block-size: var(--squire-space-1);
+  }
+}
+/* An open conversation's computer: the model trigger's look, without its press states. */
+.runOnChip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--squire-space-1);
+  min-inline-size: 0;
+  max-inline-size: min(100%, var(--squire-popup-width-medium));
+  padding: var(--squire-space-half) var(--squire-space-1);
+  color: var(--shallow);
+  white-space: nowrap;
+
+  & svg {
+    flex: none;
+    inline-size: var(--squire-space-2);
+    block-size: var(--squire-space-2);
+  }
+}
+/* Stands in for the trigger's mark and label until both are read. */
+.modelTriggerSkeleton {
+  inline-size: min(var(--squire-space-17), 100%);
+  block-size: 0.75em;
 }
 .modelTrigger {
   display: inline-flex;
   flex-direction: row;
-  min-inline-size: 0;
+  min-inline-size: var(--squire-space-17);
+  /* One height while loading and loaded, so the skeleton never shifts what is around it. */
+  min-block-size: calc(max(1lh, var(--squire-space-2)) + 2 * var(--squire-click-pad-block));
   & > :nth-child(2) {
     flex: 1 1 0;
     min-inline-size: 0;
@@ -2504,7 +2912,7 @@
 
   align-items: center;
   gap: var(--squire-space-1);
-  padding: var(--squire-space-half) var(--squire-space-1);
+  padding: var(--squire-click-pad-block) var(--squire-click-pad-inline);
   max-inline-size: min(100%, var(--squire-popup-width-medium));
   border-radius: var(--squire-round-sm);
   color: var(--shallow);
@@ -2512,11 +2920,6 @@
   & svg {
     inline-size: var(--squire-space-2);
     block-size: var(--squire-space-2);
-  }
-  & .modelTriggerCaret {
-    inline-size: var(--squire-space-1);
-    block-size: var(--squire-space-1);
-    rotate: -90deg;
   }
   &:hover,
   &:focus-visible {
@@ -2575,26 +2978,16 @@
   padding: var(--squire-space-1);
 }
 .modelPickerSearch {
-  display: flex;
-  flex-direction: row;
-  min-inline-size: 0;
-  & > :nth-child(2) {
-    flex: 1 1 0;
-    min-inline-size: 0;
-  }
-
-  align-items: center;
-  gap: var(--squire-space-1);
   padding-inline: var(--squire-space-1);
   min-block-size: var(--squire-space-5);
-  border: 1px solid var(--fainter-stroke);
+  border: var(--squire-surface-stroke) solid var(--line-highlight);
   border-radius: var(--squire-round-sm);
   background: var(--background);
   color: var(--shallow);
 
   &:focus-within {
-    border-color: var(--accent);
-    outline: 1px solid var(--accent);
+    border-color: var(--squire-focus-color);
+    outline: var(--squire-surface-stroke) solid var(--squire-focus-color);
     outline-offset: 0;
   }
 
@@ -2621,7 +3014,6 @@
 .modelPickerResults {
   display: flex;
   flex-direction: column;
-
   justify-content: start;
   min-block-size: 0;
   overflow-y: auto;
@@ -2640,17 +3032,12 @@
   }
 }
 /* Group model rows by provider. */
-.modelPickerGroups {
+.modelPickerGroups,
+.modelPickerList {
   display: flex;
   flex-direction: column;
-
   padding: 0;
   list-style: none;
-}
-.modelPickerGroup {
-  display: flex;
-  flex-direction: column;
-  min-inline-size: 0;
 }
 .modelPickerGroupHeading {
   padding-block: var(--squire-space-2) var(--squire-space-half);
@@ -2664,44 +3051,17 @@
 .modelPickerGroup:first-child .modelPickerGroupHeading {
   padding-block-start: var(--squire-space-half);
 }
-.modelPickerList {
-  display: flex;
-  flex-direction: column;
-
-  padding: 0;
-  list-style: none;
-}
 .modelPickerRow {
-  display: flex;
-  flex-direction: row;
-  min-inline-size: 0;
-  & > :nth-child(1) {
-    flex: 1 1 0;
-    min-inline-size: 0;
-  }
-
   align-items: center;
   gap: var(--squire-space-1);
   inline-size: 100%;
-  min-block-size: var(--squire-space-5);
-  padding: var(--squire-space-1);
+  min-block-size: 0;
+  padding: var(--squire-click-pad-block) var(--squire-click-pad-inline);
   border-radius: var(--squire-round-sm);
+  font: inherit;
+  font-size: inherit;
+  font-weight: inherit;
   text-align: start;
-
-  /* Target InnateButton's label span. */
-  & > span {
-    display: flex;
-    flex-direction: row;
-    min-inline-size: 0;
-    & > :nth-child(2) {
-      flex: 1 1 0;
-      min-inline-size: 0;
-    }
-
-    align-items: center;
-    gap: var(--squire-space-1);
-    min-inline-size: 0;
-  }
 
   &:hover,
   &:focus-visible {
@@ -2739,9 +3099,12 @@
 .modelPickerMore,
 .modelPickerCustom,
 .modelPickerError button {
-  min-block-size: var(--squire-space-5);
-  padding: var(--squire-space-1);
+  min-block-size: 0;
+  padding: var(--squire-click-pad-block) var(--squire-click-pad-inline);
   border-radius: var(--squire-round-sm);
+  font: inherit;
+  font-size: inherit;
+  font-weight: inherit;
   text-align: start;
 
   &:hover,
@@ -2754,19 +3117,11 @@
   }
 }
 .modelPickerCustom {
-  display: flex;
-  flex-direction: row;
-  min-inline-size: 0;
-  & > :nth-child(1) {
-    flex: 1 1 0;
-    min-inline-size: 0;
-  }
-
   align-items: center;
   gap: var(--squire-space-1);
   border-block-start: 1px solid var(--fainter-stroke);
   border-radius: 0;
-  padding-inline: var(--squire-space-2);
+  padding-inline: var(--squire-click-pad-inline);
 
   & span {
     white-space: normal;
@@ -2780,12 +3135,10 @@
 .modelPickerFooter {
   display: flex;
   flex-direction: column;
-
   border-block-start: 1px solid var(--fainter-stroke);
 
   & .modelPickerReasoningTrigger {
-    min-block-size: var(--squire-space-5);
-    padding-inline: var(--squire-space-2);
+    padding-inline: var(--squire-click-pad-inline);
     border-radius: 0;
     color: var(--shallow);
     text-decoration: none;
@@ -2810,16 +3163,6 @@
 }
 
 .modelPickerReasoningTrigger {
-  display: flex;
-  flex-direction: row;
-  min-inline-size: 0;
-  & > :nth-child(2) {
-    flex: 1 1 0;
-    min-inline-size: 0;
-  }
-
-  align-items: center;
-  gap: var(--squire-space-1);
   inline-size: 100%;
   font: inherit;
   text-align: start;
@@ -2836,35 +3179,14 @@
   animation: chat-spin var(--squire-duration-spin) linear infinite;
 }
 
+/* The shared options menu, at the model picker's width. */
 .modelPickerReasoningMenu {
   inline-size: min(var(--squire-popup-width-medium), calc(100dvw - var(--squire-space-4)));
-
-  & [role="menuitemradio"] {
-    min-block-size: var(--squire-space-4);
-    padding-block: 0;
-
-    &:hover,
-    &[data-highlighted="true"] {
-      color: var(--base);
-      background: var(--hover-state-lighter);
-    }
-  }
 }
 
 .reasoningHint {
-  max-inline-size: 100%;
-  padding: var(--squire-space-1);
-  font: var(--text-small);
-  color: var(--shallow);
   white-space: normal;
   text-wrap: pretty;
-}
-
-.reasoningError {
-  padding: var(--squire-space-1);
-  font: var(--text-small);
-  color: var(--error);
-  overflow-wrap: anywhere;
 }
 
 .modelPickerError {
@@ -2900,4 +3222,844 @@
 .messageAttachments :focus-visible {
   outline: var(--squire-focus-ring);
   outline-offset: var(--squire-space-quarter);
+}
+
+.acpReadOnly {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--squire-space-2);
+  padding: var(--squire-space-1) var(--squire-space-2);
+  font: var(--text-small);
+  color: var(--shallow);
+  background: var(--hover-state-lighter);
+  border-radius: var(--squire-round-sm);
+}
+
+.acpNewChatButton {
+  flex-shrink: 0;
+  padding: var(--squire-space-quarter) var(--squire-space-1);
+  font: var(--text-small);
+  color: var(--accent-ink);
+  border-radius: var(--squire-round-xs);
+
+  &:hover,
+  &:focus-visible {
+    background: var(--hover-state);
+  }
+}
+
+/* Split-Screen Chat Stage & Panes --------------------------------------- */
+
+.chatWorkspace {
+  position: relative;
+  display: flex;
+  flex-direction: row;
+  flex: 1 1 0;
+  min-inline-size: 0;
+  min-block-size: 0;
+  overflow: hidden;
+}
+
+.splitStage {
+  position: relative;
+  display: flex;
+  flex-direction: row;
+  flex: 1 1 0;
+  min-inline-size: 0;
+  min-block-size: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+
+  &[data-resizing="true"] {
+    user-select: none;
+    cursor: ew-resize;
+  }
+
+  &[data-resizing="true"] .chatPane {
+    transition: none;
+  }
+
+  /* A phone has no room for panes side by side: each takes the full width, and the split swipes
+   * from one to the next. */
+  &[data-split="true"][data-mobile="true"] {
+    scroll-snap-type: x mandatory;
+    overscroll-behavior-x: contain;
+  }
+
+  &[data-split="true"][data-mobile="true"] .chatPane[data-split-pane="true"] {
+    flex: 0 0 100%;
+    min-inline-size: 100%;
+    scroll-snap-align: start;
+    scroll-snap-stop: always;
+    transition: none;
+  }
+
+  /* Line the title strip up beside the floating sidebar button rather than under it. */
+  &[data-mobile="true"] .paneBar {
+    block-size: var(--squire-space-7);
+  }
+
+  &[data-mobile="true"] .paneBar {
+    padding-inline-start: var(--squire-space-8);
+  }
+}
+
+.chatPane {
+  position: relative;
+  display: flex;
+  flex-direction: row;
+  flex: 1 1 0;
+  min-inline-size: 0;
+  min-block-size: 0;
+  overflow: hidden;
+  isolation: isolate;
+  container: chat-pane / inline-size;
+
+  &[data-split-pane="true"] {
+    flex: var(--pane-flex, 1) 1 0;
+    /* Set by the stage: up to three panes shrink to fit it, a fourth keeps the minimum and the
+       stage scrolls. The divider clamps to the same width (`splitPaneMinWidth`). */
+    min-inline-size: min(var(--split-pane-min), var(--split-pane-fit));
+    transition: flex-grow 260ms var(--squire-easing-entrance);
+  }
+}
+
+.chatPaneMain {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-inline-size: 0;
+  min-block-size: 0;
+  overflow: hidden;
+}
+
+/* Every chat's header. It is as tall as the sidebar's top row, whose controls it lines up
+   with, and its rule runs from the sidebar's edge to the window's. */
+.paneBar {
+  position: relative;
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--squire-space-2);
+  min-inline-size: 0;
+  block-size: var(--app-header-height);
+  padding-inline: var(--squire-space-3) var(--squire-space-2);
+  border-block-end: 1px solid var(--fainter-stroke);
+  /* Eased with the sidebar's floating toggle (220ms ease), so the title moves aside as it
+     arrives instead of jumping. */
+  transition: padding-inline-start 220ms ease;
+
+  /* The sidebar's floating toggle sits at the start of the leftmost header. */
+  &[data-clear-toggle="true"] {
+    padding-inline-start: calc(
+      var(--squire-space-5) + var(--squire-space-4) + var(--squire-space-half) +
+        var(--squire-space-2)
+    );
+  }
+
+  &[data-split="true"][data-focused="true"]::before {
+    content: "";
+    position: absolute;
+    inset-block-start: 0;
+    inset-inline: 0;
+    block-size: var(--squire-space-quarter);
+    background-color: color-mix(in srgb, var(--base) 42%, transparent);
+  }
+}
+
+.paneBarActions {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--squire-space-half);
+}
+
+/* Quiet text actions: no fill or outline until hovered. */
+.paneBarAction {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--squire-space-half);
+  padding: var(--squire-click-pad-block) var(--squire-click-pad-inline);
+  border-radius: var(--squire-round-sm);
+  color: var(--shallow);
+  font: var(--text-small);
+  text-decoration: none;
+  cursor: pointer;
+  transition:
+    background-color var(--squire-duration-fast) var(--squire-easing-standard),
+    color var(--squire-duration-fast) var(--squire-easing-standard),
+    opacity var(--squire-duration-reveal) ease;
+
+  &:hover,
+  &:focus-visible,
+  &[aria-expanded="true"] {
+    background-color: var(--hover-state-lighter);
+    color: var(--base);
+  }
+
+  &:focus-visible {
+    outline: var(--squire-focus-ring);
+    outline-offset: calc(var(--squire-focus-width) * -1);
+  }
+}
+
+.paneBarNote {
+  color: var(--shallow);
+  font: var(--text-small);
+}
+
+.paneBarRoutineMark {
+  flex: none;
+  inline-size: var(--squire-space-2);
+  block-size: var(--squire-space-2);
+  color: var(--shallow);
+}
+
+.paneBarTitle {
+  display: flex;
+  flex: 1 1 0;
+  align-items: center;
+  gap: var(--squire-space-1);
+  min-inline-size: 0;
+  color: var(--base);
+  font: var(--text-body);
+  font-weight: 500;
+
+  /* In a split only the focused pane's title is at full strength. */
+  .paneBar[data-split="true"]:not([data-focused="true"]) & {
+    color: var(--shallow);
+  }
+}
+
+.paneBarCloseBtn {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  inline-size: calc(var(--squire-space-3) + var(--squire-space-half));
+  block-size: calc(var(--squire-space-3) + var(--squire-space-half));
+  padding: 0;
+  border-radius: var(--squire-round-sm);
+  color: var(--shallow);
+  transition:
+    background-color var(--squire-duration-fast) var(--squire-easing-standard),
+    color var(--squire-duration-fast) var(--squire-easing-standard);
+
+  & svg {
+    inline-size: calc(var(--squire-space-1) + var(--squire-space-half));
+    block-size: calc(var(--squire-space-1) + var(--squire-space-half));
+  }
+
+  &:hover,
+  &:focus-visible {
+    color: var(--base);
+    background-color: var(--hover-state-lighter);
+  }
+
+  &:focus-visible {
+    outline: var(--squire-focus-ring);
+    outline-offset: calc(var(--squire-surface-stroke) * -1);
+  }
+}
+
+/* Edited in place: a hover surface says it can be edited, and the edit shows its whole line. */
+.paneBarTitleText {
+  min-inline-size: 0;
+  margin-inline: calc(var(--squire-space-half) * -1);
+  padding: var(--squire-space-quarter) var(--squire-space-half);
+  overflow: hidden;
+  border-radius: var(--squire-round-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: text;
+  outline: none;
+  transition: background-color var(--squire-duration-fast) var(--squire-easing-standard);
+
+  &:hover {
+    background-color: var(--hover-state-lighter);
+  }
+
+  /* Editing looks like the sidebar's rename: the stronger hover surface, no outline. */
+  &:focus {
+    text-overflow: clip;
+    background-color: var(--hover-state);
+  }
+}
+
+.paneFocusDot {
+  flex: none;
+  inline-size: calc(var(--squire-space-half) + var(--squire-space-quarter));
+  block-size: calc(var(--squire-space-half) + var(--squire-space-quarter));
+  border-radius: var(--squire-round-full);
+  background-color: var(--line-highlight);
+  transition: background-color var(--squire-duration-fast) var(--squire-easing-standard);
+
+  &[data-focused="true"] {
+    background-color: var(--base);
+  }
+}
+
+@container chat-pane (max-width: 36rem) {
+  .jumpToEnd {
+    inset-inline-end: var(--squire-space-2);
+  }
+}
+
+/* Draggable Split Divider ----------------------------------------------- */
+
+@keyframes split-divider-enter {
+  from {
+    opacity: 0;
+  }
+}
+
+.splitDivider {
+  position: relative;
+  z-index: var(--squire-z-raised);
+  flex: 0 0 1px;
+  inline-size: 1px;
+  background-color: var(--fainter-stroke);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: ew-resize;
+  touch-action: none;
+  animation: split-divider-enter 280ms var(--squire-easing-entrance) backwards;
+
+  /* 9px centered invisible pointer hit area around the 1px hairline. */
+  &::before {
+    content: "";
+    position: absolute;
+    inset-block: 0;
+    inset-inline: calc(var(--squire-space-half) * -1);
+  }
+
+  &:hover,
+  &:focus-visible,
+  &[data-resizing="true"] {
+    background-color: color-mix(in srgb, var(--base) 38%, transparent);
+  }
+
+  &:focus-visible {
+    outline: var(--squire-focus-ring);
+    outline-offset: 0;
+  }
+}
+
+.splitDividerGrip {
+  position: relative;
+  z-index: 1;
+  inline-size: calc(var(--squire-space-quarter) + 1px);
+  block-size: calc(var(--squire-space-3) + var(--squire-space-half));
+  border-radius: var(--squire-round-pill);
+  background-color: var(--line-highlight);
+  opacity: 0.65;
+  pointer-events: none;
+  transition:
+    opacity var(--squire-duration-fast) var(--squire-easing-standard),
+    background-color var(--squire-duration-fast) var(--squire-easing-standard),
+    block-size var(--squire-duration-fast) var(--squire-easing-standard);
+
+  .splitDivider:hover &,
+  .splitDivider:focus-visible & {
+    opacity: 1;
+    background-color: var(--shallow);
+  }
+
+  .splitDivider[data-resizing="true"] & {
+    opacity: 1;
+    block-size: var(--squire-space-5);
+    background-color: var(--base);
+  }
+}
+
+/* Windows-Style Drag-to-Snap Overlay (no text labels) ------------------- */
+
+.snapLayer {
+  --snap-inset: calc(var(--squire-space-1) + var(--squire-space-half));
+
+  position: absolute;
+  inset: 0;
+  z-index: var(--squire-z-overlay);
+  pointer-events: none;
+}
+
+.snapGuides {
+  position: absolute;
+  inset: var(--snap-inset);
+  display: grid;
+  grid-template-columns: repeat(var(--snap-total), minmax(0, 1fr));
+  gap: var(--snap-inset);
+  opacity: 0;
+  transition: opacity 220ms var(--squire-easing-standard);
+
+  &[data-visible="true"] {
+    opacity: 1;
+  }
+}
+
+.snapGuideSlot {
+  border-radius: var(--squire-round-lg);
+  background-color: color-mix(in srgb, var(--base) 2%, transparent);
+  border: 1px dashed color-mix(in srgb, var(--base) 16%, transparent);
+}
+
+.snapHighlight {
+  position: absolute;
+  inset-block: var(--snap-inset);
+  inset-inline-start: var(--snap-left, var(--snap-inset));
+  inline-size: var(--snap-width, calc(100% - var(--snap-inset) * 2));
+  border-radius: var(--squire-round-lg);
+  background-color: color-mix(in srgb, var(--base) 6.5%, transparent);
+  border: var(--squire-surface-stroke) solid color-mix(in srgb, var(--base) 34%, transparent);
+  backdrop-filter: blur(4px);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--base) 6%, transparent);
+  opacity: 0;
+  scale: 0.965;
+  transform-origin: center;
+  transition:
+    opacity 200ms var(--squire-easing-standard),
+    scale 260ms var(--squire-easing-entrance);
+
+  &[data-visible="true"] {
+    opacity: 1;
+    scale: 1;
+  }
+
+  &[data-glide="true"] {
+    transition:
+      opacity 200ms var(--squire-easing-standard),
+      scale 260ms var(--squire-easing-entrance),
+      inset-inline-start 300ms var(--squire-easing-entrance),
+      inline-size 300ms var(--squire-easing-entrance);
+  }
+}
+
+/* Sidebar Split History Row --------------------------------------------- */
+
+.splitHistoryButton {
+  padding-inline-end: var(--squire-space-4);
+}
+
+.splitRowIcon {
+  flex: none;
+  inline-size: var(--squire-space-2);
+  block-size: var(--squire-space-2);
+  color: var(--chat-text-muted);
+
+  .historyButton[data-selected] & {
+    color: var(--base);
+  }
+}
+
+.splitRowSubtitle {
+  font: var(--text-tiny);
+  color: var(--chat-text-muted);
+}
+
+.splitSeparateBtn {
+  position: absolute;
+  inset-block-start: var(--squire-space-1);
+  inset-inline-end: var(--squire-space-1);
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  inline-size: var(--squire-space-3);
+  block-size: var(--squire-space-3);
+  padding: 0;
+  color: var(--chat-text-muted);
+  border-radius: var(--squire-round-sm);
+  opacity: 0;
+  transition:
+    opacity var(--squire-duration-fast) var(--squire-easing-standard),
+    color var(--squire-duration-fast) var(--squire-easing-standard),
+    background-color var(--squire-duration-fast) var(--squire-easing-standard);
+
+  /* Keep the hit area compact inside the sidebar row instead of overlapping the row link. */
+  &::after {
+    inset: calc(var(--squire-space-half) * -1);
+  }
+
+  & svg {
+    inline-size: calc(
+      var(--squire-space-1) + var(--squire-space-half) + var(--squire-space-quarter)
+    );
+    block-size: calc(
+      var(--squire-space-1) + var(--squire-space-half) + var(--squire-space-quarter)
+    );
+  }
+
+  .historyItem:hover &,
+  .historyItem:focus-within & {
+    opacity: 1;
+  }
+
+  &:hover,
+  &:focus-visible {
+    opacity: 1;
+    color: var(--base);
+    background-color: var(--hover-state);
+  }
+
+  &:focus-visible {
+    outline: var(--squire-focus-ring);
+    outline-offset: var(--squire-space-quarter);
+  }
+}
+
+@media (hover: none) {
+  .splitSeparateBtn {
+    opacity: 0.72;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chatPane,
+  .paneFocusDot,
+  .splitDividerGrip,
+  .snapGuides,
+  .snapHighlight,
+  .splitSeparateBtn {
+    transition: none;
+  }
+
+  .splitDivider {
+    animation: none;
+  }
+}
+
+/* Header strip on routine conversations: routine chip on the left, Runs menu on the right. */
+
+.routineRunsChevron {
+  inline-size: var(--squire-space-2);
+  block-size: var(--squire-space-2);
+  /* The menu opens below. */
+  rotate: 90deg;
+}
+
+.routineRunsPopover {
+  inline-size: var(--squire-popup-width-large);
+  max-block-size: var(--chat-search-height);
+  padding: var(--squire-space-1);
+  /* Like the model picker: shadow only, no stroke of its own. */
+  border-radius: var(--squire-round-md);
+  background: var(--foreground);
+  box-shadow: var(--chat-picker-shadow);
+  overflow-y: auto;
+}
+
+.routineRunsBody {
+  display: flex;
+  flex-direction: column;
+  gap: var(--squire-space-quarter);
+}
+
+.routineRunsList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--squire-space-quarter);
+}
+
+.routineRunItem {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--squire-space-2);
+  inline-size: 100%;
+  padding: var(--squire-space-1) var(--squire-click-pad-inline);
+  border: none;
+  border-radius: var(--squire-round-md);
+  background-color: transparent;
+  color: var(--base);
+  text-align: start;
+  cursor: pointer;
+  transition: background-color var(--squire-duration-fast) var(--squire-easing-standard);
+
+  &:hover:not(:disabled),
+  &:focus-visible:not(:disabled) {
+    background-color: var(--hover-state);
+  }
+
+  &:disabled {
+    opacity: var(--squire-opacity-dim);
+    cursor: default;
+  }
+}
+
+.routineRunMain {
+  display: flex;
+  flex-direction: column;
+  gap: var(--squire-space-quarter);
+  min-inline-size: 0;
+  flex: 1;
+}
+
+.routineRunFired {
+  font: var(--text-small);
+  font-weight: 500;
+  color: var(--base);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.routineRunTime {
+  font: var(--text-small);
+  color: var(--chat-text-muted);
+}
+
+.routineRunOutcome {
+  flex: none;
+  font: var(--text-small);
+  font-weight: 500;
+  color: var(--chat-text-muted);
+
+  &[data-outcome="finished"] {
+    color: var(--success);
+  }
+
+  &[data-outcome="failed"] {
+    color: var(--error);
+  }
+
+  &[data-outcome="running"] {
+    color: var(--pending);
+  }
+}
+
+.routineRunsEmpty,
+.routineRunsError {
+  margin: 0;
+  padding: var(--squire-space-2);
+  font: var(--text-small);
+  white-space: normal;
+  text-wrap: wrap;
+}
+
+.routineRunsEmpty {
+  color: var(--chat-text-muted);
+}
+
+.routineRunsError {
+  color: var(--error);
+}
+
+/* Routine opening bubble and background-job wake bubble: the full column
+   width in the distinct routine tint, with the tail at its foot on the left,
+   mirroring the user bubble's. */
+.routineBubble {
+  display: flex;
+  flex-direction: column;
+  gap: var(--squire-space-1);
+  align-self: stretch;
+  padding: var(--squire-space-2);
+  border: 1px solid var(--chat-routine-bubble-stroke);
+  border-radius: var(--squire-round-lg);
+  border-end-start-radius: 0;
+  background-color: var(--chat-routine-bubble);
+  color: var(--base);
+}
+
+/* A background job that finished after its turn: one muted line, not a bubble. */
+.finishedJob {
+  display: flex;
+  align-items: center;
+  gap: var(--squire-space-1);
+  min-inline-size: 0;
+  margin: 0;
+  font: var(--text-small);
+  color: var(--chat-text-muted);
+
+  &[data-failed="true"] .finishedJobIcon {
+    color: var(--error);
+  }
+}
+
+.finishedJobIcon {
+  flex: none;
+  inline-size: var(--squire-space-2);
+  block-size: var(--squire-space-2);
+}
+
+.finishedJobOutcome {
+  flex: none;
+  color: var(--shallow);
+}
+
+.finishedJobLabel {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.finishedJobTime {
+  flex: none;
+}
+
+.routineBubbleHeader {
+  display: flex;
+  align-items: center;
+  gap: var(--squire-space-1);
+  min-inline-size: 0;
+}
+
+.routineBubbleIcon {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: var(--squire-space-2);
+  block-size: var(--squire-space-2);
+  color: var(--chat-routine-accent);
+
+  & svg {
+    inline-size: 100%;
+    block-size: 100%;
+  }
+}
+
+.routineBubbleName {
+  flex: 1;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: var(--text-small);
+  font-weight: 600;
+  color: var(--base);
+}
+
+.routineBubbleTime {
+  flex: none;
+  font: var(--text-small);
+  color: var(--chat-text-muted);
+}
+
+.routineBubbleEvents {
+  list-style: none;
+  margin: 0;
+  padding: var(--squire-space-1) 0 0;
+  border-block-start: 1px solid var(--chat-routine-bubble-stroke);
+  display: flex;
+  flex-direction: column;
+  gap: var(--squire-space-half);
+}
+
+.routineBubbleEventItem {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--squire-space-2);
+  min-inline-size: 0;
+  font: var(--text-small);
+}
+
+.routineBubbleEventText {
+  flex: 1;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--base);
+}
+
+.routineBubbleEventTime {
+  flex: none;
+  color: var(--chat-text-muted);
+}
+
+.routineBubbleBody {
+  display: flex;
+  flex-direction: column;
+  gap: var(--squire-space-half);
+  padding-block-start: var(--squire-space-1);
+  border-block-start: 1px solid var(--chat-routine-bubble-stroke);
+}
+
+/* The instruction reads at a user message's size and leading, in the quieter colour. */
+.routineBubbleInstruction {
+  margin: 0;
+  line-height: var(--squire-leading-prose);
+  color: var(--shallow);
+  white-space: pre-wrap;
+  text-wrap: wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+/* A routine the agent created in this turn (§7.4, Doop frame `YcNwnssZ9e`). */
+.routineCard {
+  display: flex;
+  align-items: center;
+  gap: var(--squire-space-2);
+  margin-block-start: var(--squire-space-2);
+  padding: var(--squire-space-2);
+  border: 1px solid var(--line-highlight);
+  border-radius: var(--squire-round-md);
+  background-color: var(--foreground);
+}
+
+.routineCardIcon {
+  flex: none;
+  inline-size: var(--squire-space-2);
+  block-size: var(--squire-space-2);
+  color: var(--chat-routine-accent);
+}
+
+.routineCardText {
+  flex: 1;
+  min-inline-size: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--squire-space-quarter);
+}
+
+.routineCardTitle,
+.routineCardSub {
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.routineCardTitle {
+  font: var(--text-body);
+  font-weight: 500;
+  color: var(--base);
+}
+
+.routineCardSub {
+  font: var(--text-small);
+  color: var(--chat-text-muted);
+}
+
+.routineCardOpen {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--squire-space-1);
+  padding: var(--squire-click-pad-block) var(--squire-click-pad-inline);
+  border: 1px solid var(--line-highlight);
+  border-radius: var(--squire-round-md);
+  color: var(--base);
+  font: var(--text-body);
+  text-decoration: none;
+  white-space: nowrap;
+  transition: background-color var(--squire-duration-fast) var(--squire-easing-standard);
+
+  & svg {
+    inline-size: var(--squire-space-2);
+    block-size: var(--squire-space-2);
+  }
+
+  &:hover,
+  &:focus-visible {
+    background-color: var(--hover-state-lighter);
+  }
 }

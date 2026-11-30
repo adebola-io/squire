@@ -1,5 +1,6 @@
 import { Cell } from "retend";
 
+import { LOCAL_DEVICE } from "@/platform/deviceScope";
 import { useChat } from "@/scopes/ChatScope";
 
 import { finalReply, formatDuration, messageText, turnStartedAt, type Turn } from "./chatModel";
@@ -44,25 +45,24 @@ export function useReplyState(
   entering: boolean,
   joinedFollowUp: Cell<string | null>,
 ) {
-  const { snapshot } = useChat();
+  const { snapshot, selected, live } = useChat();
   let shownFinalId: string | null = null;
   const final = Cell.derived(() => {
     const answer = finalReply(turn.get());
-    const running = snapshot.get()?.conversation.executionStatus === "running";
+    const running =
+      snapshot.get()?.conversation.executionStatus === "running" &&
+      live.get()?.kind !== "compacting";
     // Execution can become running before keyed turn indices update. Preserve an already
     // displayed answer during that interval.
     if (running && isLast.get() && answer?.id !== shownFinalId) return null;
     if (answer !== null) shownFinalId = answer.id;
     return answer;
   });
-  const phase = Cell.derived(() =>
-    phaseOf(
-      final.get() !== null,
-      isLast.get(),
-      snapshot.get()?.conversation.executionStatus,
-      joinedFollowUp.get() !== null,
-    ),
-  );
+  const phase = Cell.derived(() => {
+    const status =
+      live.get()?.kind === "compacting" ? "idle" : snapshot.get()?.conversation.executionStatus;
+    return phaseOf(final.get() !== null, isLast.get(), status, joinedFollowUp.get() !== null);
+  });
   // Each turn starts no earlier than its own user message entering the transcript.
   // A queued follow-up can join an existing run, whose conversation-wide executionStartedAt
   // still belongs to the previous turn. Branched runs may instead start after an older message.
@@ -140,7 +140,7 @@ export function useReplyState(
   const prepare = (answer: ReturnType<typeof finalReply>) => {
     if (answer === null || !sawWorking || preparingId === answer.id) return;
     preparingId = answer.id;
-    void prepareReplyMarkdown(messageText(answer))
+    void prepareReplyMarkdown(messageText(answer), selected.peek()?.device ?? LOCAL_DEVICE)
       .catch(() => undefined)
       .then(() => {
         if (preparingId === answer.id) preparedAnswer.set(answer.id);
@@ -151,8 +151,12 @@ export function useReplyState(
   // (a refetch after reconnecting delivers both at once), and that answer needs preparing too.
   prepare(final.get());
 
+  const showsErrorText = Cell.derived(() => true);
+
   return {
     errorText,
+    showsErrorText,
+    startedAt,
     workedFor,
     phase,
     bodyPanes,

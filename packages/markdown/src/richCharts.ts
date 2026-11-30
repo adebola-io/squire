@@ -121,42 +121,42 @@ export function enhanceChart(element: HtmlElement): void {
       );
       append(figure, row);
     }
-  } else if (kind === "donut") {
+  } else if (kind === "donut" || kind === "waffle") {
     const positive = points.filter((point) => point.value > 0);
-    const sum = positive.reduce((total, point) => total + point.value, 0);
-    if (!sum) return;
-    let offset = 0;
-    const stops = positive.map((point, index) => {
-      const start = offset;
-      offset += (point.value / sum) * 100;
-      return tone(index) + " " + start + "% " + offset + "%";
-    });
-    const ring = createNode("div", "ui-chart-donut");
-    setStyle(ring, { background: "conic-gradient(" + stops.join(",") + ")" });
-    append(figure, ring);
-    appendLegend(figure, positive);
-  } else if (kind === "waffle") {
-    const positive = points.filter((p) => p.value > 0);
-    const total = positive.reduce((sum, p) => sum + p.value, 0);
+    const total = positive.reduce((sum, point) => sum + point.value, 0);
     if (!total) return;
-    const cells = positive.map((p) => (p.value / total) * 100);
-    const counts = cells.map(Math.floor);
-    const spare = 100 - counts.reduce((sum, count) => sum + count, 0);
-    const order = cells
-      .map((value, index) => ({ index, fraction: value - counts[index] }))
-      .sort((a, b) => b.fraction - a.fraction);
-    for (let n = 0; n < spare; n++) counts[order[n].index]++;
-    const waffle = createNode("div", "ui-chart-waffle");
-    for (const [index, point] of positive.entries()) {
-      for (let n = 0; n < counts[index]; n++) {
-        const cell = createNode("span");
-        setStyle(cell, { background: tone(index) });
-        setAttribute(cell, "title", point.label + ": " + point.value);
-        append(waffle, cell);
+    let visual: HtmlElement;
+    if (kind === "donut") {
+      let offset = 0;
+      const stops = positive.map((point, index) => {
+        const start = offset;
+        offset += (point.value / total) * 100;
+        return `${tone(index)} ${start}% ${offset}%`;
+      });
+      visual = createNode("div", "ui-chart-donut");
+      setStyle(visual, { background: `conic-gradient(${stops.join(",")})` });
+    } else {
+      const cells = positive.map((p) => (p.value / total) * 100);
+      const counts = cells.map(Math.floor);
+      const spare = 100 - counts.reduce((sum, count) => sum + count, 0);
+      const order = cells
+        .map((value, index) => ({ index, fraction: value - counts[index] }))
+        .sort((a, b) => b.fraction - a.fraction);
+      for (let n = 0; n < spare; n++) counts[order[n].index]++;
+      visual = createNode("div", "ui-chart-waffle");
+      for (const [index, point] of positive.entries()) {
+        for (let n = 0; n < counts[index]; n++) {
+          const cell = createNode("span");
+          setStyle(cell, { background: tone(index) });
+          setAttribute(cell, "title", `${point.label}: ${point.value}`);
+          append(visual, cell);
+        }
       }
     }
-    append(figure, waffle);
-    appendLegend(figure, positive);
+    const split = createNode("div", "ui-chart-split");
+    append(split, visual);
+    appendLegend(split, positive);
+    append(figure, split);
   } else {
     const canvas = svg("svg", {
       viewBox: "0 0 520 220",
@@ -215,6 +215,7 @@ export function enhanceChart(element: HtmlElement): void {
               y: String(Math.min(zero, p.y)),
               width: String(barWidth),
               height: String(Math.max(1, Math.abs(zero - p.y))),
+              rx: "3",
               fill: categorical ? tone(index) : "currentColor",
             })
           : svg("circle", {

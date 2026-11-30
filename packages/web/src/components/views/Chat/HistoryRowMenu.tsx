@@ -1,7 +1,13 @@
-import { Cell, If, onConnected } from "retend";
+import { Cell, If, onConnected, type SourceCell } from "retend";
+import { useWindowSize } from "retend-utils/hooks";
 import { Teleport } from "retend-web";
 import type { JSX } from "retend/jsx-runtime";
-import { Icon } from "squire-ui";
+import { Icon, type IconName } from "squire-ui";
+
+import { ErrorToast } from "@/components/ui/ErrorToast";
+import { MobileSheet, SheetAction } from "@/components/ui/MobileSheet/MobileSheet";
+import { optionsMenuClasses } from "@/components/ui/OptionsMenu";
+import { useLayout } from "@/scopes/LayoutScope";
 
 import classes from "./Chat.module.css";
 
@@ -13,6 +19,10 @@ interface Point {
   x: number;
   y: number;
 }
+interface MenuSize {
+  width: number;
+  height: number;
+}
 interface Press extends Point {
   id: number;
 }
@@ -22,34 +32,67 @@ interface HistoryRowMenuProps {
   children: JSX.Children;
   /** "Actions for <chat title>". */
   title: Cell<string>;
-  /** Whether deletion is pending. */
-  pending: Cell<boolean>;
+  /** Whether the chat is currently pinned. */
+  pinned: Cell<boolean>;
+  /** Whether a pin/unpin request is in flight. */
+  pinPending: Cell<boolean>;
   error: Cell<Error | null>;
+  /** Focusable trigger element to restore focus to when closing via Escape. */
+  triggerRef: Cell<HTMLElement | null>;
+  onTogglePin: () => void;
   onRename: () => void;
   onDelete: () => void;
 }
 
-function useHistoryMenu() {
+type MenuItem = SourceCell<HTMLButtonElement | null>;
+
+function useHistoryMenu(pinPending: Cell<boolean>, triggerRef: Cell<HTMLElement | null>) {
   const row = Cell.source<HTMLDivElement | null>(null);
   const content = Cell.source<HTMLDivElement | null>(null);
+  const pinButton: MenuItem = Cell.source(null);
+  const renameButton: MenuItem = Cell.source(null);
+  const deleteButton: MenuItem = Cell.source(null);
   const open = Cell.source(false);
-  let portalTarget = "body";
-  let point: Point = { x: 0, y: 0 };
+  const sheetOpen = Cell.source(false);
+  const point = Cell.source<Point>({ x: 0, y: 0 });
+  const menuSize = Cell.source<MenuSize>({ width: 0, height: 0 });
+  const { isMobile, sidebarIsModal } = useLayout();
+  const { width: viewportWidth, height: viewportHeight } = useWindowSize();
+  // The item that last took focus, so arrow keys move on from it.
+  let focused: MenuItem = pinButton;
   let press: Press | null = null;
   let pressTimer: ReturnType<typeof setTimeout> | undefined;
   let suppressClick = false;
+
+  const clampPos = (coord: number, viewport: number, size: number) =>
+    `${Math.min(Math.max(coord, EDGE_PADDING), Math.max(EDGE_PADDING, viewport - size - EDGE_PADDING))}px`;
+  const left = Cell.derived(() =>
+    clampPos(point.get().x, viewportWidth.get(), menuSize.get().width),
+  );
+  const top = Cell.derived(() =>
+    clampPos(point.get().y, viewportHeight.get(), menuSize.get().height),
+  );
 
   const stopPress = () => {
     clearTimeout(pressTimer);
     pressTimer = undefined;
     press = null;
   };
-  const close = () => open.set(false);
+  const close = () => {
+    Cell.batch(() => {
+      open.set(false);
+      sheetOpen.set(false);
+    });
+  };
   const openAt = (x: number, y: number) => {
-    const sidebar = document.getElementById("squire-navigation");
-    portalTarget = sidebar?.matches(":modal") ? "#squire-navigation" : "body";
-    point = { x, y };
-    open.set(true);
+    if (isMobile.get()) {
+      sheetOpen.set(true);
+      return;
+    }
+    Cell.batch(() => {
+      point.set({ x, y });
+      open.set(true);
+    });
   };
   const openAtRow = () => {
     const rect = row.peek()?.getBoundingClientRect();
@@ -94,28 +137,40 @@ function useHistoryMenu() {
   };
   const onPointerCancel = () => stopPress();
 
+  const enabledItems = (): MenuItem[] => {
+    const items: MenuItem[] = [];
+    if (!pinPending.peek()) items.push(pinButton);
+    items.push(renameButton, deleteButton);
+    return items;
+  };
+  const focusItem = (item: MenuItem) => {
+    focused = item;
+    item.peek()?.focus();
+  };
+  const trackFocus = (item: MenuItem) => () => {
+    focused = item;
+  };
+
   const handleMenuKeys = (event: KeyboardEvent) => {
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
       close();
-      row.peek()?.querySelector<HTMLElement>("a")?.focus();
+      triggerRef.peek()?.focus();
       return;
     }
     if (!["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return;
     event.preventDefault();
-    const items = Array.from(
-      content.peek()?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ?? [],
-    );
-    if (!items.length) return;
-    const current = items.indexOf(document.activeElement as HTMLButtonElement);
+    const items = enabledItems();
+    // A focused item that has since been disabled counts as the first.
+    const current = Math.max(0, items.indexOf(focused));
     const next =
       event.key === "Home"
         ? 0
         : event.key === "End"
           ? items.length - 1
           : (current + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
-    items[next]?.focus();
+    focusItem(items[next]);
   };
 
   onConnected(row, (element) => {
@@ -133,24 +188,30 @@ function useHistoryMenu() {
     };
   });
   onConnected(content, (menu) => {
-    const view = menu.ownerDocument.defaultView!;
-    menu.style.left = `${Math.min(Math.max(point.x, EDGE_PADDING), Math.max(EDGE_PADDING, view.innerWidth - menu.offsetWidth - EDGE_PADDING))}px`;
-    menu.style.top = `${Math.min(Math.max(point.y, EDGE_PADDING), Math.max(EDGE_PADDING, view.innerHeight - menu.offsetHeight - EDGE_PADDING))}px`;
     const onToggle = (event: Event) => {
       if ((event as ToggleEvent).newState === "closed") close();
     };
     menu.addEventListener("toggle", onToggle);
     menu.showPopover();
-    menu.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')?.focus();
+    menuSize.set({ width: menu.offsetWidth, height: menu.offsetHeight });
+    focusItem(enabledItems()[0] ?? renameButton);
     return () => menu.removeEventListener("toggle", onToggle);
   });
 
   return {
     row,
     content,
+    pinButton,
+    pinPending,
+    renameButton,
+    deleteButton,
     open,
-    getPortalTarget: () => portalTarget,
+    sheetOpen,
+    left,
+    top,
+    portalTarget: () => (sidebarIsModal.peek() ? "#squire-navigation" : "body"),
     close,
+    trackFocus,
     onContextMenu,
     onKeyDown,
     onPointerDown,
@@ -161,10 +222,95 @@ function useHistoryMenu() {
   };
 }
 
-/** Context menu kept in the mobile sidebar's top-layer dialog, not behind it. */
+type HistoryMenu = ReturnType<typeof useHistoryMenu>;
+
+interface MenuItemsProps {
+  menu: HistoryMenu;
+  title: Cell<string>;
+  pinIcon: Cell<IconName>;
+  pinLabel: Cell<string>;
+  onTogglePin: () => void;
+  onRename: () => void;
+  onDelete: () => void;
+}
+
+function DesktopHistoryMenu(props: MenuItemsProps) {
+  const { menu, title, pinIcon, pinLabel, onTogglePin, onRename, onDelete } = props;
+  const run = (action: () => void) => () => {
+    menu.close();
+    action();
+  };
+  return (
+    <Teleport to={menu.portalTarget()}>
+      <div
+        ref={menu.content}
+        popover="auto"
+        role="menu"
+        aria-label={title}
+        class={[optionsMenuClasses.surface, classes.historyActionsMenu]}
+        onKeyDown={menu.handleMenuKeys}
+        style={{ left: menu.left, top: menu.top }}
+      >
+        <button
+          ref={menu.pinButton}
+          type="button"
+          role="menuitem"
+          disabled={menu.pinPending}
+          class={optionsMenuClasses.item}
+          onFocus={menu.trackFocus(menu.pinButton)}
+          onClick={run(onTogglePin)}
+        >
+          <Icon name={pinIcon} aria-hidden="true" />
+          {pinLabel}
+        </button>
+        <button
+          ref={menu.renameButton}
+          type="button"
+          role="menuitem"
+          class={optionsMenuClasses.item}
+          onFocus={menu.trackFocus(menu.renameButton)}
+          onClick={run(onRename)}
+        >
+          <Icon name="edit" aria-hidden="true" />
+          Rename
+        </button>
+        <button
+          ref={menu.deleteButton}
+          type="button"
+          role="menuitem"
+          data-tone="danger"
+          class={optionsMenuClasses.item}
+          onFocus={menu.trackFocus(menu.deleteButton)}
+          onClick={run(onDelete)}
+        >
+          <Icon name="trash" aria-hidden="true" />
+          Delete chat
+        </button>
+      </div>
+    </Teleport>
+  );
+}
+
+/** Chat actions: a context menu on desktop, a bottom sheet on phones. */
 export function HistoryRowMenu(props: HistoryRowMenuProps) {
-  const { children, title, pending, error, onRename, onDelete } = props;
-  const menu = useHistoryMenu();
+  const {
+    children,
+    title,
+    pinned,
+    pinPending,
+    error,
+    triggerRef,
+    onTogglePin,
+    onRename,
+    onDelete,
+  } = props;
+  const menu = useHistoryMenu(pinPending, triggerRef);
+  const pinIcon = Cell.derived<IconName>(() => (pinned.get() ? "pinOff" : "pin"));
+  const pinLabel = Cell.derived(() => (pinned.get() ? "Unpin" : "Pin"));
+  const run = (action: () => void) => () => {
+    menu.close();
+    action();
+  };
   return (
     <>
       <div
@@ -180,49 +326,41 @@ export function HistoryRowMenu(props: HistoryRowMenuProps) {
         {children}
       </div>
       {If(menu.open, () => (
-        <Teleport to={menu.getPortalTarget()}>
-          <div
-            ref={menu.content}
-            popover="auto"
-            role="menu"
-            aria-label={title}
-            class={classes.historyActionsMenu}
-            onKeyDown={menu.handleMenuKeys}
-          >
-            <button
-              type="button"
-              role="menuitem"
-              class={classes.historyMenuItem}
-              onClick={() => {
-                menu.close();
-                onRename();
-              }}
-            >
-              <Icon name="edit" aria-hidden="true" />
-              Rename
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              class={classes.historyMenuItem}
-              data-tone="danger"
-              disabled={pending}
-              onClick={() => {
-                menu.close();
-                onDelete();
-              }}
-            >
-              <Icon name="trash" aria-hidden="true" />
-              Delete chat
-            </button>
-            {If(error, (failure) => (
-              <p class={classes.historyMenuError} role="alert" title={failure.message}>
-                {failure.message}
-              </p>
-            ))}
-          </div>
-        </Teleport>
+        <DesktopHistoryMenu
+          menu={menu}
+          title={title}
+          pinIcon={pinIcon}
+          pinLabel={pinLabel}
+          onTogglePin={onTogglePin}
+          onRename={onRename}
+          onDelete={onDelete}
+        />
       ))}
+      <MobileSheet
+        id="chat-actions"
+        label={title}
+        open={menu.sheetOpen}
+        onOpenChange={(next) => menu.sheetOpen.set(next)}
+      >
+        <SheetAction
+          start={<Icon name={pinIcon} aria-hidden="true" />}
+          disabled={pinPending}
+          onClick={run(onTogglePin)}
+        >
+          {pinLabel}
+        </SheetAction>
+        <SheetAction start={<Icon name="edit" aria-hidden="true" />} onClick={run(onRename)}>
+          Rename
+        </SheetAction>
+        <SheetAction
+          start={<Icon name="trash" aria-hidden="true" />}
+          tone="danger"
+          onClick={run(onDelete)}
+        >
+          Delete chat
+        </SheetAction>
+      </MobileSheet>
+      <ErrorToast error={error} />
     </>
   );
 }

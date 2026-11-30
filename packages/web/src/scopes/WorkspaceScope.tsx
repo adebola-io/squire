@@ -8,6 +8,7 @@ import {
   revealWorkspaceRoot,
   setWorkspaceRootEnabled,
 } from "@/platform/desktopClient";
+import { LOCAL_DEVICE, type DeviceId } from "@/platform/deviceScope";
 import { errorMessage } from "@/utils/misc";
 
 export interface WorkspaceRoot {
@@ -17,6 +18,8 @@ export interface WorkspaceRoot {
 }
 
 interface WorkspaceState {
+  /** The computer whose folders these are. */
+  device: Cell<DeviceId>;
   roots: AsyncCell<WorkspaceRoot[]>;
   error: Cell<string | null>;
   busyPath: Cell<string | null>;
@@ -29,6 +32,8 @@ interface WorkspaceState {
 }
 
 interface WorkspaceStateProviderProps {
+  /** The computer to read and change. This window's own unless a section names another one. */
+  device?: Cell<DeviceId>;
   children: JSX.Children;
 }
 
@@ -37,17 +42,18 @@ interface WorkspaceMutation {
   refresh: boolean;
 }
 
-const WorkspaceStateScope = createScope<WorkspaceState>();
+const WorkspaceStateScope = createScope<WorkspaceState>("WorkspaceState");
 
 export function WorkspaceStateProvider(props: WorkspaceStateProviderProps) {
-  const { children } = props;
+  const { children, device: chosen } = props;
+  const device = chosen ?? Cell.source<DeviceId>(LOCAL_DEVICE);
   const activePath = Cell.source<string | null>(null);
   const mutation = Cell.task(async (input: WorkspaceMutation) => {
     await input.action();
     if (input.refresh) roots.revalidate();
   });
-  const roots = Cell.derivedAsync(() => {
-    return listWorkspaceRoots<WorkspaceRoot[]>();
+  const roots = Cell.derivedAsync((get) => {
+    return listWorkspaceRoots<WorkspaceRoot[]>(get(device));
   });
   const busyPath = Cell.derived(() => (mutation.pending.get() ? activePath.get() : null));
   const error = Cell.derived(() => {
@@ -63,33 +69,32 @@ export function WorkspaceStateProvider(props: WorkspaceStateProviderProps) {
     return mutation.error.get() === null;
   };
 
-  const addRoot = (path: string) => mutate("add", () => addWorkspaceRoot(path));
+  const addRoot = (path: string) => mutate("add", () => addWorkspaceRoot(device.get(), path));
   const toggleRoot = async (root: WorkspaceRoot) => {
-    await mutate(root.path, () => setWorkspaceRootEnabled(root.path));
+    await mutate(root.path, () => setWorkspaceRootEnabled(device.get(), root.path));
   };
   const removeRoot = async (root: WorkspaceRoot) => {
-    await mutate(root.path, () => removeWorkspaceRoot(root.path));
+    await mutate(root.path, () => removeWorkspaceRoot(device.get(), root.path));
   };
   const revealRoot = async (root: WorkspaceRoot) => {
-    await mutate(root.path, () => revealWorkspaceRoot(root.path), false);
+    await mutate(root.path, () => revealWorkspaceRoot(device.get(), root.path), false);
+  };
+
+  const workspaceValue = {
+    device,
+    roots,
+    error,
+    busyPath,
+    addRoot,
+    toggleRoot,
+    removeRoot,
+    revealRoot,
+    revalidate,
+    clearError,
   };
 
   return (
-    <WorkspaceStateScope.Provider
-      value={{
-        roots,
-        error,
-        busyPath,
-        addRoot,
-        toggleRoot,
-        removeRoot,
-        revealRoot,
-        revalidate,
-        clearError,
-      }}
-    >
-      {children}
-    </WorkspaceStateScope.Provider>
+    <WorkspaceStateScope.Provider value={workspaceValue}>{children}</WorkspaceStateScope.Provider>
   );
 }
 

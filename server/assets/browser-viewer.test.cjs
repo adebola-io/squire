@@ -65,7 +65,13 @@ test("only an attached conversation can close a browser tab", async () => {
 
 test("multiple viewers share one per-tab frame event, without a viewer list or replay", async () => {
   const { BrowserViewer } = require("./browser-viewer.cjs");
+  // The media channel is the frame boundary: one record per tab, no viewer list.
   const events = [];
+  const media = {
+    publish: (tab, frame) => events.push({ event: "media_frame", tab, ...frame }),
+    invalidate() {},
+    cancel() {},
+  };
   const record = {
     tab: "tab-shared",
     scopes: new Set(["conversation:63"]),
@@ -76,16 +82,11 @@ test("multiple viewers share one per-tab frame event, without a viewer list or r
     resolve: () => record,
     live: new Map([[record.tab, record]]),
   };
-  const viewer = new BrowserViewer(registry, (event) => events.push(event));
+  const viewer = new BrowserViewer(registry, () => {}, media);
   let captures = 0;
   viewer.startCapture = async (current) => {
     captures++;
-    viewer.captures.set(current.tab, {
-      cdp: { send: async () => {}, detach: async () => {} },
-      release: () => {},
-      pending: null,
-      flushTimer: null,
-    });
+    viewer.captures.set(current.tab, { close: async () => {}, snapshot: () => ({}) });
   };
   try {
     for (const id of ["a", "b"]) {
@@ -97,9 +98,19 @@ test("multiple viewers share one per-tab frame event, without a viewer list or r
       });
     }
     assert.equal(captures, 1, "both viewers share a single underlying CDP capture");
-    viewer.publish(record, { data: "ZmFrZQ==", viewport: { width: 1280, height: 720 } });
+    viewer.publish(record, {
+      captureEpoch: 1,
+      geometryEpoch: 1,
+      seq: 1,
+      codec: "jpeg",
+      cssWidth: 1280,
+      cssHeight: 720,
+      pixelWidth: 1280,
+      pixelHeight: 720,
+      bytes: Buffer.from("fake"),
+    });
     assert.equal(events.length, 1);
-    assert.equal(events[0].event, "viewer_frame");
+    assert.equal(events[0].event, "media_frame");
     assert.equal(events[0].tab, record.tab);
     assert.equal("viewers" in events[0], false);
     await viewer.request({ action: "stop", viewer: "a" });
@@ -119,14 +130,13 @@ test("Node is the sole viewer-cap authority", async () => {
     context: { runtime: { touch() {} } },
   };
   const registry = { resolve: () => record, live: new Map([[record.tab, record]]) };
-  const viewer = new BrowserViewer(registry, () => {});
+  const viewer = new BrowserViewer(registry, () => {}, {
+    publish() {},
+    invalidate() {},
+    cancel() {},
+  });
   viewer.startCapture = async (current) => {
-    viewer.captures.set(current.tab, {
-      cdp: { send: async () => {}, detach: async () => {} },
-      release: () => {},
-      flushTimer: null,
-      pending: null,
-    });
+    viewer.captures.set(current.tab, { close: async () => {}, snapshot: () => ({}) });
   };
   try {
     for (let i = 0; i < 16; i++) {

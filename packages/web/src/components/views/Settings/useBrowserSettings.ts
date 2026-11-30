@@ -3,7 +3,8 @@ import { Cell, onSetup } from "retend";
 import { changeBrowserSettings, DesktopRequestError } from "@/platform/desktopClient";
 import type { BrowserSettingsChange, BrowserSettingsResponse } from "@/platform/desktopClient";
 import { useBrowserSettingsState } from "@/scopes/BrowserSettingsScope";
-import { errorMessage } from "@/utils/misc";
+
+import { useSettings } from "./SettingsScope";
 
 /** Browser setting change and label for its confirmation dialog. */
 interface PendingChange {
@@ -16,22 +17,23 @@ const needsConfirmation = (cause: Error | null) =>
   cause instanceof DesktopRequestError && cause.code === "confirmation_required";
 
 export function useBrowserSettings() {
-  // Reuse browser settings loaded at app startup.
   const { settings, refresh } = useBrowserSettingsState();
+  // A computer that could not be reached says so by name.
+  const { device, failure } = useSettings();
   const confirmation = Cell.source<PendingChange | null>(null);
   /** Browser selection awaiting application. */
   const choice = Cell.source<string | null>(null);
   let trigger: HTMLElement | null = null;
 
   const applyTask = Cell.task(async (change: BrowserSettingsChange) => {
-    await changeBrowserSettings(change);
+    await changeBrowserSettings(device.get(), change);
     return change.action === "open" ? "Browser opened." : "Browser settings updated.";
   });
   const busy = applyTask.pending;
   // Handle confirmation-required responses with a dialog instead of an inline error.
   const error = Cell.derived(() => {
     const cause = applyTask.error.get();
-    return cause === null || needsConfirmation(cause) ? null : errorMessage(cause);
+    return cause === null || needsConfirmation(cause) ? null : failure(cause);
   });
   const success = Cell.derivedAsync(async (get) => {
     const message = await get(applyTask);
@@ -39,7 +41,7 @@ export function useBrowserSettings() {
   });
   const loadError = Cell.derived(() => {
     const cause = settings.error.get();
-    return cause === null ? null : errorMessage(cause);
+    return cause === null ? null : failure(cause);
   });
 
   const open = Cell.derived(() => confirmation.get() !== null);
@@ -74,8 +76,10 @@ export function useBrowserSettings() {
     await applyTask.runWith(pending.change);
     const cause = applyTask.error.get();
     if (cause === null) {
-      confirmation.set(null);
-      choice.set(null);
+      Cell.batch(() => {
+        confirmation.set(null);
+        choice.set(null);
+      });
       refresh();
       trigger?.focus();
     } else if (needsConfirmation(cause) && pending.change.action === "select") {
@@ -87,16 +91,16 @@ export function useBrowserSettings() {
     if (busy.get()) {
       return;
     }
-    confirmation.set(null);
-    choice.set(null);
+    Cell.batch(() => {
+      confirmation.set(null);
+      choice.set(null);
+    });
     queueMicrotask(() => {
       trigger?.focus();
     });
   };
-  const choose = (event: Event, current: BrowserSettingsResponse) => {
-    const select = event.currentTarget as HTMLSelectElement;
-    trigger = select;
-    const executable = select.value;
+  const choose = (executable: string, current: BrowserSettingsResponse) => {
+    trigger = document.getElementById("browser-application");
     if (executable === current.selected) {
       choice.set(null);
       return;

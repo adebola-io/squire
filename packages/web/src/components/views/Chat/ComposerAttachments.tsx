@@ -1,23 +1,41 @@
-import { Cell, For, If, type SourceCell } from "retend";
+import { Cell, For, If } from "retend";
 import type { JSX } from "retend/jsx-runtime";
-import { FadeScroll, Icon } from "squire-ui";
+import { FadeScroll, Icon, Skeleton } from "squire-ui";
 
-import type { AttachmentInput } from "@/platform/desktopClient";
+import { DevicePicker } from "@/components/ui/Device/DevicePicker";
+import { DeviceIcon } from "@/components/ui/DeviceIcon/DeviceIcon";
+import { LOCAL_DEVICE } from "@/platform/deviceScope";
+import { pickFiles } from "@/platform/host";
+import { useChat } from "@/scopes/ChatScope";
+import { useDevices } from "@/scopes/DevicesScope";
 
 import { ModelChooser } from "./ModelChooser";
 
 import classes from "./Chat.module.css";
-interface ComposerAttachmentsProps {
-  attachments: SourceCell<AttachmentInput[]>;
-  disabled: Cell<boolean>;
-  reading: Cell<boolean>;
+export interface StagedAttachment {
+  id: string;
+  file: File;
+  name: string;
+  mimeType: string;
+  bytes: number;
+  previewUrl: string;
+  width?: number;
+  height?: number;
 }
 
-/** Base64 decoded byte count, excluding padding. */
-const decodedBytes = (data: string) => {
-  const padding = data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0;
-  return Math.max(0, Math.floor((data.length * 3) / 4) - padding);
-};
+export function revokeStagedAttachments(items: readonly StagedAttachment[]) {
+  for (const item of items) {
+    if (item.previewUrl !== "") URL.revokeObjectURL(item.previewUrl);
+  }
+}
+
+interface ComposerAttachmentsProps {
+  attachments: Cell<StagedAttachment[]>;
+  disabled: Cell<boolean>;
+  reading: Cell<boolean>;
+  uploading: Cell<boolean>;
+  onRemove: (attachment: StagedAttachment) => void;
+}
 
 const formatBytes = (bytes: number) => {
   if (bytes < 1024) {
@@ -30,7 +48,7 @@ const formatBytes = (bytes: number) => {
 };
 
 /** File extension, falling back to MIME subtype. */
-const fileKind = (file: AttachmentInput) => {
+const fileKind = (file: Pick<StagedAttachment, "name" | "mimeType">) => {
   const dot = file.name.lastIndexOf(".");
   const extension = dot > 0 ? file.name.slice(dot + 1) : "";
   if (extension !== "" && extension.length <= 5) {
@@ -45,30 +63,29 @@ const fileKind = (file: AttachmentInput) => {
  * and placeholders while loading.
  */
 export function ComposerAttachments(props: ComposerAttachmentsProps) {
-  const { attachments, disabled, reading } = props;
+  const { attachments, disabled, reading, uploading, onRemove } = props;
   const uploadItems = Cell.derived(() => {
-    return attachments.get().map((file, index) => {
+    return attachments.get().map((file) => {
       const image = file.mimeType.startsWith("image/");
       return {
-        key: `${file.name}:${file.data.length}:${index}`,
+        key: file.id,
         file,
-        index,
         image,
         kind: image ? "image" : "file",
-        meta: `${fileKind(file)} · ${formatBytes(decodedBytes(file.data))}`,
-        preview: image ? `data:${file.mimeType};base64,${file.data}` : "",
+        meta: `${fileKind(file)} · ${formatBytes(file.bytes)}`,
+        preview: file.previewUrl,
       };
     });
   });
   return (
     <FadeScroll direction="horizontal" class={classes.attachmentShelf}>
-      <ul class={classes.attachmentList} aria-label="Staged attachments">
+      <ul aria-label="Staged attachments" class={classes.attachmentList}>
         {For(
           uploadItems,
           (item) => {
             const label = `Remove ${item.file.name}`;
             return (
-              <li class={classes.attachThumb} data-kind={item.kind} title={item.file.name}>
+              <li data-kind={item.kind} title={item.file.name} class={classes.attachThumb}>
                 {If(item.image, {
                   true: () => {
                     return (
@@ -91,19 +108,22 @@ export function ComposerAttachments(props: ComposerAttachmentsProps) {
                     );
                   },
                 })}
+                {If(uploading, () => (
+                  <span
+                    role="status"
+                    aria-label={`Uploading ${item.file.name}`}
+                    class={classes.attachUploading}
+                  >
+                    <Icon name="spinner" aria-hidden="true" class={classes.spinner} />
+                  </span>
+                ))}
                 <button
                   type="button"
-                  class={classes.attachRemove}
                   disabled={disabled}
                   title={label}
                   aria-label={label}
-                  onClick={() => {
-                    attachments.set(
-                      attachments.get().filter((_file, position) => {
-                        return position !== item.index;
-                      }),
-                    );
-                  }}
+                  class={classes.attachRemove}
+                  onClick={() => onRemove(item.file)}
                 >
                   <Icon name="cancel" aria-hidden="true" />
                 </button>
@@ -115,12 +135,12 @@ export function ComposerAttachments(props: ComposerAttachmentsProps) {
         {If(reading, () => {
           return (
             <li
-              class={classes.attachPending}
               role="status"
               aria-label="Reading attachments"
               title="Reading attachments"
+              class={classes.attachPending}
             >
-              <Icon name="spinner" class={classes.spinner} aria-hidden="true" />
+              <Icon name="spinner" aria-hidden="true" class={classes.spinner} />
             </li>
           );
         })}
@@ -135,35 +155,70 @@ interface AttachmentChooserProps {
 }
 export function AttachmentChooser(props: AttachmentChooserProps) {
   const { disabled, onFiles, children } = props;
-  const fileRef = Cell.source<HTMLInputElement | null>(null);
-  const chooseFiles = () => fileRef.get()?.click();
-  const loadFiles = (event: Event) => {
-    const input = event.currentTarget as HTMLInputElement;
-    if (input.files !== null) onFiles(Array.from(input.files));
-    input.value = "";
+  const { runOn, selected } = useChat();
+  const { choices, multiple, loaded } = useDevices();
+  // Until the computers are read the slot holds a bar of its own size, so the row does not open a
+  // gap and then close it.
+  const devicesPending = Cell.derived(() => !loaded.get());
+  // A new chat runs on a computer chosen here; an open one is already on its own.
+  const newChat = Cell.derived(() => selected.get() === null && multiple.get());
+  // The computer an open conversation from elsewhere runs on, shown where the picker would be.
+  const elsewhere = Cell.derived(() => {
+    const ref = selected.get();
+    if (ref === null || ref.device === LOCAL_DEVICE) return null;
+    const choice = choices.get().find((item) => item.id === ref.device);
+    return { name: choice?.name ?? "another computer", kind: choice?.kind ?? null };
+  });
+  const chooseFiles = () => {
+    void pickFiles({ multiple: true }).then((files) => {
+      if (files.length > 0) onFiles(files);
+    });
   };
   return (
     <div class={classes.composerTools}>
-      <input
-        ref={fileRef}
-        type="file"
-        multiple
-        hidden
-        aria-label="Attach files"
-        onChange={loadFiles}
-      />
       <button
         type="button"
-        class={classes.attachButton}
         disabled={disabled}
-        onClick={chooseFiles}
         title="Attach files"
         aria-label="Attach files"
+        class={classes.attachButton}
+        onClick={chooseFiles}
       >
         <Icon name="paperclip" aria-hidden="true" />
         <span>Attach</span>
       </button>
       {children}
+      <div class={classes.composerDevice}>
+        {If(devicesPending, {
+          true: () => <Skeleton class={classes.composerDeviceSkeleton} />,
+          false: () => (
+            <>
+              {If(newChat, () => (
+                <DevicePicker
+                  value={runOn}
+                  label="Run on"
+                  presence
+                  caret
+                  caretClass={classes.composerDeviceCaret}
+                  nameClass={classes.composerDeviceName}
+                  side="top"
+                  align="end"
+                  class={classes.modelTrigger}
+                  onChange={(next) => runOn.set(next)}
+                />
+              ))}
+              {If(elsewhere, (computer) => (
+                <span title={`On ${computer.name}`} class={classes.runOnChip}>
+                  <DeviceIcon kind={computer.kind} />
+                  <span class={[classes.modelName, classes.composerDeviceName]}>
+                    {computer.name}
+                  </span>
+                </span>
+              ))}
+            </>
+          ),
+        })}
+      </div>
       <ModelChooser />
     </div>
   );

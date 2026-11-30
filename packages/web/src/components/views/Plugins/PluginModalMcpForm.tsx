@@ -1,27 +1,34 @@
-import { Cell, Switch } from "retend";
-import { ModalHeading } from "squire-ui";
+import { Cell, If, Switch } from "retend";
+import { Field, ModalHeading, Select } from "squire-ui";
 
-import { Select } from "@/components/ui/Select";
-import type { DesktopMcpTransport } from "@/platform/desktopClient";
+import { DevicePicker } from "@/components/ui/Device/DevicePicker";
+import type { DeviceId } from "@/platform/deviceScope";
+import { useDevices } from "@/scopes/DevicesScope";
 
+import type { McpConnectDraft } from "./PluginModalDrafts";
 import { HttpFields } from "./PluginModalMcpHttpFields";
 import { StdioFields } from "./PluginModalMcpStdioFields";
 
 import classes from "./Plugins.module.css";
 
-export function McpForm() {
-  const transport = Cell.source<DesktopMcpTransport>("streamable_http");
+interface McpFormProps {
+  device: Cell<DeviceId>;
+  onDeviceChange: (device: DeviceId) => void;
+  draft: McpConnectDraft;
+}
+
+export function McpForm(props: McpFormProps) {
+  const { device, onDeviceChange, draft } = props;
+  const { multiple } = useDevices();
+  const { transport } = draft;
   const showAdvanced = Cell.source(false);
   const advancedLabel = Cell.derived(() =>
     transport.get() === "streamable_http"
       ? "Advanced (optional headers)"
       : "Advanced (optional environment)",
   );
-
-  const selectTransport = (event: Event) => {
-    const target = event.target;
-    if (!(target instanceof HTMLSelectElement)) return;
-    transport.set(target.value === "stdio" ? "stdio" : "streamable_http");
+  const selectTransport = (next: "streamable_http" | "stdio") => {
+    transport.set(next);
     showAdvanced.set(false);
   };
 
@@ -35,18 +42,32 @@ export function McpForm() {
         title="Add MCP Connector"
         subtitle="Connect an MCP server to add its tools to Squire."
       />
-      <Select
-        id="mcp-transport"
-        class={classes.mcpTransportSelect}
-        name="mcp-transport"
-        onChange={selectTransport}
-      >
-        <option value="streamable_http">Remote</option>
-        <option value="stdio">Local</option>
-      </Select>
+      {If(multiple, () => (
+        <Field id="mcp-device" class={classes.mcpDeviceField}>
+          <Field.Label class={classes.mcpDeviceLabel}>Computer</Field.Label>
+          <DevicePicker
+            id="mcp-device-select"
+            value={device}
+            label="Computer"
+            onChange={onDeviceChange}
+          />
+        </Field>
+      ))}
+      <Field id="mcp-transport" class={classes.mcpDeviceField}>
+        <Field.Label class={classes.mcpDeviceLabel}>Connection</Field.Label>
+        <Select<"streamable_http" | "stdio">
+          id="mcp-transport-select"
+          value={transport}
+          onChange={selectTransport}
+        >
+          <Select.Option value="streamable_http">Remote</Select.Option>
+          <Select.Option value="stdio">Local</Select.Option>
+        </Select>
+      </Field>
       {Switch(transport, {
         streamable_http: () => (
           <HttpFields
+            draft={draft}
             showAdvanced={showAdvanced}
             advancedLabel={advancedLabel}
             onToggle={toggleAdvanced}
@@ -54,6 +75,7 @@ export function McpForm() {
         ),
         stdio: () => (
           <StdioFields
+            draft={draft}
             showAdvanced={showAdvanced}
             advancedLabel={advancedLabel}
             onToggle={toggleAdvanced}

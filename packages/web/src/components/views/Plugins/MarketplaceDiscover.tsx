@@ -14,6 +14,7 @@ interface CatalogSection {
   id: string;
   name: string;
   entries: DesktopMarketplaceEntry[];
+  featured?: boolean;
 }
 
 interface SectionProps {
@@ -32,12 +33,12 @@ function MarketplaceSection(props: SectionProps) {
   );
   const searching = Cell.derived(() => search.get().trim().length > 0);
   const visibleEntries = Cell.derived(() =>
-    expanded.get() || searching.get()
+    section.featured || expanded.get() || searching.get()
       ? entries.get()
       : entries.get().slice(0, SECTION_PREVIEW_COUNT),
   );
   const hasMore = Cell.derived(
-    () => !searching.get() && entries.get().length > SECTION_PREVIEW_COUNT,
+    () => !section.featured && !searching.get() && entries.get().length > SECTION_PREVIEW_COUNT,
   );
   const toggleLabel = Cell.derived(() => (expanded.get() ? "Show less" : "Show all"));
   const ariaExpanded = Cell.derived(() => (expanded.get() ? "true" : "false"));
@@ -49,8 +50,8 @@ function MarketplaceSection(props: SectionProps) {
         {If(hasMore, () => (
           <button
             type="button"
-            class={classes.marketplaceCategoryToggle}
             aria-expanded={ariaExpanded}
+            class={classes.marketplaceCategoryToggle}
             onClick={() => expanded.set(!expanded.get())}
           >
             {toggleLabel}
@@ -59,7 +60,7 @@ function MarketplaceSection(props: SectionProps) {
       </div>
       <ul class={classes.pluginGrid}>
         {For(visibleEntries, (entry) => (
-          <PluginCard entry={entry} />
+          <PluginCard listing={entry} />
         ))}
       </ul>
     </section>
@@ -74,10 +75,12 @@ function useDiscoverView() {
   const groupOptions = Cell.derived((): GroupOption[] => {
     const catalog = marketplace.get().catalog;
     if (!catalog) return [];
-    const populated = catalog.groups.filter((group) =>
-      catalog.entries.some((entry) =>
-        group.categories.some((category) => entry.categories.includes(category.id)),
-      ),
+    const populated = catalog.groups.filter(
+      (group) =>
+        group.id !== "featured" &&
+        catalog.entries.some((entry) =>
+          group.categories.some((category) => entry.categories.includes(category.id)),
+        ),
     );
     return [
       { key: "", group: null, name: "All" },
@@ -102,22 +105,36 @@ function useDiscoverView() {
         )
       : catalog.entries;
     const group = catalog.groups.find((current) => current.id === activeGroup.get());
+    // Editorial picks appear only on the unfiltered All view. Remove duplicates
+    // from the following group previews; category filters always show all entries.
+    const featured =
+      !query && !group
+        ? entries.filter((entry) => entry.categories.includes("featured-picks"))
+        : [];
+    const featuredIds = new Set(featured.map((entry) => entry.manifest.id));
     const buckets = group
       ? group.categories.map((category) => ({ ...category, members: [category.id] }))
-      : catalog.groups.map((current) => ({
-          id: current.id,
-          name: current.name,
-          members: current.categories.map((category) => category.id),
-        }));
-    return buckets
+      : catalog.groups
+          .filter((current) => current.id !== "featured")
+          .map((current) => ({
+            id: current.id,
+            name: current.name,
+            members: current.categories.map((category) => category.id),
+          }));
+    const categories = buckets
       .map(({ id, name, members }) => ({
         id,
         name,
-        entries: entries.filter((entry) =>
-          entry.categories.some((category) => members.includes(category)),
+        entries: entries.filter(
+          (entry) =>
+            !featuredIds.has(entry.manifest.id) &&
+            entry.categories.some((category) => members.includes(category)),
         ),
       }))
       .filter((section) => section.entries.length > 0);
+    return featured.length
+      ? [{ id: "featured", name: "Featured", entries: featured, featured: true }, ...categories]
+      : categories;
   });
 
   return { groupOptions, activeGroup, sections };
@@ -143,7 +160,7 @@ export function MarketplaceDiscover() {
   return (
     <div class={classes.marketplaceResults}>
       {If(cachedError, () => (
-        <div class={classes.marketplaceNotice} role="status">
+        <div role="status" class={classes.marketplaceNotice}>
           <span>Could not refresh the marketplace. Showing saved listings.</span>
           <Button variant="outline" type="button" onClick={retry}>
             Retry

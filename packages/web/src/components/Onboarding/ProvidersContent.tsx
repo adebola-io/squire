@@ -4,7 +4,9 @@ import { Button, FadeScroll, Icon, isIconName } from "squire-ui";
 import { ChatGPTConnection } from "@/components/views/Settings/ChatGPTConnection";
 import { ProfileForm } from "@/components/views/Settings/ProfileForm";
 import { initialLetter } from "@/components/views/Settings/ProviderMark";
+import { SettingsProvider } from "@/components/views/Settings/SettingsScope";
 import type { DesktopProviderProfile } from "@/platform/desktopClient";
+import { LOCAL_DEVICE, type DeviceId } from "@/platform/deviceScope";
 import { useChat } from "@/scopes/ChatScope";
 
 import { Footnote, KeyForm } from "./ProviderKeyForm";
@@ -21,9 +23,8 @@ type Selection = { type: "profile"; profile: DesktopProviderProfile } | { type: 
 /** Provider kinds listed first, in this order. */
 const FEATURED = ["chatgpt", "openai", "anthropic", "google", "openrouter"];
 
-/** Model providers, from a list to one provider's connection, inside one dialog. */
-export function ProvidersContent(props: StepProps) {
-  const { next } = props;
+/** The dialog's steps and the state they share, held apart from the wrapper below. */
+function useProviderSteps(next: () => void) {
   const { providers, refreshProviders } = useChat();
   const selected = Cell.source<Selection | null>(null);
   const back = () => {
@@ -64,9 +65,9 @@ export function ProvidersContent(props: StepProps) {
         <h1>Providers</h1>
         <p>Connect a model service to chat in Squire. You can add more later in Settings.</p>
         {If(providers.error, (error) => (
-          <p class={classes.error} role="alert">
+          <p role="alert" class={classes.error}>
             Couldn’t load providers: {error.message}{" "}
-            <button class={classes.retryLink} type="button" onClick={refreshProviders}>
+            <button type="button" class={classes.retryLink} onClick={refreshProviders}>
               Try again
             </button>
           </p>
@@ -85,7 +86,7 @@ export function ProvidersContent(props: StepProps) {
             )}
             <li>
               <button type="button" onClick={() => selected.set({ type: "custom" })}>
-                <span class={classes.customMark} aria-hidden="true">
+                <span aria-hidden="true" class={classes.customMark}>
                   <Icon name="extension" />
                 </span>
                 <span class={classes.rowText}>
@@ -94,7 +95,7 @@ export function ProvidersContent(props: StepProps) {
                 </span>
                 <span class={classes.rowAction}>
                   Set up
-                  <Icon name="caret" class={classes.rowCaret} aria-hidden="true" />
+                  <Icon name="caret" aria-hidden="true" class={classes.rowCaret} />
                 </span>
               </button>
             </li>
@@ -123,7 +124,7 @@ export function ProvidersContent(props: StepProps) {
           <h1>Connect {profile.displayName}</h1>
           <p>Add your {profile.displayName} API key to use its models in Chat.</p>
           <div class={classes.selectedProvider}>
-            <span class={classes.customMark} aria-hidden="true">
+            <span aria-hidden="true" class={classes.customMark}>
               {mark}
             </span>
             <span class={classes.rowText}>
@@ -162,4 +163,14 @@ export function ProvidersContent(props: StepProps) {
       </>
     ),
   });
+}
+
+/** Model providers, from a list to one provider's connection, inside one dialog. */
+export function ProvidersContent(props: StepProps) {
+  const { next } = props;
+  // Onboarding is this computer's, including the settings pages it mounts here.
+  const device = Cell.source<DeviceId>(LOCAL_DEVICE);
+  const steps = useProviderSteps(next);
+
+  return <SettingsProvider device={device}>{steps}</SettingsProvider>;
 }

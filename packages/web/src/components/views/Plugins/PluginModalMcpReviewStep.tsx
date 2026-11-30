@@ -2,24 +2,23 @@ import { Cell } from "retend";
 import { Icon } from "squire-ui";
 
 import type { DesktopMcpCandidate } from "@/platform/desktopClient";
+import { bindValue } from "@/utils/fieldValue";
 
+import type { McpReviewDraft } from "./PluginModalDrafts";
 import { PluginModalMcpReviewActions } from "./PluginModalMcpReviewActions";
-import {
-  DEFAULT_PLUGIN_THEME_COLOR,
-  PluginModalMcpReviewAppearance,
-} from "./PluginModalMcpReviewAppearance";
+import { PluginModalMcpReviewAppearance } from "./PluginModalMcpReviewAppearance";
 import { PluginModalMcpReviewHeader } from "./PluginModalMcpReviewHeader";
 
 import classes from "./Plugins.module.css";
 
 interface PluginModalMcpReviewStepProps {
   candidate: DesktopMcpCandidate;
+  draft: McpReviewDraft;
 }
 
 export function PluginModalMcpReviewStep(props: PluginModalMcpReviewStepProps) {
-  const { candidate } = props;
-  const themeColor = Cell.source(DEFAULT_PLUGIN_THEME_COLOR);
-  const iconSrc = Cell.source(candidate.suggestedIconSrc ?? "");
+  const { candidate, draft } = props;
+  const { themeColor, iconSrc } = draft;
   const iconFailed = Cell.source(false);
   const appearanceOpen = Cell.source(false);
 
@@ -29,31 +28,17 @@ export function PluginModalMcpReviewStep(props: PluginModalMcpReviewStepProps) {
     appearanceOpen.set(!appearanceOpen.get());
   };
 
-  // Delegate appearance changes to update the preview icon.
-  const onAppearanceInput = (event: Event) => {
-    const target = event.target;
-    if (!(target instanceof HTMLInputElement)) return;
-    switch (target.name) {
-      case "mcp-plugin-theme-swatch":
-      case "mcp-plugin-theme-color":
-        themeColor.set(target.value);
-        return;
-      default:
-        return;
-    }
-  };
-
   return (
-    <div
-      class={classes.mcpReview}
-      style={{ "--plugin-theme-color": themeColor }}
-      onInput={onAppearanceInput}
-    >
+    <div class={classes.mcpReview} style={{ "--plugin-theme-color": themeColor }}>
       <PluginModalMcpReviewHeader
         candidate={candidate}
+        name={draft.name}
+        version={draft.version}
         iconSrc={iconSrc}
         showIcon={showIcon}
         appearanceOpen={appearanceOpen}
+        onNameChange={(next) => draft.name.set(next)}
+        onVersionChange={(next) => draft.version.set(next)}
         onToggleAppearance={toggleAppearance}
         onIconError={() => iconFailed.set(true)}
       />
@@ -63,19 +48,21 @@ export function PluginModalMcpReviewStep(props: PluginModalMcpReviewStepProps) {
         iconSrc={iconSrc}
         iconFailed={iconFailed}
         appearanceOpen={appearanceOpen}
-        suggestedIconSrc={candidate.suggestedIconSrc}
+        onThemeColorChange={(next) => themeColor.set(next)}
+        onIconSrcChange={(next) => iconSrc.set(next)}
+        onIconFailedChange={(next) => iconFailed.set(next)}
       />
 
-      <label class={classes.mcpReviewEditable} data-kind="description" title="Edit description">
-        {/* Set initial text through children; binding `value` would overwrite edits. */}
+      <label data-kind="description" title="Edit description" class={classes.mcpReviewEditable}>
+        {/* Set initial text through children; native <textarea> has no value prop in retend-web. */}
         <textarea
-          name="mcp-plugin-description"
           rows={2}
           placeholder="What this Plugin does"
           aria-label="Description"
           required
+          onInput={bindValue(draft.description)}
         >
-          {candidate.suggestedDescription}
+          {draft.description.peek()}
         </textarea>
         <Icon name="edit" aria-hidden="true" />
       </label>

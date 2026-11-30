@@ -11,7 +11,7 @@ interface SidebarToggleProps extends NativeButtonProps {}
 
 export function SidebarToggle(props: SidebarToggleProps) {
   const { class: className, ...restProps } = props;
-  const { sidebarIsOpen } = useLayout();
+  const { sidebarIsOpen, sidebarResizing } = useLayout();
   const label = Cell.derived(() => {
     return sidebarIsOpen.get() ? "Hide sidebar" : "Show sidebar";
   });
@@ -23,11 +23,17 @@ export function SidebarToggle(props: SidebarToggleProps) {
     <button
       {...restProps}
       type="button"
-      class={[classes.sidebarToggle, classes.sidebarToggleFloating, className]}
       data-sidebar-open={sidebarIsOpen}
+      data-resizing={sidebarResizing}
       aria-label={label}
       aria-expanded={sidebarIsOpen}
       title={label}
+      class={[
+        classes.sidebarHeaderButton,
+        classes.sidebarToggle,
+        classes.sidebarToggleFloating,
+        className,
+      ]}
       onClick={toggleSidebar}
     >
       <Icon name="sidebar" aria-hidden="true" />

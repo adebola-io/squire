@@ -1,19 +1,75 @@
+/* Toasts hug their message instead of always taking innate's fixed 21.25rem card; the message
+   itself caps the width, so a long failure wraps rather than stretching across the window. */
+:root {
+  --innate-toast-width: max-content;
+}
+
+/* Tighten Innate toast chrome so icon, first text line, and dismiss button align cleanly and the
+   app's base `button` padding does not inflate the dismiss button. */
+[data-tone][data-state]:is([role="alert"], [role="status"]) {
+  min-block-size: 0;
+  align-items: start;
+  gap: var(--squire-space-2);
+  padding: calc(var(--squire-space-1) + var(--squire-space-half)) var(--squire-space-2);
+  border: var(--squire-surface-stroke) solid var(--line-highlight);
+  border-radius: var(--squire-round-lg);
+  box-shadow: 0 var(--squire-space-1) var(--squire-space-3)
+    color-mix(in srgb, var(--background) 65%, transparent);
+
+  & > div {
+    align-items: flex-start;
+    gap: calc(var(--squire-space-1) + var(--squire-space-half));
+    font: var(--text-small);
+    line-height: var(--squire-leading-tight);
+
+    & > span[aria-hidden="true"] {
+      flex: none;
+      inline-size: var(--squire-space-2);
+      block-size: var(--squire-space-2);
+      margin-block-start: calc(var(--squire-space-quarter) * 0.5);
+    }
+  }
+
+  & > button[aria-label="Dismiss notification"] {
+    padding: 0;
+    inline-size: calc(var(--squire-space-2) + var(--squire-space-half));
+    min-inline-size: calc(var(--squire-space-2) + var(--squire-space-half));
+    block-size: calc(var(--squire-space-2) + var(--squire-space-half));
+    min-block-size: calc(var(--squire-space-2) + var(--squire-space-half));
+    display: grid;
+    place-items: center;
+    align-self: start;
+    margin-block-start: calc(var(--squire-space-quarter) * -0.5);
+    margin-inline-end: calc(var(--squire-space-half) * -1);
+    border-radius: var(--squire-round-sm);
+    color: var(--shallow);
+    cursor: pointer;
+
+    &:hover,
+    &:focus-visible {
+      color: var(--base);
+      background: var(--hover-state);
+    }
+  }
+}
+
 /* Apply theme colors to native scrollbars. */
 :root {
-  --squire-scrollbar-thumb: color-mix(in srgb, var(--base) 5%, transparent);
-  --squire-scrollbar-thumb-hover: color-mix(in srgb, var(--base) 36%, transparent);
+  --squire-scrollbar-thumb: color-mix(in srgb, var(--base) 20%, transparent);
+  --squire-scrollbar-thumb-hover: color-mix(in srgb, var(--base) 40%, transparent);
   --squire-scrollbar-size: var(--squire-space-1);
   --squire-scrollbar-inset: var(--squire-space-quarter);
   --squire-scrollbar-width: thin;
   --squire-scrollbar-gutter: stable;
-  scrollbar-gutter: stable;
-  scrollbar-color: var(--squire-scrollbar-thumb) transparent;
 }
 
-/* Share the visible scrollbar thumb style. */
-:where(*) {
-  scrollbar-width: var(--squire-scrollbar-width);
-  scrollbar-color: var(--squire-scrollbar-thumb) transparent;
+/* Fallback for browsers without ::-webkit-scrollbar (Firefox). Gating this ensures
+   Chromium/Edge on Windows uses the styled ::-webkit-scrollbar thumb + hover rules. */
+@supports not selector(::-webkit-scrollbar) {
+  :where(*) {
+    scrollbar-width: var(--squire-scrollbar-width);
+    scrollbar-color: var(--squire-scrollbar-thumb) transparent;
+  }
 }
 
 :where(*)::-webkit-scrollbar {
@@ -45,6 +101,10 @@ body,
   overscroll-behavior: none;
 }
 
+:root:has(dialog:modal) {
+  scrollbar-gutter: auto;
+}
+
 /*
  * Theme tokens and base element styles live in `squire-ui/styles.css`, shared with the website.
  * This file holds only what is specific to the app shell.
@@ -55,6 +115,12 @@ body,
   margin: 0;
   text-wrap: nowrap;
   white-space: nowrap;
+}
+
+/* Typed text always wraps; a textarea that scrolls sideways hides what was written. */
+textarea {
+  text-wrap: wrap;
+  white-space: pre-wrap;
 }
 
 /* Also re-applied under `data-color-scheme="dark"`; see `squire-ui/styles.css`. */
@@ -81,13 +147,23 @@ body,
   --chat-text-muted: var(--squire-text-muted);
   --chat-text-placeholder: color-mix(in srgb, var(--base) 62%, transparent);
   --chat-column-width: calc(var(--squire-space-17) * 5);
-  /* Tint user bubbles with the accent so they read apart from replies. */
-  --chat-user-bubble: #5c3273cf;
-  --chat-user-bubble-stroke: transparent;
+  /* Keep user bubbles a neutral surface, so only replies carry colour. */
+  --chat-user-bubble: #202529cf;
+  --chat-user-bubble-stroke: #ffffff30;
+  /* Routine opening bubbles sit on the left in a distinct warm neutral tone. */
+  --chat-routine-bubble: #262119d9;
+  --chat-routine-bubble-stroke: #e6c18433;
+  --chat-routine-accent: #d9b882;
   --chat-bubble-radius: calc(var(--squire-round-lg) * 1.5);
   /* One height for a message's actions row, whether it holds icon buttons or
      the editor's Cancel and Send, so opening the editor moves nothing below. */
   --chat-actions-height: calc(var(--squire-space-2) + var(--squire-space-1));
+  /*
+   * One box for a history row's indicators, and the height its title line reserves. A row keeps the
+   * same height whether it shows a marker and while its title field is open, so renaming a chat
+   * moves nothing below it.
+   */
+  --chat-history-indicator-size: calc(var(--squire-space-2) + var(--squire-space-half));
   --chat-motion-duration: 220ms;
   --chat-answer-reveal-duration: 420ms;
   /* Style the Stop control's loader ring. */
@@ -98,22 +174,40 @@ body,
   --chat-icon-cycle: 2.4s;
   --chat-icon-ease: cubic-bezier(0.65, 0, 0.35, 1);
   --chat-icon-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
-  --chat-logo-inset: 95%;
+  /*
+   * A tool call's icon frame holds two kinds of mark: Squire's own glyphs, which draw about 63% of
+   * their box, and plugin logos, which fill theirs. Lift glyphs a quarter and inset logos to four
+   * fifths so both land near 80% of the frame and read as one size.
+   */
+  --chat-glyph-scale: 1.25;
+  --chat-logo-inset: 80%;
   --chat-collapse-height: calc(var(--squire-space-17) * 2.25);
   --chat-motion-easing: cubic-bezier(0.2, 0, 0, 1);
   --chat-picker-shadow: 0 var(--squire-space-half) var(--squire-space-2) #0002;
+  /* The window's top row. The sidebar's header buttons, its floating toggle, and every pane
+     header line up on it, so the header is as tall as the buttons plus this inset each side. */
+  --app-header-inset: var(--squire-space-1);
+  --app-header-control-size: calc(var(--squire-space-4) + var(--squire-space-half));
+  --app-header-height: calc(var(--app-header-inset) * 2 + var(--app-header-control-size));
   --chat-model-picker-height: 26rem;
   --chat-search-width: 40rem;
   /* Set the home greeting font. */
-  --chat-greeting-font: normal 400 1.5rem var(--font-family-heading);
+  --chat-greeting-font: normal 400 1.5rem var(--font-family);
   --chat-home-mark-size: calc(var(--squire-space-4) + var(--squire-space-half));
   --chat-search-height: 30rem;
   /*
-   * Draw hover backgrounds outside icon boxes. Use 44px spacing to keep hit areas from
-   * overlapping.
+   * Draw hover backgrounds outside icon boxes. Keep adjacent action buttons a small space apart:
+   * each one already carries its own padding, so a wide gap only separates the icons needlessly.
    */
   --chat-action-fill-spread: var(--squire-space-2);
-  --chat-action-gap: calc(var(--squire-target-min) - var(--squire-space-3));
+  --chat-action-gap: var(--squire-space-1);
+  /*
+   * One box for the composer's indicator pills: the tallest thing they may hold, the click pad,
+   * and one stroke. Both pills take their height from here, so contents cannot size them.
+   */
+  --chat-pill-height: calc(
+    var(--squire-space-3) + var(--squire-click-pad-block) * 2 + var(--squire-surface-stroke) * 2
+  );
 }
 
 /* Map `data-syntax` roles to shared colors in every code renderer. */
@@ -175,9 +269,12 @@ body,
   --tool-syntax-function: #7a4a00;
   --tool-syntax-constant: #9a2f4f;
 
-  /* The light accent is dark, so the bubble takes a little more of it. */
-  --chat-user-bubble: #edd3f0eb;
-  --chat-user-bubble-stroke: #9e9898;
+  /* The light bubble sits a step above the canvas, with its own stroke. */
+  --chat-user-bubble: #d6e7f5cf;
+  --chat-user-bubble-stroke: #bdbdbd;
+  --chat-routine-bubble: #f5eee2e6;
+  --chat-routine-bubble-stroke: #d8c6aa;
+  --chat-routine-accent: #8a6128;
 
   --chat-composer-rule: #3a3a3aff;
 }

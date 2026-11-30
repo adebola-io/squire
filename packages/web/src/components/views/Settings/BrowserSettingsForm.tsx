@@ -1,9 +1,8 @@
 import { Cell, For, If } from "retend";
-import type { Cell as ReadCell } from "retend";
-import { Button } from "squire-ui";
+import { Button, Select } from "squire-ui";
 
-import { Select } from "@/components/ui/Select";
-import type { BrowserApplication, BrowserSettingsResponse } from "@/platform/desktopClient";
+import { ErrorToast } from "@/components/ui/ErrorToast";
+import type { BrowserSettingsResponse } from "@/platform/desktopClient";
 
 import { SettingRow } from "./SettingRow";
 import type { BrowserSettingsModel } from "./useBrowserSettings";
@@ -12,19 +11,6 @@ import browserClasses from "./BrowserSettings.module.css";
 import deletion from "./DataDeletionSettings.module.css";
 import classes from "./SettingsEditor.module.css";
 
-interface ApplicationOptionProps {
-  browser: BrowserApplication;
-  selection: ReadCell<string>;
-}
-function ApplicationOption(props: ApplicationOptionProps) {
-  const { browser, selection } = props;
-  const selected = Cell.derived(() => selection.get() === browser.executable);
-  return (
-    <option value={browser.executable} selected={selected}>
-      {browser.label}
-    </option>
-  );
-}
 interface FormProps {
   model: BrowserSettingsModel;
   settings: BrowserSettingsResponse;
@@ -41,8 +27,11 @@ export function BrowserSettingsForm(props: FormProps) {
   if (settings.graphical) {
     openHint = "Open the browser to sign in or complete website verification.";
   }
+  const chooseBrowser = (executable: string) => {
+    model.choose(executable, settings);
+  };
   return (
-    <form class={classes.form} aria-busy={model.busy}>
+    <form aria-busy={model.busy} class={classes.form}>
       <div class={classes.groupFields}>
         <SettingRow
           label="Browser application"
@@ -51,20 +40,16 @@ export function BrowserSettingsForm(props: FormProps) {
         >
           <Select
             id="browser-application"
-            class={classes.input}
+            value={selection}
             disabled={browserDisabled}
-            onChange={(event: Event) => {
-              model.choose(event, settings);
-            }}
+            placeholder="No compatible browser installed"
+            onChange={chooseBrowser}
           >
-            {If(!available, () => {
-              return <option value="">No compatible browser installed</option>;
-            })}
             {For(
               settings.browsers,
-              (browser) => {
-                return <ApplicationOption browser={browser} selection={selection} />;
-              },
+              (browser) => (
+                <Select.Option value={browser.executable}>{browser.label}</Select.Option>
+              ),
               { key: "executable" },
             )}
           </Select>
@@ -81,8 +66,8 @@ export function BrowserSettingsForm(props: FormProps) {
         </SettingRow>
         <SettingRow label="Managed browser" hint={openHint}>
           <Button
-            class={[classes.saveButton, browserClasses.action]}
             disabled={openDisabled}
+            class={[classes.saveButton, browserClasses.action]}
             onClick={model.openBrowser}
           >
             Open Browser
@@ -94,8 +79,8 @@ export function BrowserSettingsForm(props: FormProps) {
         >
           <Button
             variant="outline"
-            class={[deletion.trigger, classes.saveButton, browserClasses.action]}
             disabled={model.busy}
+            class={[deletion.trigger, classes.saveButton, browserClasses.action]}
             onClick={model.reset}
           >
             Reset browser data
@@ -104,18 +89,12 @@ export function BrowserSettingsForm(props: FormProps) {
       </div>
       {If(model.success, (message) => {
         return (
-          <p class={classes.success} role="status">
+          <p role="status" class={classes.success}>
             {message}
           </p>
         );
       })}
-      {If(model.error, (message) => {
-        return (
-          <p class={classes.error} role="alert">
-            {message}
-          </p>
-        );
-      })}
+      <ErrorToast error={model.error} />
     </form>
   );
 }

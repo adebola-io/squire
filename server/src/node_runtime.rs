@@ -72,8 +72,8 @@ pub fn npm_cache(squire_home: &Path) -> PathBuf {
     squire_home.join("runtimes").join("npm-cache")
 }
 
-/// Serializes extraction within this process; the final rename makes it
-/// atomic across processes.
+/// Serializes extraction within this process; staging plus rename protect
+/// against incomplete installs after a crash.
 #[cfg(not(target_os = "android"))]
 static EXTRACTING: Mutex<()> = Mutex::new(());
 
@@ -113,11 +113,7 @@ pub fn ensure(squire_home: &Path) -> Result<PathBuf> {
             staging.join(EXECUTABLE).is_file(),
             "the embedded Node.js archive has no {EXECUTABLE}"
         );
-        // Another Squire process may have finished first.
-        if node.is_file() {
-            return Ok(());
-        }
-        fs::rename(&staging, &destination)
+        crate::util::rename_with_retry(&staging, &destination)
             .with_context(|| format!("failed to install {}", destination.display()))
     });
     let _ = fs::remove_dir_all(&staging);
@@ -131,13 +127,9 @@ pub fn ensure(squire_home: &Path) -> Result<PathBuf> {
 /// has its own check: a runtime extracted before this existed has no npm yet.
 /// Blocks for a few seconds on first use.
 ///
-/// Safe with several Squire processes sharing `SQUIRE_HOME` without a lock:
-/// each unpacks into its own staging directory, the shims are renamed into
-/// place first (identical files, so a later rename over them is harmless),
-/// and npm's directory is published last by one rename, which fails rather
-/// than overwrite when another process published first. Nothing already
-/// installed is ever removed, and an interrupted install leaves npm absent,
-/// so the next start redoes it.
+/// The store lock excludes other Squire processes from this home. Staging
+/// and publishing npm's directory last protect interrupted extraction, so a
+/// subsequent start can complete an unfinished install.
 #[cfg(not(target_os = "android"))]
 pub fn npx(squire_home: &Path) -> Result<Npx> {
     let node = ensure(squire_home)?;
@@ -180,21 +172,18 @@ pub fn npx(squire_home: &Path) -> Result<Npx> {
                 continue;
             }
             let target = version.join(shim);
-            fs::rename(&unpacked, &target)
+            crate::util::rename_with_retry(&unpacked, &target)
                 .with_context(|| format!("failed to install {}", target.display()))?;
         }
         if let Some(parent) = destination.parent() {
             fs::create_dir_all(parent)
                 .with_context(|| format!("failed to create {}", parent.display()))?;
         }
-        match fs::rename(staging.join(NPM_DIR), &destination) {
-            Ok(()) => Ok(()),
-            // Another Squire process published npm first.
-            Err(_) if cli.is_file() => Ok(()),
-            Err(error) => {
-                Err(error).with_context(|| format!("failed to install {}", destination.display()))
-            }
+        if destination.exists() {
+            let _ = crate::util::remove_dir_all_with_retry(&destination);
         }
+        crate::util::rename_with_retry(&staging.join(NPM_DIR), &destination)
+            .with_context(|| format!("failed to install {}", destination.display()))
     });
     let _ = fs::remove_dir_all(&staging);
     extracted?;

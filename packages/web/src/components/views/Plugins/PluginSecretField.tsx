@@ -1,48 +1,60 @@
 import { Cell } from "retend";
-import { Icon } from "squire-ui";
+import { Field, Icon } from "squire-ui";
 
 import type { DesktopPluginPreview } from "@/platform/desktopClient";
 
 import classes from "./Plugins.module.css";
 
 interface PluginSecretFieldProps {
-  pluginId: string;
   secret: DesktopPluginPreview["secrets"][number];
+  value: Cell<string>;
+  onValueChange: (value: string) => void;
 }
 
 export function PluginSecretField(props: PluginSecretFieldProps) {
-  const { pluginId, secret } = props;
-  const inputName = `${pluginId}.${secret.name}`;
+  const { secret, value, onValueChange } = props;
   const visible = Cell.source(false);
+  const fieldId = `plugin-install-secret-${secret.name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
   const inputType = Cell.derived(() => (visible.get() ? "text" : "password"));
   const toggleTitle = Cell.derived(() => (visible.get() ? "Hide secret" : "Show secret"));
   const toggleIcon = Cell.derived(() => (visible.get() ? "eyeClosed" : "eye"));
+
+  const handleInput = (event: Event) => {
+    onValueChange((event.currentTarget as HTMLInputElement).value);
+  };
 
   const toggleVisible = () => {
     visible.set(!visible.get());
   };
 
   return (
-    <label class={classes.pluginSecretField}>
+    <Field id={fieldId} class={classes.pluginSecretField}>
       <span>
-        <span class={classes.pluginSecretFieldName} title={secret.name}>
+        <Field.Label title={secret.name} class={classes.pluginSecretFieldName}>
           {secret.name}
-        </span>
-        <span class={classes.pluginSecretDescription} title={secret.description}>
+        </Field.Label>
+        <Field.Description title={secret.description} class={classes.pluginSecretDescription}>
           {secret.description}
-        </span>
+        </Field.Description>
       </span>
       <span class={classes.pluginSecretInputFrame}>
-        <input class={classes.pluginSecretInput} name={inputName} type={inputType} />
+        <input
+          id={`${fieldId}-control`}
+          type={inputType}
+          value={value}
+          aria-describedby={`${fieldId}-description`}
+          class={classes.pluginSecretInput}
+          onInput={handleInput}
+        />
         <button
-          class={classes.pluginSecretToggle}
           type="button"
           title={toggleTitle}
+          class={classes.pluginSecretToggle}
           onClick={toggleVisible}
         >
           <Icon name={toggleIcon} />
         </button>
       </span>
-    </label>
+    </Field>
   );
 }

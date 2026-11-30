@@ -20,6 +20,8 @@ use tokio::io::AsyncWriteExt;
 const CATALOG_PATH: &str = "/api/marketplace";
 pub(crate) const MAX_CATALOG_BYTES: usize = 4 * 1024 * 1024;
 pub(crate) const MAX_WASM_ZIP_BYTES: u64 = 25 * 1024 * 1024;
+pub(crate) const MAX_COMPANION_BYTES: u64 = 64 * 1024 * 1024;
+pub(crate) const MAX_COMPANION_UNCOMPRESSED_BYTES: u64 = MAX_COMPANION_BYTES * 2;
 pub(crate) const MAX_ICON_BYTES: usize = 1_000_000;
 pub(crate) const MAX_OVERVIEW_BYTES: usize = 64 * 1024;
 pub(crate) const ICON_EXTENSIONS: [&str; 5] = ["svg", "png", "jpg", "jpeg", "webp"];
@@ -62,8 +64,18 @@ pub struct Entry {
     pub release_notes: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub published_at: Option<String>,
+    /// Release-only editorial ranking. Kept out of the published catalog
+    /// because older clients reject unknown entry fields.
+    #[serde(skip_serializing, default)]
+    pub featured_rank: Option<u8>,
+    /// Published editorial status, independent of category membership.
+    pub experimental: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub artifact: Option<Artifact>,
+    /// Platform-keyed companion archives for a WASM plugin:
+    /// `companion_name -> "{os}-{arch}" -> Artifact`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub companions: BTreeMap<String, BTreeMap<String, Artifact>>,
     /// Known install locations of a local MCP command, keyed by
     /// `{os}-{arch}` (Rust's `std::env::consts` names). The first that exists
     /// replaces the command; `~/` is the user's home directory.
@@ -103,7 +115,7 @@ impl Icons {
     }
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Artifact {
     pub sha256: String,
@@ -116,6 +128,16 @@ impl Entry {
         let version = self.manifest.version.as_deref()?;
         Some(format!(
             "marketplace/{}/{version}/{}.zip",
+            self.manifest.id, artifact.sha256
+        ))
+    }
+
+    /// The content-addressed key of one platform companion `.gz` binary.
+    pub fn companion_key(&self, name: &str, target: &str) -> Option<String> {
+        let artifact = self.companions.get(name)?.get(target)?;
+        let version = self.manifest.version.as_deref()?;
+        Some(format!(
+            "marketplace/{}/{version}/companions/{name}-{target}-{}.gz",
             self.manifest.id, artifact.sha256
         ))
     }
@@ -221,8 +243,12 @@ pub struct DesktopManifest {
     pub runtime: DesktopRuntime,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mcp_transport: Option<&'static str>,
+    /// Connection kind (`oauth` or `pairing`), so Discover can launch setup after install.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub connection: Option<plugins::ConnectionKind>,
     pub theme_color: String,
     pub secrets: Vec<plugins::PluginSecretManifest>,
+    pub events: Vec<crate::mcp_events::PluginEventSummary>,
 }
 
 #[derive(Serialize)]
@@ -230,6 +256,7 @@ pub struct DesktopManifest {
 pub struct DesktopEntry {
     pub manifest: DesktopManifest,
     pub categories: Vec<String>,
+    pub experimental: bool,
     pub overview: Option<String>,
     pub release_notes: Option<String>,
     pub published_at: Option<String>,
@@ -273,9 +300,11 @@ fn mcp_transport(runtime: &ManifestRuntime) -> Option<&'static str> {
         ManifestRuntime::Wasm { .. } => None,
         ManifestRuntime::Mcp {
             mcp: McpConfig::Stdio { .. },
+            ..
         } => Some("stdio"),
         ManifestRuntime::Mcp {
             mcp: McpConfig::StreamableHttp { url, .. },
+            ..
         } => Some(if url::Url::parse(url).is_ok_and(|url| is_loopback(&url)) {
             "loopback_http"
         } else {
@@ -301,6 +330,7 @@ fn desktop_entry(listing: &Entry, index: &plugins::PluginIndex) -> DesktopEntry 
         },
         update: installed.and_then(|plugin| installed_update(plugin, listing)),
         categories: listing.categories.clone(),
+        experimental: listing.experimental,
         overview: listing.overview.clone(),
         release_notes: listing.release_notes.clone(),
         published_at: listing.published_at.clone(),
@@ -314,10 +344,39 @@ fn desktop_entry(listing: &Entry, index: &plugins::PluginIndex) -> DesktopEntry 
                 ManifestRuntime::Mcp { .. } => DesktopRuntime::Mcp,
             },
             mcp_transport: mcp_transport(&manifest.runtime),
+            connection: manifest
+                .connection
+                .as_ref()
+                .map(plugins::PluginConnection::kind),
             theme_color: manifest.theme_color.clone(),
             secrets: manifest.secrets.clone(),
+            events: match &manifest.runtime {
+                ManifestRuntime::Wasm { events, .. } => events
+                    .iter()
+                    .map(|event| {
+                        crate::mcp_events::PluginEventSummary::from_definition(false, event)
+                    })
+                    .collect(),
+                ManifestRuntime::Mcp { .. } => Vec::new(),
+            },
         },
     }
+}
+
+fn host_platform() -> String {
+    format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH)
+}
+
+/// Whether every companion declared by `listing` has an artifact for this host.
+fn listing_supports_host_platform(listing: &Entry) -> bool {
+    if listing.companions.is_empty() {
+        return true;
+    }
+    let platform = host_platform();
+    listing
+        .companions
+        .values()
+        .all(|targets| targets.contains_key(&platform))
 }
 
 pub fn desktop_snapshot(state: &AppState) -> Result<DesktopSnapshot> {
@@ -332,6 +391,7 @@ pub fn desktop_snapshot(state: &AppState) -> Result<DesktopSnapshot> {
             entries: catalog
                 .entries
                 .iter()
+                .filter(|listing| listing_supports_host_platform(listing))
                 .map(|listing| desktop_entry(listing, &installed.index))
                 .collect(),
         }),
@@ -396,7 +456,7 @@ async fn fetch_icon_asset(state: &AppState, asset: &IconAsset) -> Result<(&'stat
         .send()
         .await?
         .error_for_status()?;
-    let bytes = limited_bytes(response, MAX_ICON_BYTES, "Icon too large").await?;
+    let bytes = util::limited_bytes(response, MAX_ICON_BYTES, "Icon too large").await?;
     ensure!(
         !bytes.is_empty() && sha256_hex(&bytes) == asset.sha256,
         "Marketplace icon failed integrity verification"
@@ -463,6 +523,7 @@ pub(crate) fn validate(catalog: &Catalog) -> Result<()> {
         }
     }
     let mut integrations = HashSet::new();
+    let mut featured_ranks = HashSet::new();
     for entry in &catalog.entries {
         validate_entry(entry, &categories)?;
         ensure!(
@@ -470,6 +531,13 @@ pub(crate) fn validate(catalog: &Catalog) -> Result<()> {
             "duplicate marketplace integration `{}`",
             entry.manifest.id
         );
+        if let Some(rank) = entry.featured_rank {
+            ensure!(
+                (1..=8).contains(&rank) && featured_ranks.insert(rank),
+                "{}: featuredRank must be a unique number from 1 to 8",
+                entry.manifest.id
+            );
+        }
     }
     Ok(())
 }
@@ -532,7 +600,8 @@ fn validate_entry(entry: &Entry, categories: &HashSet<String>) -> Result<()> {
             || matches!(
                 manifest.runtime,
                 ManifestRuntime::Mcp {
-                    mcp: McpConfig::Stdio { .. }
+                    mcp: McpConfig::Stdio { .. },
+                    ..
                 }
             ),
         "{id}: executables apply only to local stdio MCP listings"
@@ -578,23 +647,48 @@ fn validate_entry(entry: &Entry, categories: &HashSet<String>) -> Result<()> {
             );
             let artifact = entry.artifact.as_ref().context("missing WASM artifact")?;
             ensure!(is_sha256(&artifact.sha256), "{id}: invalid SHA-256");
+            for (name, targets) in &entry.companions {
+                ensure!(
+                    plugins::is_valid_companion_name(name),
+                    "{id}: invalid companion name `{name}`"
+                );
+                ensure!(
+                    !targets.is_empty(),
+                    "{id}: companion `{name}` has no platform targets"
+                );
+                for (target, artifact) in targets {
+                    ensure!(
+                        target
+                            .split_once('-')
+                            .is_some_and(|(os, arch)| !os.is_empty() && !arch.is_empty()),
+                        "{id}: invalid companion target `{target}`"
+                    );
+                    ensure!(
+                        is_sha256(&artifact.sha256),
+                        "{id}: companion `{name}` target `{target}` has invalid SHA-256"
+                    );
+                }
+            }
         }
-        ManifestRuntime::Mcp {
-            mcp: McpConfig::StreamableHttp { url, .. },
-        } => {
+        ManifestRuntime::Mcp { mcp, events } => {
             ensure!(entry.artifact.is_none(), "{id}: unexpected ZIP");
-            let parsed = url::Url::parse(url)?;
+            // A listing ships no ZIP, so it cannot ship the polling.wasm
+            // that would poll events of its own.
             ensure!(
-                (parsed.scheme() == "https" && parsed.host_str().is_some() || is_loopback(&parsed))
-                    && parsed.username().is_empty()
-                    && parsed.password().is_none(),
-                "{id}: invalid remote or loopback MCP endpoint"
+                events.is_empty(),
+                "{id}: marketplace MCP listings cannot declare manifest.events"
             );
-        }
-        ManifestRuntime::Mcp {
-            mcp: McpConfig::Stdio { .. },
-        } => {
-            ensure!(entry.artifact.is_none(), "{id}: unexpected ZIP");
+            ensure!(entry.companions.is_empty(), "{id}: unexpected companions");
+            if let McpConfig::StreamableHttp { url, .. } = mcp {
+                let parsed = url::Url::parse(url)?;
+                ensure!(
+                    (parsed.scheme() == "https" && parsed.host_str().is_some()
+                        || is_loopback(&parsed))
+                        && parsed.username().is_empty()
+                        && parsed.password().is_none(),
+                    "{id}: invalid remote or loopback MCP endpoint"
+                );
+            }
         }
     }
     Ok(())
@@ -685,24 +779,6 @@ fn queue_auto_updates(state: &AppState, catalog: &Catalog) {
     }
 }
 
-/// Enforce the response limit even when Content-Length is missing or inaccurate.
-async fn limited_bytes(
-    mut response: reqwest::Response,
-    limit: usize,
-    error: &str,
-) -> Result<Vec<u8>> {
-    ensure!(
-        response.content_length().is_none_or(|n| n <= limit as u64),
-        "{error}"
-    );
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await? {
-        ensure!(bytes.len() + chunk.len() <= limit, "{error}");
-        bytes.extend_from_slice(&chunk);
-    }
-    Ok(bytes)
-}
-
 /// Only successful, verified network fetches authorize marketplace mutations.
 /// A conditional request keeps repeated checks cheap: an unchanged release
 /// answers 304 and the verified copy already in memory is reused.
@@ -750,7 +826,7 @@ async fn fetch_and_cache(state: &AppState) -> Result<Arc<Catalog>> {
         .get(reqwest::header::ETAG)
         .and_then(|value| value.to_str().ok())
         .map(str::to_owned);
-    let bytes = limited_bytes(
+    let bytes = util::limited_bytes(
         response,
         MAX_CATALOG_BYTES,
         "marketplace catalog exceeds size limit",
@@ -779,18 +855,39 @@ fn available<'a>(catalog: &'a Catalog, id: &str) -> Result<&'a Entry> {
 
 /// The first known install location of a listing's local command on this platform.
 fn known_executable(entry: &Entry) -> Option<String> {
-    let platform = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
     let home = crate::util::home_dir().ok();
     entry
         .executables
-        .get(&platform)?
+        .get(&host_platform())?
         .iter()
         .filter_map(|path| match path.strip_prefix("~/") {
-            Some(rest) => home.as_ref().map(|home| home.join(rest)),
+            Some(rest) => home.as_ref().map(|home| {
+                let mut full = home.clone();
+                for part in rest.split('/').filter(|p| !p.is_empty()) {
+                    full.push(part);
+                }
+                full
+            }),
             None => Some(PathBuf::from(path)),
         })
         .find(|path| path.is_file())
         .map(|path| path.to_string_lossy().into_owned())
+}
+
+fn find_installed(state: &AppState, id: &str) -> Result<Option<plugins::IndexedPlugin>> {
+    Ok(plugins::catalog(state)?
+        .index
+        .plugins
+        .iter()
+        .find(|plugin| plugin.id == id)
+        .cloned())
+}
+
+async fn fetch_cancellable(state: &AppState, ctx: &OperationContext) -> Result<Arc<Catalog>> {
+    tokio::select! {
+        result = fetch_and_cache(state) => result,
+        _ = ctx.cancellation.cancelled() => bail!("Marketplace installation cancelled"),
+    }
 }
 
 /// Reuses existing discovery/OAuth candidates. Only the integration ID,
@@ -810,11 +907,7 @@ pub async fn connect_mcp(
         "{id} is not an MCP integration"
     );
     ensure!(
-        !plugins::catalog(state)?
-            .index
-            .plugins
-            .iter()
-            .any(|plugin| plugin.id == id),
+        find_installed(state, id)?.is_none(),
         "{id} is already installed"
     );
     let executable_path = executable_path.or_else(|| known_executable(entry));
@@ -839,21 +932,14 @@ pub async fn install_mcp(
 ) -> Result<()> {
     ctx.progress("Verifying MCP integration", None);
     let approved = candidate.manifest();
-    let catalog = tokio::select! {
-        result = fetch_and_cache(&state) => result?,
-        _ = ctx.cancellation.cancelled() => bail!("Marketplace installation cancelled"),
-    };
+    let catalog = fetch_cancellable(&state, &ctx).await?;
     let entry = available(&catalog, &approved.id)?;
     ensure!(
         &entry.manifest == approved,
         "Marketplace integration changed since connection; reconnect to review the latest listing"
     );
     ensure!(
-        !plugins::catalog(&state)?
-            .index
-            .plugins
-            .iter()
-            .any(|plugin| plugin.id == approved.id),
+        find_installed(&state, &approved.id)?.is_none(),
         "Integration `{}` is already installed",
         approved.id
     );
@@ -895,6 +981,77 @@ struct StagedPackage {
     upload: plugins::PluginZipUpload,
 }
 
+/// Streams one marketplace artifact from `key` to `dest`, enforcing `max_bytes`,
+/// reporting progress, cancelling cleanly, and verifying `expected_sha256`.
+async fn download_verified(
+    state: &AppState,
+    key: &str,
+    expected_sha256: &str,
+    max_bytes: u64,
+    timeout: Duration,
+    label: &str,
+    dest: &Path,
+    ctx: &OperationContext,
+) -> Result<u64> {
+    let url = state.account.endpoint(&format!("/{key}"))?;
+    let progress_label = format!("Downloading {label}");
+    ctx.progress(&progress_label, None);
+    let download = async {
+        let mut response = state
+            .marketplace_client
+            .get(url)
+            .timeout(timeout)
+            .send()
+            .await
+            .with_context(|| format!("{label} download failed"))?
+            .error_for_status()
+            .with_context(|| format!("{label} unavailable"))?;
+        ensure!(
+            response.content_length().is_none_or(|len| len <= max_bytes),
+            "{label} exceeds {} MiB",
+            max_bytes / (1024 * 1024)
+        );
+        let mut file = tokio::fs::File::create(dest).await?;
+        let mut hash = Sha256::new();
+        let mut size = 0_u64;
+        let total = response.content_length().filter(|n| *n > 0);
+        ctx.progress(&progress_label, total.map(|_| 0));
+        let mut last_percent = 0;
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .with_context(|| format!("{label} download interrupted"))?
+        {
+            size += chunk.len() as u64;
+            ensure!(
+                size <= max_bytes,
+                "{label} exceeds {} MiB",
+                max_bytes / (1024 * 1024)
+            );
+            hash.update(&chunk);
+            file.write_all(&chunk).await?;
+            if let Some(total) = total {
+                let percent = ((size as f64 / total as f64) * 100.0).min(100.0) as u8;
+                if percent > last_percent {
+                    ctx.progress(&progress_label, Some(percent));
+                    last_percent = percent;
+                }
+            }
+        }
+        file.flush().await?;
+        ensure!(size > 0, "{label} is empty");
+        ensure!(
+            format!("{:x}", hash.finalize()) == expected_sha256,
+            "{label} failed SHA-256 verification"
+        );
+        Ok::<u64, anyhow::Error>(size)
+    };
+    tokio::select! {
+        result = download => result,
+        _ = ctx.cancellation.cancelled() => bail!("Marketplace installation cancelled"),
+    }
+}
+
 /// Download the approved artifact for a listing and verify its digest.
 async fn stage_package(
     state: &AppState,
@@ -907,63 +1064,19 @@ async fn stage_package(
         .as_ref()
         .context("Marketplace listing has no ZIP")?;
     let key = listing.artifact_key().context("missing version")?;
-    let expected_url = state.account.endpoint(&format!("/{key}"))?;
-
-    ctx.progress("Downloading plugin", None);
     let staging = tempfile::tempdir().context("staging marketplace ZIP")?;
     let path = staging.path().join(format!("{id}.zip"));
-
-    let download = async {
-        let mut response = state
-            .marketplace_client
-            .get(expected_url)
-            .timeout(Duration::from_secs(60))
-            .send()
-            .await
-            .context("Marketplace package download failed")?
-            .error_for_status()
-            .context("Marketplace package unavailable")?;
-        ensure!(
-            response
-                .content_length()
-                .is_none_or(|len| len <= MAX_WASM_ZIP_BYTES),
-            "Marketplace ZIP exceeds 25 MiB"
-        );
-        let mut file = tokio::fs::File::create(&path).await?;
-        let mut hash = Sha256::new();
-        let mut size = 0_u64;
-        let total = response.content_length().filter(|n| *n > 0);
-        ctx.progress("Downloading plugin", total.map(|_| 0));
-        let mut last_percent = 0;
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .context("Marketplace package download interrupted")?
-        {
-            size += chunk.len() as u64;
-            ensure!(size <= MAX_WASM_ZIP_BYTES, "Marketplace ZIP exceeds 25 MiB");
-            hash.update(&chunk);
-            file.write_all(&chunk).await?;
-            if let Some(total) = total {
-                let percent = ((size as f64 / total as f64) * 100.0).min(100.0) as u8;
-                if percent > last_percent {
-                    ctx.progress("Downloading plugin", Some(percent));
-                    last_percent = percent;
-                }
-            }
-        }
-        file.flush().await?;
-        ensure!(size > 0, "Marketplace ZIP is empty");
-        ensure!(
-            format!("{:x}", hash.finalize()) == artifact.sha256,
-            "Marketplace ZIP failed SHA-256 verification"
-        );
-        Ok::<u64, anyhow::Error>(size)
-    };
-    let size = tokio::select! {
-        result = download => result?,
-        _ = ctx.cancellation.cancelled() => bail!("Marketplace installation cancelled"),
-    };
+    let size = download_verified(
+        state,
+        &key,
+        &artifact.sha256,
+        MAX_WASM_ZIP_BYTES,
+        Duration::from_secs(60),
+        "plugin",
+        &path,
+        ctx,
+    )
+    .await?;
     Ok(StagedPackage {
         staging,
         upload: plugins::PluginZipUpload {
@@ -1034,6 +1147,49 @@ pub fn wasm_install_intent(
     })
 }
 
+struct StagedCompanions {
+    _staging: tempfile::TempDir,
+    files: Vec<(String, PathBuf)>,
+}
+
+async fn stage_companions(
+    state: &AppState,
+    listing: &Entry,
+    ctx: &OperationContext,
+) -> Result<Option<StagedCompanions>> {
+    if listing.companions.is_empty() {
+        return Ok(None);
+    }
+    let platform = host_platform();
+    let staging = tempfile::tempdir().context("staging companion binaries")?;
+    let mut files = Vec::with_capacity(listing.companions.len());
+
+    for (name, targets) in &listing.companions {
+        let artifact = &targets[&platform];
+        let key = listing
+            .companion_key(name, &platform)
+            .context("missing companion version")?;
+        let gz_path = staging.path().join(format!("{name}.gz"));
+        download_verified(
+            state,
+            &key,
+            &artifact.sha256,
+            MAX_COMPANION_BYTES,
+            Duration::from_secs(120),
+            name,
+            &gz_path,
+            ctx,
+        )
+        .await?;
+        files.push((name.clone(), gz_path));
+    }
+
+    Ok(Some(StagedCompanions {
+        _staging: staging,
+        files,
+    }))
+}
+
 pub async fn change_wasm(
     state: AppState,
     intent: WasmInstallIntent,
@@ -1041,36 +1197,29 @@ pub async fn change_wasm(
 ) -> Result<()> {
     let id = &intent.entry.manifest.id;
     ctx.progress("Checking marketplace catalog", None);
-    let catalog = tokio::select! {
-        result = fetch_and_cache(&state) => result?,
-        _ = ctx.cancellation.cancelled() => bail!("Marketplace installation cancelled"),
-    };
+    let catalog = fetch_cancellable(&state, &ctx).await?;
     let listing = available(&catalog, id)?;
     ensure!(
         listing.manifest == intent.entry.manifest
-            && listing.artifact.as_ref().map(|artifact| &artifact.sha256)
-                == intent
-                    .entry
-                    .artifact
-                    .as_ref()
-                    .map(|artifact| &artifact.sha256),
+            && listing.artifact == intent.entry.artifact
+            && listing.companions == intent.entry.companions,
         "Marketplace release changed; refresh and review the latest listing"
     );
     ensure!(
         matches!(listing.manifest.runtime, ManifestRuntime::Wasm { .. }),
         "{id} is not a WASM integration"
     );
+    ensure!(
+        listing_supports_host_platform(listing),
+        "`{id}` is not available for `{}`",
+        host_platform()
+    );
 
-    let installed = plugins::catalog(&state)?;
-    let existing = installed
-        .index
-        .plugins
-        .iter()
-        .find(|plugin| plugin.id == *id);
+    let existing = find_installed(&state, id)?;
     let previous = if let Some(approval) = intent.update {
         let plugin = existing.with_context(|| format!("Integration `{id}` is not installed"))?;
         ensure!(
-            managed_listing(plugin, listing),
+            managed_listing(&plugin, listing),
             "Integration `{id}` was not installed from the marketplace"
         );
         let update = version_update(
@@ -1082,7 +1231,7 @@ pub async fn change_wasm(
             approval != UpdateKind::Auto || update.kind == UpdateKind::Auto,
             "This update requires approval"
         );
-        Some(plugin.clone())
+        Some(plugin)
     } else {
         ensure!(existing.is_none(), "{id} is already installed");
         None
@@ -1095,6 +1244,7 @@ pub async fn change_wasm(
         .sha256
         .clone();
     let staged = stage_package(&state, listing, &ctx).await?;
+    let staged_companions = stage_companions(&state, listing, &ctx).await?;
     ctx.progress("Validating and installing WASM package", None);
     let manifest = listing.manifest.clone();
     let cancel = ctx.cancellation.clone();
@@ -1102,7 +1252,19 @@ pub async fn change_wasm(
     tokio::task::spawn_blocking(move || {
         let StagedPackage { staging, upload } = staged;
         let _staging = staging;
-        plugins::commit_marketplace_wasm_zip(&state, &upload, &manifest, &digest, &cancel, previous)
+        let companion_files = staged_companions
+            .as_ref()
+            .map(|c| c.files.as_slice())
+            .unwrap_or(&[]);
+        plugins::commit_marketplace_wasm_zip(
+            &state,
+            &upload,
+            &manifest,
+            &digest,
+            companion_files,
+            &cancel,
+            previous,
+        )
     })
     .await
     .context("Marketplace installation task failed")??;

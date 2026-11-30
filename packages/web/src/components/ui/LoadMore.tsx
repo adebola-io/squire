@@ -1,4 +1,5 @@
-import { Cell, If, onConnected } from "retend";
+import { Cell, If } from "retend";
+import { useIntersectionObserver } from "retend-utils/hooks";
 
 import classes from "./LoadMore.module.css";
 
@@ -23,30 +24,21 @@ export function LoadMore(props: LoadMoreProps) {
     return loading.get() ? loadingLabel : label;
   });
 
-  onConnected(sentinel, (element) => {
-    const observer = new IntersectionObserver((entries) => {
-      const visible = entries.some((entry) => {
-        return entry.isIntersecting;
-      });
-      if (visible) {
-        onLoad();
-      }
-    });
-    observer.observe(element);
-    return () => {
-      observer.disconnect();
-    };
+  useIntersectionObserver(sentinel, (entries) => {
+    if (entries.some((entry) => entry.isIntersecting)) {
+      onLoad();
+    }
   });
 
   return If(hasMore, () => {
     return (
-      <div ref={sentinel} class={classes.loadMore} aria-busy={loading}>
+      <div ref={sentinel} aria-busy={loading} class={classes.loadMore}>
         <button
           type="button"
-          class={classes.loadMoreButton}
           disabled={loading}
-          onClick={onLoad}
           title={text}
+          class={classes.loadMoreButton}
+          onClick={onLoad}
         >
           {text}
         </button>

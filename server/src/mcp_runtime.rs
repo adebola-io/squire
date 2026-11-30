@@ -1,25 +1,31 @@
-use crate::plugins::{McpConfig, McpConfigValue};
+use crate::{
+    mcp_events::{EventTypeDefinition, MCP_EVENTS_EXTENSION_ID, MCP_EVENTS_NOTIFICATION_METHOD},
+    plugins::{McpConfig, McpConfigValue},
+};
 use anyhow::{Context, Result};
 use reqwest::header::{HeaderName, HeaderValue};
 use rmcp::{
     model::{
         CallToolRequest, CallToolRequestParams, CallToolResult, CancelledNotificationParam,
-        ClientRequest, Implementation, ProtocolVersion, ServerResult, Tool,
+        ClientCapabilities, ClientConfig, ClientRequest, CustomNotification, CustomRequest,
+        ExtensionCapabilities, Implementation, JsonObject, ProtocolVersion, ServerResult, Tool,
     },
-    service::{ClientInitializeError, PeerRequestOptions, RoleClient, RunningService},
+    service::{
+        ClientInitializeError, NotificationContext, PeerRequestOptions, RoleClient, RunningService,
+    },
     transport::{
         auth::{
-            AuthClient, AuthError, CredentialStore, OAuthState, OAuthTokenResponse,
-            StoredCredentials,
+            AuthClient, AuthError, CredentialRefreshGuard, CredentialStore, OAuthState,
+            OAuthTokenResponse, StoredCredentials,
         },
         streamable_http_client::{AuthRequiredError, StreamableHttpClientTransportConfig},
         StreamableHttpClientTransport, TokioChildProcess,
     },
-    ClientLifecycleMode, ClientServiceExt,
+    ClientHandler, ClientLifecycleMode, ClientServiceExt,
 };
 use serde_json::{Map, Value};
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap, HashSet},
     ffi::{OsStr, OsString},
     future::Future,
     path::{Path, PathBuf},
@@ -27,7 +33,7 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
-use tokio::{io::AsyncBufReadExt, process::Command};
+use tokio::{io::AsyncBufReadExt, process::Command, sync::broadcast};
 use tokio_util::sync::CancellationToken;
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -35,7 +41,7 @@ const STDIO_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(120);
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(30);
 const OAUTH_HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long a connection may sit unused before its server is shut down.
-const IDLE_TIMEOUT: Duration = Duration::from_secs(600);
+const IDLE_TIMEOUT: Duration = Duration::from_secs(180);
 const IDLE_SWEEP_INTERVAL: Duration = Duration::from_secs(60);
 /// OAuth credentials are stored as declared Plugin secrets so they appear in
 /// the secrets UI and are removed with the rest of the Plugin's secrets.
@@ -49,8 +55,13 @@ pub const MCP_OAUTH_TOKEN_KEY: &str = "MCP_OAUTH_TOKEN";
 /// Where an installed Plugin's OAuth credentials are persisted when the SDK
 /// refreshes or discards them.
 pub trait CredentialSink: Send + Sync {
+    /// The client ID and token saved now, or `None` when there are none or they
+    /// were replaced since this connection opened.
+    fn load(&self) -> Result<Option<(String, OAuthTokenResponse)>>;
     fn save(&self, client_id: &str, token: &OAuthTokenResponse) -> Result<()>;
     fn clear(&self) -> Result<()>;
+    /// Held across a token refresh, shared by every connection to the Plugin.
+    fn refresh_lock(&self) -> Arc<tokio::sync::Mutex<()>>;
 }
 
 /// Reserved environment variable naming an installed MCP Plugin's private
@@ -59,6 +70,7 @@ pub trait CredentialSink: Send + Sync {
 pub const MCP_PLUGIN_DATA_DIR_ENV: &str = "SQUIRE_PLUGIN_DATA_DIR";
 
 /// The inputs every runtime operation needs.
+#[derive(Clone)]
 pub struct McpConnectionParams {
     pub key: String,
     pub plugin_dir: PathBuf,
@@ -92,15 +104,14 @@ pub enum McpCallError {
 /// without a `source()` link, so `error.chain()` cannot see through it. Ask
 /// rmcp itself, which walks the inner transport chain manually.
 pub fn is_authorization_required(error: &anyhow::Error) -> bool {
-    if error.chain().any(|cause| {
+    error.chain().any(|cause| {
         cause
             .downcast_ref::<ClientInitializeError>()
-            .is_some_and(|init| init.is_authorization_required())
-    }) {
-        return true;
-    }
-    error.chain().any(|cause| {
-        cause.downcast_ref::<AuthRequiredError>().is_some()
+            .is_some_and(ClientInitializeError::is_authorization_required)
+            || cause.downcast_ref::<AuthRequiredError>().is_some()
+            || cause
+                .downcast_ref::<crate::plugins::AuthRequiredError>()
+                .is_some()
             || matches!(
                 cause.downcast_ref::<AuthError>(),
                 Some(AuthError::AuthorizationRequired)
@@ -115,10 +126,66 @@ pub fn oauth_http_client() -> Result<reqwest::Client> {
         .context("failed to build MCP OAuth HTTP client")
 }
 
+const EVENT_PUSH_CAPACITY: usize = 256;
+
+/// One pushed SEP-3415 event notification received from an active MCP server.
+#[derive(Clone, Debug)]
+pub struct McpEventPush {
+    pub plugin_id: String,
+    pub params: Value,
+}
+
+#[derive(Clone)]
+struct McpClientHandler {
+    plugin_id: String,
+    pushes: Option<broadcast::Sender<McpEventPush>>,
+}
+
+impl ClientHandler for McpClientHandler {
+    fn get_info(&self) -> ClientConfig {
+        let mut extensions: ExtensionCapabilities = BTreeMap::new();
+        extensions.insert(MCP_EVENTS_EXTENSION_ID.to_string(), JsonObject::new());
+        let mut capabilities = ClientCapabilities::default();
+        capabilities.extensions = Some(extensions);
+        ClientConfig::new(
+            capabilities,
+            Implementation::new("squire", env!("CARGO_PKG_VERSION")),
+        )
+    }
+
+    fn on_custom_notification(
+        &self,
+        notification: CustomNotification,
+        _context: NotificationContext<RoleClient>,
+    ) -> impl Future<Output = ()> + Send + '_ {
+        if let Some(sender) = &self.pushes {
+            if notification.method == MCP_EVENTS_NOTIFICATION_METHOD {
+                let _ = sender.send(McpEventPush {
+                    plugin_id: self.plugin_id.clone(),
+                    params: notification.params.unwrap_or(Value::Null),
+                });
+            }
+        }
+        std::future::ready(())
+    }
+}
+
 /// Live MCP connections, one per installed Plugin.
-#[derive(Default)]
 pub struct McpRuntime {
     slots: Mutex<HashMap<String, Arc<Slot>>>,
+    keep_alive: Mutex<HashSet<String>>,
+    event_pushes: broadcast::Sender<McpEventPush>,
+}
+
+impl Default for McpRuntime {
+    fn default() -> Self {
+        let (event_pushes, _) = broadcast::channel(EVENT_PUSH_CAPACITY);
+        Self {
+            slots: Mutex::new(HashMap::new()),
+            keep_alive: Mutex::new(HashSet::new()),
+            event_pushes,
+        }
+    }
 }
 
 /// One Plugin's connection. `connecting` serializes connection attempts so
@@ -142,7 +209,7 @@ impl Slot {
 }
 
 struct McpConnection {
-    service: RunningService<RoleClient, ()>,
+    service: RunningService<RoleClient, McpClientHandler>,
     metadata: McpMetadata,
     last_used: Mutex<Instant>,
 }
@@ -151,12 +218,15 @@ struct McpConnection {
 pub struct McpMetadata {
     pub protocol_version: Option<String>,
     pub server_info: Option<Implementation>,
+    pub supports_events: bool,
 }
 
 #[derive(Clone, Debug)]
 pub struct McpDiscovery {
     pub metadata: McpMetadata,
     pub tools: Vec<Tool>,
+    /// SEP-3415 event types, when the server advertises the extension.
+    pub events: Vec<EventTypeDefinition>,
 }
 
 impl McpRuntime {
@@ -168,21 +238,24 @@ impl McpRuntime {
         secrets: &HashMap<String, String>,
         embedded_npx_home: Option<&Path>,
     ) -> Result<McpDiscovery> {
-        let connection = connect(&McpConnectionParams {
-            key: "discovery".to_string(),
-            plugin_dir: plugin_dir.to_path_buf(),
-            data_dir: None,
-            config: config.clone(),
-            secrets: secrets.clone(),
-            embedded_npx_home: embedded_npx_home.map(Path::to_path_buf),
-            sink: None,
-        })
+        let connection = connect(
+            &McpConnectionParams {
+                key: "discovery".to_string(),
+                plugin_dir: plugin_dir.to_path_buf(),
+                data_dir: None,
+                config: config.clone(),
+                secrets: secrets.clone(),
+                embedded_npx_home: embedded_npx_home.map(Path::to_path_buf),
+                sink: None,
+            },
+            None,
+        )
         .await?;
-        let tools = list_tools(&connection).await?;
-        Ok(McpDiscovery {
-            metadata: connection.metadata,
-            tools,
-        })
+        let discovery = discover_catalog(&connection).await;
+        // Await child shutdown before returning so Windows does not keep the
+        // discovery directory locked as the child's CWD during `PluginInstall::place`.
+        let _ = connection.service.cancel().await;
+        discovery
     }
 
     /// Publishes the discovered catalog before making the connection callable.
@@ -203,13 +276,21 @@ impl McpRuntime {
         if slot.live().is_some() {
             return Ok(());
         }
-        let connection = Arc::new(connect(params).await?);
-        let tools = list_tools(&connection).await?;
-        publish(McpDiscovery {
-            metadata: connection.metadata.clone(),
-            tools,
+        // Connecting can refresh the OAuth token. Run it detached so a caller's
+        // timeout cannot drop the refresh after the provider has rotated the
+        // refresh token but before it is saved; the next refresh would reuse the
+        // old one, and providers that detect reuse revoke the whole grant.
+        let detached = params.clone();
+        let pushes = self.event_pushes.clone();
+        let (connection, catalog) = tokio::spawn(async move {
+            let connection = connect(&detached, Some(pushes)).await?;
+            let catalog = discover_catalog(&connection).await?;
+            anyhow::Ok((connection, catalog))
         })
-        .await?;
+        .await
+        .context("MCP connection task failed")??;
+        let connection = Arc::new(connection);
+        publish(catalog).await?;
         let slots = self.slots.lock().unwrap();
         if !slots
             .get(&params.key)
@@ -226,6 +307,47 @@ impl McpRuntime {
     pub fn is_connected(&self, key: &str) -> bool {
         let slot = self.slots.lock().unwrap().get(key).cloned();
         slot.is_some_and(|slot| slot.live().is_some())
+    }
+
+    /// Subscribes to pushed SEP-3415 event notifications from all active MCP servers.
+    pub fn subscribe_event_pushes(&self) -> broadcast::Receiver<McpEventPush> {
+        self.event_pushes.subscribe()
+    }
+
+    /// Keeps `key`'s MCP server connection from idle eviction while push event
+    /// triggers are armed on it.
+    pub fn set_keep_alive(&self, key: &str, keep: bool) {
+        let mut guard = self.keep_alive.lock().unwrap();
+        if keep {
+            guard.insert(key.to_string());
+        } else {
+            guard.remove(key);
+        }
+    }
+
+    /// Sends a custom JSON-RPC request (e.g. SEP-3415 `events/poll`,
+    /// `events/subscribe`) on `params.key`'s discovered connection.
+    pub async fn send_custom_request(
+        &self,
+        params: &McpConnectionParams,
+        method: &str,
+        request_params: Option<Value>,
+        timeout: Duration,
+    ) -> Result<Value> {
+        let connection = self
+            .slots
+            .lock()
+            .unwrap()
+            .get(&params.key)
+            .and_then(|slot| slot.live())
+            .context("MCP connection is not ready; retry")?;
+        let result = custom_request(&connection, method, request_params, timeout).await;
+        // A rejected credential needs a new connection; other errors (method
+        // not found, invalid params, timeouts) leave it healthy.
+        if result.as_ref().is_err_and(is_authorization_required) {
+            self.invalidate_if_same(&params.key, &connection);
+        }
+        result
     }
 
     /// Calls a tool on a discovered connection, bounded by `deadline` and
@@ -318,7 +440,18 @@ impl McpRuntime {
             .connecting
             .try_lock()
             .context("MCP connection is starting; retry clearing state after it finishes")?;
-        let connection = slot.connection.lock().unwrap().take();
+        let connection = {
+            let mut guard = slot.connection.lock().unwrap();
+            // Do not evict an in-use connection: leave the slot intact if an
+            // in-flight call still holds a clone of the Arc.
+            if guard
+                .as_ref()
+                .is_some_and(|conn| Arc::strong_count(conn) > 1)
+            {
+                anyhow::bail!("MCP connection is still in use; state was not cleared");
+            }
+            guard.take()
+        };
         self.slots.lock().unwrap().remove(key);
         if let Some(connection) = connection {
             let connection = Arc::try_unwrap(connection).map_err(|_| {
@@ -331,6 +464,26 @@ impl McpRuntime {
                 .context("MCP shutdown failed")?;
         }
         Ok(())
+    }
+
+    /// Stops `key` only if it is currently idle (no connection attempt or
+    /// in-flight call). Leaves active connections completely untouched.
+    pub async fn stop_if_idle(&self, key: &str) {
+        let _ = self.stop(key).await;
+    }
+
+    /// Gracefully stops all active MCP connections during server shutdown.
+    pub async fn shutdown(&self) {
+        let slots: Vec<_> = self.slots.lock().unwrap().drain().map(|(_, s)| s).collect();
+        for connection in slots
+            .into_iter()
+            .filter_map(|slot| slot.connection.lock().unwrap().take())
+        {
+            if let Ok(connection) = Arc::try_unwrap(connection) {
+                let _ =
+                    tokio::time::timeout(Duration::from_secs(3), connection.service.cancel()).await;
+            }
+        }
     }
 
     /// Shuts down servers idle for [`IDLE_TIMEOUT`] so unused stdio processes
@@ -346,12 +499,14 @@ impl McpRuntime {
     }
 
     fn evict_idle(&self) {
+        let kept = self.keep_alive.lock().unwrap().clone();
         let slots = self
             .slots
             .lock()
             .unwrap()
-            .values()
-            .cloned()
+            .iter()
+            .filter(|(key, _)| !kept.contains(*key))
+            .map(|(_, slot)| slot.clone())
             .collect::<Vec<_>>();
         for slot in slots {
             let mut connection = slot.connection.lock().unwrap();
@@ -389,6 +544,39 @@ struct PersistentCredentialStore {
 
 #[async_trait::async_trait]
 impl CredentialStore for PersistentCredentialStore {
+    /// Refreshes one at a time per Plugin, each starting from the saved token:
+    /// another connection may already have rotated the refresh token this one
+    /// holds, and sending a used refresh token gets the grant revoked.
+    async fn acquire_refresh_guard(
+        &self,
+    ) -> std::result::Result<Option<CredentialRefreshGuard>, AuthError> {
+        let guard = self.sink.refresh_lock().lock_owned().await;
+        let sink = self.sink.clone();
+        let saved = tokio::task::spawn_blocking(move || sink.load())
+            .await
+            .map_err(|error| AuthError::CredentialStoreError(error.to_string()))?
+            .map_err(|error| AuthError::CredentialStoreError(format!("{error:#}")))?;
+        // Credentials replaced under this connection belong to a newer one;
+        // refreshing them here would rotate a token this connection cannot save.
+        let (client_id, token) = saved.ok_or(AuthError::AuthorizationRequired)?;
+        let mut credentials = self.credentials.lock().unwrap();
+        match credentials.as_mut() {
+            Some(current) => {
+                current.client_id = client_id;
+                current.token_response = Some(token);
+            }
+            None => {
+                *credentials = Some(StoredCredentials::new(
+                    client_id,
+                    Some(token),
+                    Vec::new(),
+                    None,
+                ));
+            }
+        }
+        Ok(Some(CredentialRefreshGuard::new(guard)))
+    }
+
     async fn load(&self) -> std::result::Result<Option<StoredCredentials>, AuthError> {
         Ok(self.credentials.lock().unwrap().clone())
     }
@@ -427,16 +615,17 @@ async fn persist(
 
 async fn handshake<T, E, A>(
     transport: T,
+    handler: McpClientHandler,
     label: &str,
     timeout: Duration,
-) -> Result<RunningService<RoleClient, ()>>
+) -> Result<RunningService<RoleClient, McpClientHandler>>
 where
     T: rmcp::transport::IntoTransport<RoleClient, E, A>,
     E: std::error::Error + Send + Sync + 'static,
 {
     tokio::time::timeout(
         timeout,
-        ().serve_with_lifecycle(
+        handler.serve_with_lifecycle(
             transport,
             ClientLifecycleMode::Auto {
                 preferred_versions: vec![
@@ -452,6 +641,49 @@ where
     .map_err(Into::into)
 }
 
+async fn custom_request(
+    connection: &McpConnection,
+    method: &str,
+    params: Option<Value>,
+    timeout: Duration,
+) -> Result<Value> {
+    let request = ClientRequest::CustomRequest(CustomRequest::new(method, params));
+    match tokio::time::timeout(timeout, connection.service.send_request(request)).await {
+        Ok(Ok(ServerResult::CustomResult(result))) => Ok(result.0),
+        Ok(Ok(other)) => anyhow::bail!("MCP `{method}` returned an unexpected response: {other:?}"),
+        Ok(Err(error)) => Err(anyhow::Error::new(error).context(format!("MCP `{method}` failed"))),
+        Err(_) => anyhow::bail!("MCP `{method}` timed out"),
+    }
+}
+
+/// A connection's tools and, when it supports SEP-3415, its event types.
+async fn discover_catalog(connection: &McpConnection) -> Result<McpDiscovery> {
+    let tools = list_tools(connection).await?;
+    let events = if connection.metadata.supports_events {
+        #[derive(serde::Deserialize)]
+        struct EventList {
+            events: Vec<EventTypeDefinition>,
+        }
+        let raw = custom_request(
+            connection,
+            "events/list",
+            Some(Value::Object(Map::new())),
+            DISCOVERY_TIMEOUT,
+        )
+        .await?;
+        serde_json::from_value::<EventList>(raw)
+            .context("invalid MCP events/list payload")?
+            .events
+    } else {
+        Vec::new()
+    };
+    Ok(McpDiscovery {
+        metadata: connection.metadata.clone(),
+        tools,
+        events,
+    })
+}
+
 async fn list_tools(connection: &McpConnection) -> Result<Vec<Tool>> {
     tokio::time::timeout(DISCOVERY_TIMEOUT, connection.service.list_all_tools())
         .await
@@ -459,7 +691,14 @@ async fn list_tools(connection: &McpConnection) -> Result<Vec<Tool>> {
         .context("MCP tools/list failed")
 }
 
-async fn connect(params: &McpConnectionParams) -> Result<McpConnection> {
+async fn connect(
+    params: &McpConnectionParams,
+    pushes: Option<broadcast::Sender<McpEventPush>>,
+) -> Result<McpConnection> {
+    let handler = McpClientHandler {
+        plugin_id: params.key.clone(),
+        pushes,
+    };
     let service = match &params.config {
         McpConfig::Stdio { command, args, env } => {
             let npx = match &params.embedded_npx_home {
@@ -474,6 +713,24 @@ async fn connect(params: &McpConnectionParams) -> Result<McpConnection> {
                 }
                 _ => None,
             };
+            let resolved_env: Vec<(&String, String)> = env
+                .iter()
+                .map(|(name, value)| Ok((name, resolve_value(value, &params.secrets)?)))
+                .collect::<Result<_>>()?;
+            let manifest_path = resolved_env
+                .iter()
+                .rev()
+                .find(|(name, _)| {
+                    #[cfg(windows)]
+                    {
+                        name.eq_ignore_ascii_case("PATH")
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        name.as_str() == "PATH"
+                    }
+                })
+                .map(|(_, value)| std::ffi::OsStr::new(value.as_str()));
             let mut process = match &npx {
                 Some(npx) => {
                     let mut process = Command::new(&npx.program);
@@ -482,10 +739,9 @@ async fn connect(params: &McpConnectionParams) -> Result<McpConnection> {
                 }
                 None => Command::new(crate::util::resolve_program(
                     resolve_command(&params.plugin_dir, command).as_os_str(),
-                    None,
+                    manifest_path,
                 )),
             };
-            crate::util::hide_console(process.as_std_mut());
             // Secrets reach the child only through the manifest's env map, so
             // Squire's own environment never leaks into the MCP server.
             process
@@ -497,8 +753,24 @@ async fn connect(params: &McpConnectionParams) -> Result<McpConnection> {
                 "HOME",
                 "USER",
                 "TMPDIR",
+                // Set by Squire when the home folder is read-only (storage::use_writable_cache_home).
+                "XDG_CACHE_HOME",
                 "SystemRoot",
+                "SystemDrive",
+                "WINDIR",
+                "ComSpec",
+                "ProgramFiles",
+                "ProgramFiles(x86)",
+                "ProgramData",
+                "CommonProgramFiles",
+                "CommonProgramFiles(x86)",
                 "USERPROFILE",
+                "HOMEDRIVE",
+                "HOMEPATH",
+                "USERNAME",
+                "USERDOMAIN",
+                "PROCESSOR_ARCHITECTURE",
+                "NUMBER_OF_PROCESSORS",
                 "APPDATA",
                 "LOCALAPPDATA",
                 "TEMP",
@@ -509,8 +781,8 @@ async fn connect(params: &McpConnectionParams) -> Result<McpConnection> {
                     process.env(name, value);
                 }
             }
-            for (name, value) in env {
-                process.env(name, resolve_value(value, &params.secrets)?);
+            for (name, value) in &resolved_env {
+                process.env(name, value);
             }
             // Host-managed, so after the manifest's env: Squire's Node.js stays
             // first on whichever PATH the server ends up with (the manifest's,
@@ -524,7 +796,21 @@ async fn connect(params: &McpConnectionParams) -> Result<McpConnection> {
                 crate::util::create_private_dir(data_dir)?;
                 process.env(MCP_PLUGIN_DATA_DIR_ENV, data_dir);
             }
-            let (transport, stderr) = TokioChildProcess::builder(process)
+            let mut wrapped = process_wrap::tokio::CommandWrap::from(process);
+            #[cfg(unix)]
+            {
+                wrapped.wrap(process_wrap::tokio::ProcessGroup::leader());
+                wrapped.wrap(process_wrap::tokio::KillOnDrop);
+            }
+            #[cfg(windows)]
+            {
+                wrapped.wrap(process_wrap::tokio::CreationFlags(
+                    windows::Win32::System::Threading::CREATE_NO_WINDOW,
+                ));
+                wrapped.wrap(process_wrap::tokio::JobObject);
+                wrapped.wrap(process_wrap::tokio::KillOnDrop);
+            }
+            let (transport, stderr) = TokioChildProcess::builder(wrapped)
                 .stderr(Stdio::piped())
                 .spawn()
                 .with_context(|| {
@@ -538,7 +824,13 @@ async fn connect(params: &McpConnectionParams) -> Result<McpConnection> {
                     }
                 });
             }
-            handshake(transport, "MCP stdio negotiation", STDIO_HANDSHAKE_TIMEOUT).await?
+            handshake(
+                transport,
+                handler,
+                "MCP stdio negotiation",
+                STDIO_HANDSHAKE_TIMEOUT,
+            )
+            .await?
         }
         McpConfig::StreamableHttp { url, headers } => {
             let mut custom_headers = HashMap::new();
@@ -599,18 +891,38 @@ async fn connect(params: &McpConnectionParams) -> Result<McpConnection> {
                 let auth_client = AuthClient::new(reqwest::Client::new(), manager);
                 let transport =
                     StreamableHttpClientTransport::with_client(auth_client, transport_config);
-                handshake(transport, "MCP OAuth HTTP negotiation", HANDSHAKE_TIMEOUT).await?
+                handshake(
+                    transport,
+                    handler,
+                    "MCP OAuth HTTP negotiation",
+                    HANDSHAKE_TIMEOUT,
+                )
+                .await?
             } else {
                 let transport = StreamableHttpClientTransport::from_config(transport_config);
-                handshake(transport, "MCP HTTP negotiation", HANDSHAKE_TIMEOUT).await?
+                handshake(
+                    transport,
+                    handler,
+                    "MCP HTTP negotiation",
+                    HANDSHAKE_TIMEOUT,
+                )
+                .await?
             }
         }
     };
     let metadata = match service.peer_info() {
-        Some(peer) => McpMetadata {
-            protocol_version: Some(peer.protocol_version.as_str().to_string()),
-            server_info: peer.server_info.clone(),
-        },
+        Some(peer) => {
+            let supports_events = peer
+                .capabilities
+                .extensions
+                .as_ref()
+                .is_some_and(|exts| exts.contains_key(MCP_EVENTS_EXTENSION_ID));
+            McpMetadata {
+                protocol_version: Some(peer.protocol_version.as_str().to_string()),
+                server_info: peer.server_info.clone(),
+                supports_events,
+            }
+        }
         None => McpMetadata::default(),
     };
     Ok(McpConnection {
@@ -688,5 +1000,97 @@ fn resolve_value(value: &McpConfigValue, secrets: &HashMap<String, String>) -> R
             .get(secret)
             .with_context(|| format!("missing Plugin secret `{secret}`"))
             .cloned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct FakeSink {
+        saved: Mutex<Option<(String, OAuthTokenResponse)>>,
+        lock: Arc<tokio::sync::Mutex<()>>,
+    }
+
+    impl CredentialSink for FakeSink {
+        fn load(&self) -> Result<Option<(String, OAuthTokenResponse)>> {
+            Ok(self.saved.lock().unwrap().clone())
+        }
+        fn save(&self, client_id: &str, token: &OAuthTokenResponse) -> Result<()> {
+            *self.saved.lock().unwrap() = Some((client_id.to_string(), token.clone()));
+            Ok(())
+        }
+        fn clear(&self) -> Result<()> {
+            *self.saved.lock().unwrap() = None;
+            Ok(())
+        }
+        fn refresh_lock(&self) -> Arc<tokio::sync::Mutex<()>> {
+            self.lock.clone()
+        }
+    }
+
+    fn token(refresh: &str) -> OAuthTokenResponse {
+        serde_json::from_value(serde_json::json!({
+            "access_token": "access",
+            "token_type": "bearer",
+            "refresh_token": refresh,
+        }))
+        .unwrap()
+    }
+
+    fn sink(saved: Option<&str>) -> Arc<FakeSink> {
+        Arc::new(FakeSink {
+            saved: Mutex::new(saved.map(|refresh| ("client".to_string(), token(refresh)))),
+            lock: Arc::default(),
+        })
+    }
+
+    /// A connection's store, seeded with the token it opened with.
+    fn store(sink: &Arc<FakeSink>, opened_with: &str) -> PersistentCredentialStore {
+        PersistentCredentialStore {
+            credentials: Mutex::new(Some(StoredCredentials::new(
+                "client".to_string(),
+                Some(token(opened_with)),
+                Vec::new(),
+                None,
+            ))),
+            sink: sink.clone(),
+        }
+    }
+
+    async fn refresh_token_of(store: &PersistentCredentialStore) -> Value {
+        let credentials = store.load().await.unwrap().unwrap();
+        serde_json::to_value(credentials.token_response.unwrap()).unwrap()["refresh_token"].clone()
+    }
+
+    #[tokio::test]
+    async fn refresh_starts_from_the_token_another_connection_saved() {
+        let sink = sink(Some("rotated"));
+        let store = store(&sink, "used");
+        let _guard = store.acquire_refresh_guard().await.unwrap();
+        assert_eq!(refresh_token_of(&store).await, "rotated");
+    }
+
+    #[tokio::test]
+    async fn refreshes_of_one_plugin_take_turns() {
+        let sink = sink(Some("current"));
+        let first = store(&sink, "current");
+        let second = store(&sink, "current");
+        let guard = first.acquire_refresh_guard().await.unwrap();
+        let waiting =
+            tokio::time::timeout(Duration::from_millis(50), second.acquire_refresh_guard()).await;
+        assert!(waiting.is_err(), "a second refresh must wait for the first");
+        drop(guard);
+        assert!(second.acquire_refresh_guard().await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn replaced_credentials_refuse_the_refresh() {
+        let sink = sink(None);
+        let store = store(&sink, "stale");
+        assert!(matches!(
+            store.acquire_refresh_guard().await,
+            Err(AuthError::AuthorizationRequired)
+        ));
     }
 }

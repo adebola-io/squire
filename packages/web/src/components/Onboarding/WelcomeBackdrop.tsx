@@ -28,6 +28,11 @@ export function WelcomeBackdrop() {
       });
   };
 
+  const handleLoad = (event: Event) => {
+    const image = event.currentTarget;
+    if (image instanceof HTMLImageElement) reveal(image);
+  };
+
   // A cached image can finish loading before the node connects, so check it there too.
   onConnected(imageRef, (image) => {
     if (image.complete && image.naturalWidth > 0) reveal(image);
@@ -39,12 +44,9 @@ export function WelcomeBackdrop() {
       src={backdrop}
       alt=""
       aria-hidden="true"
-      class={classes.welcomeBackdrop}
       data-ready={ready}
-      onLoad={(event) => {
-        const image = event.currentTarget;
-        if (image instanceof HTMLImageElement) reveal(image);
-      }}
+      class={classes.welcomeBackdrop}
+      onLoad={handleLoad}
     />
   );
 }

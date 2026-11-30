@@ -16,11 +16,9 @@
 use crate::{roots, state::AppState};
 use anyhow::{bail, Result};
 use serde::Serialize;
-use std::{
-    env,
-    path::{Path, PathBuf},
-    process::Command,
-};
+use std::path::{Path, PathBuf};
+#[cfg(not(target_os = "windows"))]
+use std::process::Command;
 
 /// Types opened in their default app. Each is shown by a viewer or an editor,
 /// not run, wherever Squire runs. Script languages are left out even where
@@ -69,10 +67,14 @@ pub struct OpenResult {
 pub fn open(state: &AppState, target: &str) -> Result<OpenResult> {
     let path = existing_path(state, target)?;
     let reveal = must_reveal(&path);
-    let status = opener(&path, reveal)?.status()?;
-    // Explorer reports a non-zero status even when it opened the file.
-    if cfg!(not(target_os = "windows")) && !status.success() {
-        bail!("The system could not open {}", path.display());
+    #[cfg(target_os = "windows")]
+    windows_shell_open(&path, reveal)?;
+    #[cfg(not(target_os = "windows"))]
+    {
+        let status = opener(&path, reveal)?.status()?;
+        if !status.success() {
+            bail!("The system could not open {}", path.display());
+        }
     }
     Ok(OpenResult {
         action: if reveal {
@@ -88,56 +90,48 @@ pub fn open(state: &AppState, target: &str) -> Result<OpenResult> {
 /// when no browser could be launched, such as on a Linux machine without a
 /// desktop session, so the caller can tell the person to open it themselves.
 pub fn open_url(url: &str) -> bool {
-    #[cfg(target_os = "linux")]
-    if env::var_os("DISPLAY").is_none() && env::var_os("WAYLAND_DISPLAY").is_none() {
-        return false;
+    #[cfg(target_os = "windows")]
+    {
+        return windows_shell_execute_str(url).is_ok();
     }
-    let Ok(mut command) = url_opener(url) else {
-        return false;
-    };
-    command
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-    match command.spawn() {
-        Ok(mut child) => {
-            // Reap the launcher once it hands the URL to the browser.
-            std::thread::spawn(move || {
-                let _ = child.wait();
-            });
-            true
+    #[cfg(not(target_os = "windows"))]
+    {
+        #[cfg(target_os = "linux")]
+        if std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none() {
+            return false;
         }
-        Err(_) => false,
+        let Ok(mut command) = opener(Path::new(url), false) else {
+            return false;
+        };
+        command
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        match command.spawn() {
+            Ok(mut child) => {
+                // Reap the launcher once it hands the URL to the browser.
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
+                true
+            }
+            Err(_) => false,
+        }
     }
-}
-
-/// The command that hands `url` to the default browser.
-#[cfg(target_os = "windows")]
-fn url_opener(url: &str) -> Result<Command> {
-    // Not `explorer`: it is a file manager, its handling of URLs is
-    // undocumented, and it can start Edge alongside the default browser.
-    // This is the handler Windows uses for links clicked in other apps; it
-    // follows the default browser and does no shell parsing of the URL.
-    let mut command = Command::new("rundll32");
-    command.arg("url.dll,FileProtocolHandler").arg(url);
-    Ok(command)
-}
-
-/// The command that hands `url` to the default browser: elsewhere the system
-/// opener takes a URL as readily as a path (`open`, `xdg-open`, `termux-open`).
-#[cfg(not(target_os = "windows"))]
-fn url_opener(url: &str) -> Result<Command> {
-    opener(Path::new(url), false)
 }
 
 /// Shows `path` selected in the system file manager.
 pub fn reveal(path: &Path) -> Result<()> {
-    let status = opener(path, true)?.status()?;
-    // Explorer reports a non-zero status even when it showed the file.
-    if cfg!(not(target_os = "windows")) && !status.success() {
-        bail!("The system could not show {}", path.display());
+    #[cfg(target_os = "windows")]
+    return windows_shell_open(path, true);
+    #[cfg(not(target_os = "windows"))]
+    {
+        let status = opener(path, true)?.status()?;
+        if !status.success() {
+            bail!("The system could not show {}", path.display());
+        }
+        Ok(())
     }
-    Ok(())
 }
 
 /// The real path of `target`, which must exist inside an enabled root.
@@ -162,7 +156,7 @@ fn existing_path(state: &AppState, target: &str) -> Result<PathBuf> {
 fn ensure_inside_roots(state: &AppState, real: &Path) -> Result<()> {
     let inside = roots::enabled(state)?.visible().iter().any(|root| {
         let root = dunce::canonicalize(root).unwrap_or_else(|_| root.clone());
-        real.starts_with(root)
+        crate::util::path_starts_with(real, &root)
     });
     if !inside {
         bail!("Path escapes the allowed root directories");
@@ -172,12 +166,18 @@ fn ensure_inside_roots(state: &AppState, real: &Path) -> Result<()> {
 
 fn expand_home(target: &str) -> String {
     let rest = match target.strip_prefix('~') {
-        Some(rest) if rest.is_empty() || rest.starts_with('/') => rest,
+        Some(rest)
+            if rest.is_empty()
+                || rest.starts_with('/')
+                || (cfg!(windows) && rest.starts_with('\\')) =>
+        {
+            rest
+        }
         _ => return target.to_string(),
     };
-    match env::var_os("HOME").or_else(|| env::var_os("USERPROFILE")) {
-        Some(home) => format!("{}{rest}", home.to_string_lossy()),
-        None => target.to_string(),
+    match crate::util::home_dir() {
+        Ok(home) => format!("{}{rest}", home.to_string_lossy()),
+        Err(_) => target.to_string(),
     }
 }
 
@@ -254,14 +254,83 @@ fn opener(path: &Path, reveal: bool) -> Result<Command> {
 }
 
 #[cfg(target_os = "windows")]
-fn opener(path: &Path, reveal: bool) -> Result<Command> {
-    let mut command = Command::new("explorer");
-    if reveal {
-        command.arg(format!("/select,{}", path.display()));
-    } else {
-        command.arg(path);
+fn windows_wide(value: &std::ffi::OsStr) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    value.encode_wide().chain(std::iter::once(0)).collect()
+}
+
+/// Opens a file or URL directly via `ShellExecuteW` (avoids spawning `explorer`
+/// or `rundll32`, which misparse special characters or trigger EDR heuristics).
+#[cfg(target_os = "windows")]
+fn windows_shell_execute_str(target: &str) -> Result<()> {
+    let wide = windows_wide(std::ffi::OsStr::new(target));
+    std::thread::spawn(move || {
+        use windows::core::PCWSTR;
+        use windows::Win32::{
+            System::Com::{
+                CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
+            },
+            UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
+        };
+        unsafe {
+            let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+            let res = ShellExecuteW(
+                None,
+                windows::core::w!("open"),
+                PCWSTR(wide.as_ptr()),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            );
+            if com.is_ok() {
+                CoUninitialize();
+            }
+            if (res.0 as usize) <= 32 {
+                bail!("ShellExecuteW failed with code {}", res.0 as usize);
+            }
+            Ok(())
+        }
+    })
+    .join()
+    .map_err(|_| anyhow::anyhow!("Windows shell open thread panicked"))?
+}
+
+/// Opens `path` in its default app (`ShellExecuteW`) or selects it in Explorer
+/// (`SHOpenFolderAndSelectItems`, immune to commas and spaces in file paths).
+#[cfg(target_os = "windows")]
+fn windows_shell_open(path: &Path, reveal: bool) -> Result<()> {
+    let simplified = dunce::simplified(path);
+    if !reveal {
+        return windows_shell_execute_str(&simplified.to_string_lossy());
     }
-    Ok(command)
+    let wide = windows_wide(simplified.as_os_str());
+    std::thread::spawn(move || {
+        use windows::core::PCWSTR;
+        use windows::Win32::{
+            System::Com::{
+                CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
+            },
+            UI::Shell::{ILCreateFromPathW, ILFree, SHOpenFolderAndSelectItems},
+        };
+        unsafe {
+            let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+            let pidl = ILCreateFromPathW(PCWSTR(wide.as_ptr()));
+            let result = if pidl.is_null() {
+                Err(anyhow::anyhow!("Could not resolve path for Explorer"))
+            } else {
+                let res = SHOpenFolderAndSelectItems(pidl, None, 0)
+                    .map_err(|err| anyhow::anyhow!("Explorer could not select item: {err}"));
+                ILFree(Some(pidl));
+                res
+            };
+            if com.is_ok() {
+                CoUninitialize();
+            }
+            result
+        }
+    })
+    .join()
+    .map_err(|_| anyhow::anyhow!("Windows shell reveal thread panicked"))?
 }
 
 #[cfg(not(any(

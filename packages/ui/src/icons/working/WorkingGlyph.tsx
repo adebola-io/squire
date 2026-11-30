@@ -1,36 +1,226 @@
-import { ActivityGlyph } from "./ActivityGlyph";
-import { BrainGlyph } from "./BrainGlyph";
-import { CancelGlyph } from "./CancelGlyph";
-import { ClockGlyph } from "./ClockGlyph";
-import { EditGlyph } from "./EditGlyph";
-import { FileGlyph } from "./FileGlyph";
-import { FolderGlyph } from "./FolderGlyph";
-import type { GlyphProps } from "./frame";
-import { GridGlyph } from "./GridGlyph";
-import { InfoGlyph } from "./InfoGlyph";
-import { PluginGlyph } from "./PluginGlyph";
-import { SearchGlyph } from "./SearchGlyph";
-import { TrashGlyph } from "./TrashGlyph";
-
 import classes from "./WorkingGlyph.module.css";
+
+/** Shared 32-unit SVG coordinate grid. */
+const FRAME = {
+  width: "32",
+  height: "32",
+  viewBox: "0 0 32 32",
+  fill: "none",
+  xmlns: "http://www.w3.org/2000/svg",
+} as const;
+
+const STROKE = (width: string, join?: "round") => ({
+  stroke: "currentColor",
+  "stroke-width": width,
+  "stroke-linecap": "round" as const,
+  ...(join ? { "stroke-linejoin": join } : {}),
+});
+
+const PULSE = "M5.9 19L8.93 15L11.9 18.6L15 8.8L19 21.9L22.9 11.8L26.1 14.8";
+const BRAIN =
+  "M23.7692 12.5087C23.9082 12.021 23.9383 11.5087 23.8574 11.008C23.7766 10.5073 23.5867 10.0305 23.3012 9.61135C23.0157 9.19217 22.6416 8.84084 22.2054 8.58221C21.7691 8.32358 21.2814 8.16396 20.7766 8.11465C20.5741 7.53353 20.1959 7.02974 19.6944 6.67301C19.1929 6.31629 18.593 6.12427 17.9776 6.12354C17.2463 6.12601 16.5421 6.40064 16.0023 6.89391C15.4624 6.40064 14.7582 6.12601 14.027 6.12354C12.742 6.12354 11.6467 6.94428 11.2368 8.11366C10.7312 8.16174 10.2423 8.32049 9.80491 8.57867C9.36749 8.83685 8.99225 9.18813 8.7058 9.60757C8.41935 10.027 8.22871 10.5044 8.14741 11.0057C8.06611 11.5071 8.09614 12.0202 8.23536 12.5087C7.60132 12.8461 7.07042 13.3487 6.699 13.9634C6.32758 14.5781 6.12948 15.2819 6.12573 16.0001C6.12573 17.0618 6.54845 18.0603 7.28326 18.7971C7.17083 19.1713 7.1136 19.56 7.11339 19.9507C7.11339 21.8835 8.50795 23.4964 10.3786 23.8361C10.6532 24.4431 11.0966 24.9582 11.656 25.32C12.2153 25.6818 12.867 25.875 13.5331 25.8766C14.5001 25.8766 15.3741 25.4746 16.0023 24.8307C16.3229 25.1614 16.7066 25.4244 17.1308 25.6041C17.5549 25.7837 18.0108 25.8764 18.4714 25.8766C19.1364 25.8754 19.787 25.6829 20.3456 25.3222C20.9042 24.9614 21.3473 24.4476 21.622 23.8421C22.1731 23.7449 22.6973 23.532 23.16 23.2173C23.6227 22.9026 24.0134 22.4934 24.3063 22.0166C24.5992 21.5399 24.7876 21.0064 24.8592 20.4514C24.9307 19.8964 24.8837 19.3326 24.7213 18.7971C25.0885 18.4298 25.3797 17.9937 25.5783 17.5138C25.777 17.0338 25.8791 16.5195 25.8788 16.0001C25.8751 15.2819 25.677 14.5781 25.3055 13.9634C24.9341 13.3487 24.4032 12.8461 23.7692 12.5087ZM13.5331 23.9013C12.8309 23.9013 12.2196 23.4035 12.0813 22.7181L11.8719 21.926H11.064C9.97462 21.926 9.0887 21.0401 9.0887 19.9507C9.0887 19.603 9.17265 19.2771 9.33857 18.9818L9.78894 18.1759L9.01462 17.6722C8.7349 17.4918 8.50477 17.2444 8.34519 16.9523C8.18562 16.6602 8.10169 16.3329 8.10104 16.0001C8.10104 15.0351 8.81511 14.1986 9.76228 14.0524L11.4344 13.7956L10.3884 12.4663C10.2022 12.2261 10.0942 11.9346 10.079 11.6311C10.0638 11.3275 10.1422 11.0267 10.3036 10.7692C10.465 10.5117 10.7016 10.31 10.9814 10.1913C11.2612 10.0727 11.5706 10.0428 11.868 10.1058L13.0393 10.2786V9.0865C13.0393 8.82456 13.1434 8.57334 13.3286 8.38812C13.5138 8.2029 13.765 8.09884 14.027 8.09884C14.2889 8.09884 14.5401 8.2029 14.7253 8.38812C14.9106 8.57334 15.0146 8.82456 15.0146 9.0865V22.4198C15.0146 23.2366 14.3499 23.9013 13.5331 23.9013ZM22.9899 17.6712L22.2156 18.1749L22.666 18.9808C22.8319 19.2771 22.9159 19.603 22.9159 19.9507C22.9159 21.0401 22.0299 21.926 20.8912 21.926H20.0833L19.9233 22.7181C19.8542 23.0522 19.6721 23.3523 19.4077 23.5678C19.1432 23.7833 18.8126 23.9011 18.4714 23.9013C17.6546 23.9013 16.9899 23.2366 16.9899 22.4198V9.0865C16.9899 8.54131 17.4324 8.09884 17.9776 8.09884C18.5228 8.09884 18.9652 8.54131 18.9652 9.13588V10.328L20.1366 10.1058C20.4339 10.0428 20.7434 10.0727 21.0231 10.1913C21.3029 10.31 21.5395 10.5117 21.7009 10.7692C21.8623 11.0267 21.9407 11.3275 21.9256 11.6311C21.9104 11.9346 21.8024 12.2261 21.6161 12.4663L20.5702 13.7966L22.2423 14.0534C22.705 14.1283 23.126 14.3652 23.4303 14.7217C23.7346 15.0783 23.9023 15.5313 23.9035 16.0001C23.9035 16.6746 23.5618 17.2988 22.9899 17.6712Z";
+
+// Use per-instance clip IDs to avoid collisions between brain glyphs.
+let brainCount = 0;
 
 /*
  * Animated activity variants of the shared 32-unit icons. Split SVG paths into independently
  * animated parts; work-log rows use static icons.
  */
 const GLYPHS = {
-  activity: ActivityGlyph,
-  brain: BrainGlyph,
-  search: SearchGlyph,
-  edit: EditGlyph,
-  file: FileGlyph,
-  info: InfoGlyph,
-  folder: FolderGlyph,
-  grid: GridGlyph,
-  clock: ClockGlyph,
-  cancel: CancelGlyph,
-  trash: TrashGlyph,
-  plugin: PluginGlyph,
+  activity: () => (
+    <>
+      <path class={classes.activityTrack} d={PULSE} {...STROKE("2", "round")} />
+      <path class={classes.activityTrace} d={PULSE} pathLength={1} {...STROKE("2", "round")} />
+    </>
+  ),
+  brain: () => {
+    brainCount += 1;
+    const left = `chat-brain-left-${brainCount}`;
+    const right = `chat-brain-right-${brainCount}`;
+    return (
+      <>
+        <defs>
+          <clipPath id={left}>
+            <rect width="16" height="32" />
+          </clipPath>
+          <clipPath id={right}>
+            <rect x="16" width="16" height="32" />
+          </clipPath>
+        </defs>
+        <g class={classes.brainLeft} clip-path={`url(#${left})`}>
+          <path d={BRAIN} fill="currentColor" />
+        </g>
+        <g class={classes.brainRight} clip-path={`url(#${right})`}>
+          <path d={BRAIN} fill="currentColor" />
+        </g>
+        <circle class={classes.brainSparkLeft} cx="6.4" cy="6.4" r="1.2" fill="currentColor" />
+        <circle class={classes.brainSparkRight} cx="25.6" cy="6.4" r="1.2" fill="currentColor" />
+        <circle class={classes.brainSparkTop} cx="16" cy="2.8" r="1.2" fill="currentColor" />
+      </>
+    );
+  },
+  search: () => (
+    <g transform="translate(16 16) scale(0.88) translate(-16 -16)">
+      <g class={classes.searchLens}>
+        <circle cx="14.81" cy="14.97" r="8.78" stroke="currentColor" stroke-width="1.8" />
+        <path
+          class={classes.searchGlint}
+          d="M14.93 10.24A4.6 4.6 0 0 1 18.44 12.3"
+          {...STROKE("2.1")}
+        />
+        <path d="M21.14 21.14L25.96 25.96" {...STROKE("2.13")} />
+      </g>
+    </g>
+  ),
+  edit: () => (
+    <>
+      <path
+        class={classes.editLine}
+        d="M6 24q1.5-2.4 3 0t3 0t3 0t3 0"
+        pathLength={1}
+        {...STROKE("1.5", "round")}
+      />
+      <g class={classes.editPenX}>
+        <g class={classes.editPenY}>
+          {/* Keep the pencil's scale, tip position, and stroke width aligned with the line. */}
+          <path
+            transform="translate(6 24) rotate(-15) scale(0.72) translate(-6.1 -25.9)"
+            fill-rule="evenodd"
+            clip-rule="evenodd"
+            d="M24.3708 6.42703C23.2626 5.31892 21.466 5.31892 20.3579 6.42703L6.96718 19.8178C6.57107 20.2139 6.30106 20.7184 6.1912 21.2676L5.63593 24.044C5.3712 25.3676 6.53821 26.5347 7.86185 26.27L10.6382 25.7147C11.1875 25.6049 11.692 25.3348 12.0881 24.9387L25.4788 11.548C26.5869 10.4399 26.5869 8.64326 25.4788 7.53514L24.3708 6.42703ZM21.6955 7.76464C22.0649 7.39527 22.6637 7.39527 23.0332 7.76464L24.1412 8.87276C24.5106 9.24212 24.5106 9.84099 24.1412 10.2104L21.6143 12.7372L19.1687 10.2915L21.6955 7.76464ZM17.831 11.6291L8.30479 21.1554C8.17275 21.2874 8.08275 21.4556 8.04613 21.6387L7.49086 24.415L10.2672 23.8597C10.4503 23.8231 10.6185 23.7332 10.7505 23.6011L20.2767 14.0749L17.831 11.6291Z"
+            fill="currentColor"
+            stroke="currentColor"
+            stroke-width="0.5"
+            stroke-linejoin="round"
+          />
+        </g>
+      </g>
+    </>
+  ),
+  file: () => (
+    <g class={classes.filePage}>
+      <path
+        d="M23.6425 12.7257L17.094 6.17712H11.8551C10.6326 6.17712 10.0213 6.17712 9.55441 6.41504C9.14367 6.62431 8.80974 6.95825 8.60047 7.36899C8.36255 7.83592 8.36255 8.44719 8.36255 9.6697V22.3303C8.36255 23.5528 8.36255 24.1641 8.60047 24.631C8.80974 25.0417 9.14367 25.3757 9.55441 25.5849C10.0213 25.8228 10.6326 25.8228 11.8551 25.8228H20.15C21.3725 25.8228 21.9838 25.8228 22.4507 25.5849C22.8614 25.3757 23.1954 25.0417 23.4046 24.631C23.6425 24.1641 23.6425 23.5528 23.6425 22.3303V12.7257ZM17.094 6.17712V10.9794C17.094 11.5907 17.094 11.8963 17.2129 12.1298C17.3176 12.3351 17.4845 12.5021 17.6899 12.6067C17.9234 12.7257 18.229 12.7257 18.8403 12.7257H23.6425"
+        {...STROKE("1.41449", "round")}
+      />
+      <path class={classes.fileLine1} d="M12.7283 12.7257H13.8197" {...STROKE("1.41449")} />
+      <path class={classes.fileLine2} d="M12.7283 17.0914H19.2768" {...STROKE("1.41449")} />
+      <path class={classes.fileLine3} d="M12.7283 21.4571H19.2768" {...STROKE("1.41449")} />
+    </g>
+  ),
+  info: () => (
+    <>
+      <circle
+        class={classes.infoRing}
+        cx="16.0024"
+        cy="16"
+        r="9.375"
+        stroke="currentColor"
+        stroke-width="1.6"
+      />
+      <path class={classes.infoStem} d="M16.0024 14.9583V20.1667" {...STROKE("1.6")} />
+      <circle class={classes.infoDot} cx="16.0024" cy="11.885" r="0.95" fill="currentColor" />
+    </>
+  ),
+  folder: () => (
+    <>
+      <path
+        class={classes.folderBody}
+        d="M6.00244 11.7778C6.00244 10.5333 6.00244 9.911 6.24465 9.43565C6.4577 9.0175 6.79765 8.67755 7.2158 8.4645C7.69115 8.22229 8.31344 8.22229 9.558 8.22229H13.4186C13.9621 8.22229 14.2339 8.22229 14.4897 8.28369C14.7163 8.33812 14.9331 8.42791 15.132 8.54976C15.3562 8.68718 15.5484 8.87935 15.9328 9.26369L16.0721 9.40311C16.4564 9.78746 16.6487 9.97962 16.8729 10.117C17.0718 10.2389 17.2886 10.3287 17.5152 10.3831C17.771 10.4445 18.0428 10.4445 18.5863 10.4445H22.4469C23.6914 10.4445 24.3138 10.4445 24.7891 10.6867C25.2072 10.8998 25.5472 11.2397 25.7602 11.6579C26.0024 12.1332 26.0024 12.7555 26.0024 14.0001V20.2223C26.0024 21.4668 26.0024 22.0892 25.7602 22.5645C25.5472 22.9826 25.2072 23.3226 24.7891 23.5356C24.3138 23.7778 23.6914 23.7778 22.4469 23.7778H9.558C8.31343 23.7778 7.69115 23.7778 7.2158 23.5356C6.79765 23.3226 6.4577 22.9826 6.24465 22.5645C6.00244 22.0892 6.00244 21.4668 6.00244 20.2223V11.7778Z"
+        {...STROKE("1.6", "round")}
+      />
+      <path class={classes.folderPlus} d="M16 14.6V19.4M13.6 17H18.4" {...STROKE("1.6")} />
+    </>
+  ),
+  grid: () => (
+    <>
+      <path
+        d="M6.75317 20.7932V11.1407C6.75317 9.68679 7.93179 8.50818 9.38567 8.50818H21.6707C23.1246 8.50818 24.3032 9.68679 24.3032 11.1407V20.7932C24.3032 22.2471 23.1246 23.4257 21.6707 23.4257H9.38567C7.93179 23.4257 6.75317 22.2471 6.75317 20.7932Z"
+        {...STROKE("1.49175")}
+      />
+      <path
+        class={classes.gridDivider}
+        d="M12.521 8.81018V22.4792"
+        pathLength={1}
+        {...STROKE("1.96255")}
+      />
+      <path
+        class={classes.gridBranch}
+        d="M12.521 16.1004H24.3675"
+        pathLength={1}
+        stroke="currentColor"
+        stroke-width="1.82254"
+      />
+    </>
+  ),
+  clock: () => (
+    <>
+      <circle cx="16.0023" cy="16" r="9.3333" stroke="currentColor" stroke-width="1.4" />
+      <path class={classes.clockHour} d="M16.0023 16H19.1134" {...STROKE("1.4")} />
+      <path class={classes.clockMinute} d="M16.0023 16V10.8148" {...STROKE("1.4")} />
+    </>
+  ),
+  cancel: () => (
+    <g class={classes.cancelCross}>
+      <path
+        class={classes.cancelTrack}
+        d="M9.89256 10.1074L21.6777 21.8926M21.6777 10.1074L9.89256 21.8926"
+        {...STROKE("1.6")}
+      />
+      <path
+        class={classes.cancelFirst}
+        d="M9.89256 10.1074L21.6777 21.8926"
+        pathLength={1}
+        {...STROKE("1.6")}
+      />
+      <path
+        class={classes.cancelSecond}
+        d="M21.6777 10.1074L9.89256 21.8926"
+        pathLength={1}
+        {...STROKE("1.6")}
+      />
+    </g>
+  ),
+  trash: () => {
+    const line = STROKE("1.31511", "round");
+    return (
+      <>
+        <path
+          class={classes.trashBody}
+          d="M9.64707 10.3932V23.0185C9.64707 23.7889 10.2716 24.4134 11.0421 24.4134H20.9638C21.7342 24.4134 22.3588 23.7889 22.3588 23.0185V10.3932"
+          {...line}
+        />
+        <g class={classes.trashLid}>
+          <path d="M6.77734 10.3932H25.2273" {...line} />
+          <path
+            d="M11.9433 9.84124V8.23206C11.9433 7.43951 12.5859 6.797 13.3784 6.797H18.6263C19.4188 6.797 20.0613 7.43951 20.0613 8.23206V9.84124"
+            {...line}
+          />
+        </g>
+        <path class={classes.trashScrap} d="M-1.6 -1.6H1.6V1.6H-1.6Z" {...line} />
+      </>
+    );
+  },
+  plugin: () => {
+    const line = STROKE("1.6", "round");
+    return (
+      <>
+        <path class={classes.pluginCord} d="M16.4999 21.2083V25.375" {...line} />
+        <path
+          class={classes.pluginHead}
+          d="M21.7083 12.875V16C21.7083 18.8765 19.3764 21.2083 16.4999 21.2083C13.6234 21.2083 11.2916 18.8765 11.2916 16V12.875M12.3333 6.625V9.75M20.6666 6.625V9.75M9.20825 12.875H23.7916"
+          {...line}
+        />
+        <path
+          class={classes.pluginSpark}
+          d="M16.5 1.6V3.4M13.9 2.4L14.9 3.5M19.1 2.4L18.1 3.5"
+          {...line}
+          stroke-width="1.4"
+        />
+      </>
+    );
+  },
 };
 
 export type WorkingGlyphName = keyof typeof GLYPHS;
@@ -40,13 +230,17 @@ export function isWorkingGlyph(name: string): name is WorkingGlyphName {
   return Object.hasOwn(GLYPHS, name);
 }
 
-interface WorkingGlyphProps extends GlyphProps {
+interface WorkingGlyphProps {
   name: WorkingGlyphName;
+  class?: string;
 }
 
 export function WorkingGlyph(props: WorkingGlyphProps) {
   const { name, class: className } = props;
-  const Glyph = GLYPHS[name];
   const glyphClass = className === undefined ? classes.glyph : `${classes.glyph} ${className}`;
-  return <Glyph class={glyphClass} />;
+  return (
+    <svg {...FRAME} class={glyphClass}>
+      {GLYPHS[name]()}
+    </svg>
+  );
 }

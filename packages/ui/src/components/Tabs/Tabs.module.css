@@ -1,26 +1,55 @@
 .tabs {
+  position: relative;
   display: flex;
   flex-direction: row;
   min-inline-size: 0;
 
   align-items: end;
   gap: var(--squire-space-4);
+  border-block-end: var(--squire-surface-stroke) solid var(--fainter-stroke);
 }
 
 .tab {
-  min-height: var(--squire-space-5);
-  padding-inline: var(--squire-space-2);
+  padding: var(--squire-click-pad-block) var(--squire-space-1);
   color: var(--shallow);
   font: var(--text-body);
+  white-space: nowrap;
   border-bottom: calc(var(--squire-surface-stroke) * 2) solid transparent;
+  transition: color var(--squire-duration-fast) var(--squire-easing-standard);
 
   &[aria-selected="true"] {
     color: var(--base);
-    border-color: var(--accent);
   }
 
   &:focus-visible {
-    outline: var(--squire-surface-stroke) solid var(--accent);
+    outline: var(--squire-surface-stroke) solid var(--squire-focus-color);
     outline-offset: var(--squire-space-half);
+  }
+}
+
+.rule {
+  position: absolute;
+  inset-block-end: 0;
+  inset-inline-start: 0;
+  inline-size: var(--tab-rule-size, 0px);
+  block-size: calc(var(--squire-surface-stroke) * 2);
+  background: var(--accent);
+  translate: var(--tab-rule-start, 0px) 0;
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    translate var(--squire-duration-switch) cubic-bezier(0.4, 0, 0.2, 1),
+    inline-size var(--squire-duration-switch) cubic-bezier(0.4, 0, 0.2, 1),
+    opacity var(--squire-duration-fast) var(--squire-easing-standard);
+
+  &[data-ready] {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tab,
+  .rule {
+    transition: none;
   }
 }

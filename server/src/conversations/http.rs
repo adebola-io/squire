@@ -34,6 +34,7 @@ pub fn router() -> Router<AppState> {
         )
         .route("/conversations/:id", get(snapshot))
         .route("/conversations/:id/rename", post(rename))
+        .route("/conversations/:id/pin", post(pin))
         .route("/conversations/:id/seen", post(seen))
         .route("/conversations/:id/messages/:mid/edit", post(edit_message))
         .route(
@@ -58,6 +59,10 @@ pub fn router() -> Router<AppState> {
         .route("/conversations/:id/queued/:mid/edit", post(edit_queued))
         .route("/conversations/:id/queued/:mid/delete", post(delete_queued))
         .route("/conversations/:id/jobs/:job/cancel", post(cancel_job))
+        .route(
+            "/conversations/:id/auth-wait/:plugin_id/cancel",
+            post(cancel_auth_wait),
+        )
         .route("/providers", get(providers).post(create_profile))
         .route("/providers/:id/update", post(update_profile))
         .route("/providers/:id/delete", post(delete_profile))
@@ -83,7 +88,7 @@ fn error_response(error: anyhow::Error) -> Response {
     json_error(StatusCode::INTERNAL_SERVER_ERROR, format!("{error:#}"))
 }
 
-fn respond<T: serde::Serialize>(result: anyhow::Result<T>) -> Response {
+pub(crate) fn respond<T: serde::Serialize>(result: anyhow::Result<T>) -> Response {
     match result {
         Ok(value) => Json(value).into_response(),
         Err(error) => error_response(error),
@@ -138,45 +143,19 @@ async fn create(State(state): State<AppState>, Json(body): Json<SendBody>) -> Re
     if body.text.trim().is_empty() && attachments.is_empty() {
         return error_response(AgentError::EmptyMessage.into());
     }
-    // A retried first send returns the conversation the first attempt created instead of
-    // starting another one.
-    if let Some(client_message_id) = body.client_message_id.as_deref() {
-        match super::conversation_by_client_id(&state, client_message_id) {
-            Ok(Some(id)) => {
-                return respond(super::get(&state, &id).and_then(|conversation| {
-                    conversation.ok_or_else(|| StoreError::NotFound.into())
-                }));
-            }
-            Ok(None) => {}
-            Err(error) => return error_response(error),
-        }
-    }
-    let conversation = match super::create(&state) {
-        Ok(conversation) => conversation,
-        Err(error) => return error_response(error),
-    };
-    // The send publishes the new conversation through its own events, so the create itself does
-    // not need a separate event.
-    match agent::send_with_switch(
+    match agent::create_and_send(
         &state,
-        &conversation.id,
         &body.text,
         body.model_ref,
         body.native_options,
         &attachments,
         body.client_message_id.as_deref(),
-    )
-    .await
-    {
-        Ok(_) => respond(
-            super::get(&state, &conversation.id)
+    ) {
+        Ok(id) => respond(
+            super::get(&state, &id)
                 .and_then(|conversation| conversation.ok_or_else(|| StoreError::NotFound.into())),
         ),
-        Err(error) => {
-            // Do not leave a chat behind when its first Message fails.
-            let _ = super::delete(&state, &conversation.id);
-            error_response(error)
-        }
+        Err(error) => error_response(error),
     }
 }
 
@@ -198,6 +177,21 @@ async fn rename(
     Json(body): Json<RenameBody>,
 ) -> Response {
     respond_and_publish(super::rename(&state, &id, &body.title), || {
+        events::conversation_updated(&state, &id)
+    })
+}
+
+#[derive(Deserialize)]
+struct PinBody {
+    pinned: bool,
+}
+
+async fn pin(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<PinBody>,
+) -> Response {
+    respond_and_publish(super::set_pinned(&state, &id, body.pinned), || {
         events::conversation_updated(&state, &id)
     })
 }
@@ -290,7 +284,11 @@ async fn stop(State(state): State<AppState>, Path(id): Path<String>) -> Response
 }
 
 async fn send_now(State(state): State<AppState>, Path(id): Path<String>) -> Response {
-    respond(agent::send_now(&state, &id).map(|()| json!({ "ok": true })))
+    respond(
+        agent::send_now(&state, &id)
+            .await
+            .map(|()| json!({ "ok": true })),
+    )
 }
 
 #[derive(Deserialize)]
@@ -534,6 +532,16 @@ fn models_page(all: Vec<crate::providers::store::ModelInfo>, query: &ModelsQuery
         }
     }
     json!({"models": page, "total": total, "nextCursor": next_cursor, "common": common})
+}
+
+async fn cancel_auth_wait(
+    State(state): State<AppState>,
+    Path((conversation_id, plugin_id)): Path<(String, String)>,
+) -> Response {
+    let cancelled = state
+        .plugin_connections
+        .cancel_wait(&conversation_id, &plugin_id);
+    Json(json!({ "cancelled": cancelled })).into_response()
 }
 
 async fn model_prefs(

@@ -18,12 +18,12 @@ export function SettingRow(props: SettingRowProps) {
       <div class={classes.text}>
         {If(labelFor !== undefined, {
           true: () => (
-            <label class={classes.label} for={labelFor} title={label}>
+            <label for={labelFor} title={label} class={classes.label}>
               {label}
             </label>
           ),
           false: () => (
-            <span class={classes.label} title={label}>
+            <span title={label} class={classes.label}>
               {label}
             </span>
           ),

@@ -28,7 +28,7 @@ export function PluginModalMcpReviewActions(props: PluginModalMcpReviewActionsPr
   const subtitle = `${pluralize(actions.length, "action", "actions")} available from ${serverLabel(connection)}.`;
 
   return (
-    <section class={classes.mcpReviewActions} aria-labelledby="mcp-review-actions-heading">
+    <section aria-labelledby="mcp-review-actions-heading" class={classes.mcpReviewActions}>
       <div class={classes.mcpReviewActionsHeading}>
         <h2 id="mcp-review-actions-heading" title="Actions">
           Actions
@@ -38,7 +38,7 @@ export function PluginModalMcpReviewActions(props: PluginModalMcpReviewActionsPr
 
       {If(actions.length === 0, {
         true: () => (
-          <p class={classes.mcpReviewNote} title="This server didn't report any actions.">
+          <p title="This server didn't report any actions." class={classes.mcpReviewNote}>
             This server didn't report any actions.
           </p>
         ),
@@ -65,10 +65,10 @@ function PluginModalMcpReviewActionRow(props: PluginModalMcpReviewActionRowProps
 
   return (
     <li class={classes.mcpReviewAction}>
-      <span class={classes.mcpReviewActionTitle} title={title}>
+      <span title={title} class={classes.mcpReviewActionTitle}>
         {title}
       </span>
-      <span class={classes.mcpReviewActionDescription} title={description}>
+      <span title={description} class={classes.mcpReviewActionDescription}>
         {description}
       </span>
     </li>

@@ -1,7 +1,7 @@
 "use strict";
 const { randomBytes } = require("node:crypto");
 
-const IDLE_MS = 30 * 60 * 1000;
+const IDLE_MS = (process.env.SQUIRE_LOW_RAM === "1" ? 5 : 30) * 60 * 1000;
 function failure(code) {
   return Object.assign(
     new Error(
@@ -24,15 +24,26 @@ class TabRegistry {
     onEmpty = () => {},
     onEvent = () => {},
     hasViewer = () => false,
+    agent = {},
   } = {}) {
     this.now = now;
     this.onEmpty = onEmpty;
     this.onEvent = onEvent;
     this.hasViewer = hasViewer;
+    // Tab input arbitration shared with agent operations (plan 033, section 7).
+    this.agent = { enter: async () => {}, leave: () => {}, ...agent };
     this.live = new Map();
     this.pages = new WeakMap();
     this.invalid = new Map();
     this.contexts = new Map();
+  }
+  ensureContext(context, isPrivate) {
+    let state = this.contexts.get(context);
+    if (!state) {
+      state = { tabs: new Set(), active: 0, disposed: false, private: isPrivate === true };
+      this.contexts.set(context, state);
+    }
+    return state;
   }
   register(page, options) {
     const existing = this.pages.get(page);
@@ -50,11 +61,7 @@ class TabRegistry {
       return existing.tab;
     }
     const { context } = options;
-    let state = this.contexts.get(context);
-    if (!state) {
-      state = { tabs: new Set(), active: 0, disposed: false, private: options.private === true };
-      this.contexts.set(context, state);
-    }
+    const state = this.ensureContext(context, options.private);
     if (state.tabs.size >= 32) {
       page.close().catch(() => {});
       throw failure("browser_capacity_reached");
@@ -70,6 +77,8 @@ class TabRegistry {
       opener: parent?.tab,
       lastActivity: this.now(),
       active: 0,
+      // Exclusive agent operations in progress; human discrete input is refused.
+      exclusive: 0,
       scopes: new Set(parent?.scopes ?? []),
       tail: Promise.resolve(),
     };
@@ -114,6 +123,14 @@ class TabRegistry {
     record.scopes.add(scope);
     this.onEvent({ event: "tab_scope_attached", tab: record.tab, scopes: [scope] });
   }
+  /** Revokes one audience from every tab, e.g. after its conversation or
+   * thread was deleted. Rust terminates affected viewer leases immediately. */
+  removeScope(scope) {
+    for (const record of this.live.values()) {
+      if (!record.scopes.delete(scope)) continue;
+      this.onEvent({ event: "tab_scope_removed", tab: record.tab, scopes: [scope] });
+    }
+  }
   refreshMetadata(record) {
     if (!this.live.has(record.tab)) return;
     this.onEvent({ event: "tab_updated", tab: record.tab, scopes: [...record.scopes] });
@@ -131,9 +148,19 @@ class TabRegistry {
   }
   runForAgent(tab, operation) {
     this.resolveForAgent(tab);
-    return this.run(tab, (record) => {
+    // Arbitration enters here, inside the existing tab operation lease, so it
+    // never re-acquires the same tab promise chain. Entry releases held human
+    // buttons/modifiers before the agent acts; a drag cannot starve the agent.
+    return this.run(tab, async (record) => {
       if (record.viewOnly) throw failure("tab_not_found");
-      return operation(record);
+      record.exclusive++;
+      try {
+        await this.agent.enter(record);
+        return await operation(record);
+      } finally {
+        record.exclusive--;
+        this.agent.leave(record);
+      }
     });
   }
   resolve(tab) {
@@ -157,18 +184,13 @@ class TabRegistry {
   }
   disposeIfEmpty(context) {
     const state = this.contexts.get(context);
-    if (!state || state.disposed || state.tabs.size || state.active) return;
-    if (!state.private) return;
+    if (!state || state.disposed || !state.private || state.tabs.size || state.active) return;
     state.disposed = true;
     this.contexts.delete(context);
     return this.onEmpty(context);
   }
   async protectContext(context, operation) {
-    let state = this.contexts.get(context);
-    if (!state) {
-      state = { tabs: new Set(), active: 0, disposed: false, private: context.private === true };
-      this.contexts.set(context, state);
-    }
+    const state = this.ensureContext(context, context.private);
     state.active++;
     try {
       return await operation();

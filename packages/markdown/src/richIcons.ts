@@ -46,6 +46,22 @@ const PATHS: Record<string, string> = {
   shield: "M12 2 4 6v6c0 6 4 9 8 10 4-1 8-4 8-10V6l-8-4Zm-4 10 3 3 5-6",
   warning: "m12 3 10 18H2L12 3Zm0 7v4m0 3v.5",
   compass: "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm4-6-8 4 4-8-4 4Z",
+  "x-circle": "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm-3 7 6 6m0-6-6 6",
+  "alert-circle": "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm0 6v4m0 4v.5",
+  "git-branch":
+    "M6 3v12m12-6a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm12-12a9 9 0 0 1-9 9",
+  "git-pull-request":
+    "M18 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM6 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm7-3h3a2 2 0 0 1 2 2v7M6 9v12",
+  file: "M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Zm0 0v6h6",
+  folder: "M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z",
+  terminal: "m4 17 6-6-6-6m8 14h8",
+  lock: "M5 11h14v10H5zm3 0V7a4 4 0 0 1 8 0v4",
+  link: "M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7.1-7.1l-1.7 1.7M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7.1 7.1l1.7-1.7",
+  layers: "m12 2 10 5-10 5L2 7l10-5ZM2 12l10 5 10-5M2 17l10 5 10-5",
+  tag: "M12 2H2v10l9.3 9.3a2 2 0 0 0 2.8 0l7.2-7.2a2 2 0 0 0 0-2.8L12 2ZM7 7h.01",
+  trash: "M3 6h18m-2 0v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2",
+  plus: "M12 5v14M5 12h14",
+  minus: "M5 12h14",
 };
 
 export const isRichIcon = (name: string) => Object.hasOwn(PATHS, name);

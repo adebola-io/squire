@@ -20,7 +20,7 @@ export function ManageAccountRow(props: AccountStateProps) {
   });
   // Reserve link space until the management URL resolves.
   const placeholder = () => (
-    <span class={classes.link} aria-disabled="true">
+    <span aria-disabled="true" class={classes.link}>
       Manage account
     </span>
   );
@@ -34,7 +34,7 @@ export function ManageAccountRow(props: AccountStateProps) {
         <Await fallback={placeholder()}>
           {If(manageUrl, {
             true: (href) => (
-              <a class={classes.link} href={href} target="_blank" rel="noopener noreferrer">
+              <a href={href} target="_blank" rel="noopener noreferrer" class={classes.link}>
                 Manage on {manageHost}
                 <span aria-hidden="true"> ↗</span>
               </a>

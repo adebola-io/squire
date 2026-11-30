@@ -92,6 +92,7 @@ pub(crate) async fn search_file_contents(state: &AppState, args: Value) -> Resul
         let matcher = Arc::new(
             RegexMatcherBuilder::new()
                 .case_insensitive(true)
+                .crlf(true)
                 .build(&regex)?,
         );
         let matches = Arc::new(AtomicUsize::new(0));
@@ -179,7 +180,7 @@ impl Sink for SearchSink<'_> {
             return Ok(false);
         }
         let content = String::from_utf8_lossy(mat.bytes());
-        let content = content.trim_end_matches('\n');
+        let content = content.trim_end_matches(['\r', '\n']);
         let mut line = format!(
             "{}:{}:",
             self.path.to_string_lossy(),

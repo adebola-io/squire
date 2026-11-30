@@ -1,15 +1,15 @@
 use std::collections::HashSet;
 
 /// Human-readable shape of a JSON Schema's arguments, compiled once per Action.
-pub(super) struct Signature {
-    pub(super) text: String,
-    pub(super) truncated: bool,
+pub(crate) struct Signature {
+    pub(crate) text: String,
+    pub(crate) truncated: bool,
 }
 
 pub(super) const SIGNATURE_MAX_LENGTH: usize = 1_200;
 const SIGNATURE_MAX_DEPTH: usize = 6;
 
-pub(super) fn action_signature(schema: &serde_json::Value) -> Signature {
+pub(crate) fn action_signature(schema: &serde_json::Value) -> Signature {
     let mut formatter = SignatureFormatter {
         root: schema,
         references: Vec::new(),

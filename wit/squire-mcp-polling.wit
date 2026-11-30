@@ -1,0 +1,31 @@
+package squire:mcp-polling;
+
+/// What a poller may ask of Squire. It can reach nothing but its own server.
+interface host {
+  /// Calls one of this Plugin's own MCP tools by the name the server knows it
+  /// by. Returns the MCP `CallToolResult` as JSON, or the tool's error text.
+  call-tool: func(name: string, arguments-json: string) -> result<string, string>;
+  /// The current time, in milliseconds since the Unix epoch.
+  now-ms: func() -> u64;
+}
+
+interface polling {
+  record poll-input {
+    /// One of the event ids the Plugin's manifest declares.
+    event-type: string,
+    /// The cursor this poller returned last time; none on the first poll,
+    /// which should return the current head and no events.
+    cursor: option<string>,
+    /// The most events Squire wants in one page.
+    limit: u32,
+  }
+
+  /// Returns one page as JSON, in the shape of an MCP `events/poll` result:
+  /// `{ "events": [...], "cursor": "...", "hasMore": false }`.
+  poll: func(input: poll-input) -> result<string, string>;
+}
+
+world poller {
+  import host;
+  export polling;
+}

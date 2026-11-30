@@ -73,8 +73,9 @@
 .iconButton {
   display: grid;
   place-items: center;
-  inline-size: calc(var(--squire-space-3) + var(--squire-space-half));
-  block-size: calc(var(--squire-space-3) + var(--squire-space-half));
+  inline-size: var(--squire-click-icon);
+  block-size: var(--squire-click-icon);
+  padding: var(--squire-click-pad-block);
   border-radius: var(--squire-round-sm);
   color: var(--shallow);
 
@@ -89,7 +90,7 @@
   }
 
   &:focus-visible {
-    outline: var(--squire-focus-width) solid var(--accent);
+    outline: var(--squire-focus-ring);
     outline-offset: var(--squire-space-quarter);
   }
 }
@@ -170,8 +171,7 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-block-size: var(--squire-space-4);
-  padding-inline: var(--squire-space-2);
+  padding: var(--squire-click-pad-block) var(--squire-click-pad-inline);
   border-radius: var(--squire-round-sm);
   background: var(--base);
   color: var(--background);
@@ -179,7 +179,7 @@
   text-decoration: none;
 
   &:focus-visible {
-    outline: var(--squire-focus-width) solid var(--accent);
+    outline: var(--squire-focus-ring);
     outline-offset: var(--squire-space-quarter);
   }
 }
@@ -215,7 +215,7 @@
   }
 
   &:focus-visible {
-    outline: var(--squire-focus-width) solid var(--accent);
+    outline: var(--squire-focus-ring);
     outline-offset: var(--squire-space-quarter);
   }
 }
@@ -261,6 +261,9 @@
 .bannerTitle {
   flex: 1 1 0;
   min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font: var(--text-body);
   font-weight: 500;
 }
@@ -297,9 +300,7 @@
 
 .sheetClose {
   margin-inline-start: auto;
-  min-block-size: var(--squire-space-4);
-  padding-block: 0;
-  padding-inline: var(--squire-space-1);
+  padding: var(--squire-click-pad-block) var(--squire-click-pad-inline);
   color: var(--shallow);
   font: var(--text-small);
   text-decoration: underline;
@@ -338,6 +339,16 @@
   min-block-size: var(--squire-target-min);
   padding-inline: var(--squire-space-half);
   border-radius: var(--squire-round-sm);
+  text-align: start;
+
+  &:hover {
+    background: var(--hover-state-lighter);
+  }
+
+  &:focus-visible {
+    outline: var(--squire-focus-ring);
+    outline-offset: calc(var(--squire-focus-width) * -1);
+  }
 }
 
 .appIcon {
@@ -352,19 +363,6 @@
   font: var(--text-body);
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.addApp {
-  text-align: start;
-
-  &:hover {
-    background: var(--hover-state-lighter);
-  }
-
-  &:focus-visible {
-    outline: var(--squire-focus-width) solid var(--accent);
-    outline-offset: calc(var(--squire-focus-width) * -1);
-  }
 }
 
 .addCaret {
@@ -415,7 +413,7 @@
   }
 
   &:focus-visible {
-    outline: var(--squire-focus-width) solid var(--accent);
+    outline: var(--squire-focus-ring);
     outline-offset: var(--squire-space-quarter);
   }
 }
@@ -469,8 +467,7 @@
   align-items: center;
   flex: none;
   gap: var(--squire-space-half);
-  min-block-size: 26px;
-  padding-inline: var(--squire-space-1);
+  padding: var(--squire-click-pad-block) var(--squire-click-pad-inline);
   border-radius: var(--squire-round-sm);
   color: var(--shallow);
   font: var(--text-small);

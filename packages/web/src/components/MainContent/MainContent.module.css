@@ -9,7 +9,7 @@
     background-color: var(--background-dim-soft);
   }
 
-  & > :not([data-right-panel]) {
+  & > :not([data-right-panel]):not([data-device-switcher]) {
     flex: 1 1 0;
     min-inline-size: 0;
     min-block-size: 0;
@@ -22,12 +22,4 @@
    * whole view stays fixed.
    */
   overflow: clip;
-  /* Match the panel's width transition so its gutter moves with it. */
-  transition: padding-right 220ms ease;
-
-  @media (prefers-reduced-motion: reduce) {
-    transition: none;
-  }
 }
-
-/* Overlay the panel on narrow windows. */

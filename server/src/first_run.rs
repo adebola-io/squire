@@ -10,7 +10,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use std::{collections::HashSet, time::Duration};
 
 /// Integrations installed on first run.
-const DEFAULT_PLUGINS: &[&str] = &["documents", "python", "git", "browser", "vision"];
+const DEFAULT_PLUGINS: &[&str] = &["documents", "browser", "vision"];
 
 /// Present once the defaults have been applied.
 const APPLIED_KEY: &str = "first_run_defaults_applied";

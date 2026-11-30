@@ -1,6 +1,7 @@
-import { Await, Cell, For, If } from "retend";
+import { Await, Cell, For } from "retend";
 import { Button } from "squire-ui";
 
+import { ErrorToast } from "@/components/ui/ErrorToast";
 import { MarketplaceMcpDialogHost } from "@/components/views/Plugins/MarketplaceMcpConnect";
 import { usePluginState } from "@/scopes/PluginScope";
 
@@ -24,7 +25,7 @@ function InstalledPluginsSection() {
       <div class={classes.chipsSlot}>
         <Await
           fallback={
-            <div class={classes.chipsSkeleton} role="status" aria-label="Loading installed plugins">
+            <div role="status" aria-label="Loading installed plugins" class={classes.chipsSkeleton}>
               <span class={classes.skeletonChip} />
               <span class={classes.skeletonChip} />
               <span class={classes.skeletonChip} />
@@ -37,11 +38,7 @@ function InstalledPluginsSection() {
             ))}
           </div>
         </Await>
-        {If(plugins.error, () => (
-          <p class={classes.error} role="alert">
-            Couldn’t load installed plugins.
-          </p>
-        ))}
+        <ErrorToast error={plugins.error} />
       </div>
     </>
   );
@@ -56,10 +53,10 @@ export function PluginContent(props: PluginProps) {
       <InstalledPluginsSection />
       <PluginMarketplaceSection />
       <div class={classes.actions}>
-        <Button variant="outline" onClick={finish} disabled={finishing}>
+        <Button variant="outline" disabled={finishing} onClick={finish}>
           Skip
         </Button>
-        <Button onClick={finish} loading={finishing}>
+        <Button loading={finishing} onClick={finish}>
           Done
         </Button>
       </div>

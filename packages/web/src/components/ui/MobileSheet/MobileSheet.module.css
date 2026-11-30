@@ -1,0 +1,59 @@
+/* Clear the drag handle at the top and the home indicator at the bottom. */
+.sheet {
+  display: flex;
+  flex-direction: column;
+  gap: var(--squire-space-quarter);
+  padding: var(--squire-space-4) var(--squire-space-1)
+    calc(var(--squire-space-2) + env(safe-area-inset-bottom));
+  font: var(--text-body);
+}
+
+.action {
+  --device-mark-size: var(--squire-space-3);
+
+  display: flex;
+  align-items: center;
+  gap: var(--squire-space-2);
+  inline-size: 100%;
+  min-inline-size: 0;
+  min-block-size: var(--squire-space-6);
+  padding-inline: var(--squire-space-2);
+  border: 0;
+  border-radius: var(--squire-round-sm);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+
+  svg {
+    flex: none;
+    inline-size: var(--squire-space-3);
+    block-size: var(--squire-space-3);
+  }
+
+  &:active:not(:disabled),
+  &:focus-visible {
+    background: var(--hover-state-lighter);
+  }
+
+  &:focus-visible {
+    outline: var(--squire-focus-ring);
+    outline-offset: calc(-1 * var(--squire-space-quarter));
+  }
+
+  &:disabled {
+    opacity: var(--squire-opacity-faded);
+  }
+
+  &[data-tone="danger"] {
+    color: var(--error);
+  }
+}
+
+.label {
+  flex: 1 1 0;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

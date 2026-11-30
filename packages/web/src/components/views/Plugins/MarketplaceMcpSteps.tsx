@@ -1,37 +1,57 @@
 import { For, If } from "retend";
-import type { SourceCell } from "retend";
-import { Button, Loader } from "squire-ui";
+import type { Cell } from "retend";
+import { Button, Field, Input, Loader } from "squire-ui";
 
 import type { DesktopMarketplaceEntry, DesktopMcpAuthorization } from "@/platform/desktopClient";
+import { openExternalUrl } from "@/platform/host";
+
+import type { SecretDraftStore } from "./PluginModalDrafts";
 
 import classes from "./Plugins.module.css";
 
 interface SetupProps {
   entry: DesktopMarketplaceEntry;
+  executablePath: Cell<string>;
+  onExecutablePathChange: (value: string) => void;
+  secrets: SecretDraftStore;
 }
 
 export function MarketplaceMcpSetup(props: SetupProps) {
-  const { entry } = props;
+  const { entry, executablePath, onExecutablePathChange, secrets } = props;
   return (
     <div class={classes.marketplaceMcpFields}>
       {If(entry.manifest.mcpTransport === "stdio", () => (
-        <label>
-          <span>Executable path (optional)</span>
-          <input name="executablePath" type="text" placeholder="Use command from PATH" />
-          <small>
+        <Field id={`marketplace-mcp-executable-${entry.manifest.id}`}>
+          <Field.Label>Executable path (optional)</Field.Label>
+          <Input
+            type="text"
+            value={executablePath}
+            placeholder="Use command from PATH"
+            onChange={onExecutablePathChange}
+          />
+          <Field.Description>
             Only needed if Squire cannot find the executable. Use the full path to the installed
             app's CLI or uvx.
-          </small>
-        </label>
+          </Field.Description>
+        </Field>
       ))}
       {For(
         entry.manifest.secrets,
-        (secret) => (
-          <label>
-            <span>{secret.name}</span>
-            <input name={secret.name} type="password" placeholder={secret.description} />
-          </label>
-        ),
+        (secret) => {
+          const value = secrets.cellFor(entry.manifest.id, secret.name);
+          const fieldId = `marketplace-mcp-secret-${entry.manifest.id}-${secret.name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
+          return (
+            <Field id={fieldId}>
+              <Field.Label>{secret.name}</Field.Label>
+              <Input
+                type="password"
+                value={value}
+                placeholder={secret.description}
+                onChange={(next) => value.set(next)}
+              />
+            </Field>
+          );
+        },
         { key: "name" },
       )}
     </div>
@@ -39,20 +59,20 @@ export function MarketplaceMcpSetup(props: SetupProps) {
 }
 
 interface AuthorizeProps {
-  authorization: SourceCell<DesktopMcpAuthorization | null>;
+  authorization: Cell<DesktopMcpAuthorization | null>;
 }
 
 export function MarketplaceMcpAuthorize(props: AuthorizeProps) {
   const { authorization } = props;
   return (
-    <div class={classes.mcpAuthorizePanel} aria-busy="true">
-      <Loader class={classes.marketplaceMcpLoader} size="small" label="Waiting for authorization" />
+    <div aria-busy="true" class={classes.mcpAuthorizePanel}>
+      <Loader size="small" label="Waiting for authorization" class={classes.marketplaceMcpLoader} />
       <p>Waiting for authorization…</p>
       {If(authorization, (current) => (
         <Button
           variant="outline"
           type="button"
-          onClick={() => window.open(current.authorizationUrl, "_blank", "noopener")}
+          onClick={() => openExternalUrl(current.authorizationUrl)}
         >
           Open sign-in page
         </Button>

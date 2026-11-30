@@ -27,10 +27,10 @@ const TONES: Record<RemoteCard, string> = {
 };
 
 const LINES: Partial<Record<RemoteCard, string>> = {
-  signedOut: "Sign in to register this computer. Apps you connect then reach it at one address.",
-  off: "Remote Access is paused. Turn it back on to make this computer available again.",
-  offline: "This computer is unreachable. Requests will resume when it reconnects.",
-  expired: "Sign in again to resume Remote Access to this computer.",
+  signedOut: "Sign in to register this device. Apps you connect then reach it at one address.",
+  off: "Remote Access is paused. Turn it back on to make this device available again.",
+  offline: "This device is unreachable. Requests will resume when it reconnects.",
+  expired: "Sign in again to resume Remote Access to this device.",
   incompatible:
     "This Squire is older than the Remote Access service expects, so calls are refused. Run the install command again to update.",
 };
@@ -46,14 +46,14 @@ export function RemoteAccess(props: RemoteAccessProps) {
   const line = Cell.derivedAsync(async (get) => LINES[await get(remote.card)] ?? null);
 
   return (
-    <section class={classes.remote} aria-label="Remote Access" aria-busy={remote.busy}>
+    <section aria-label="Remote Access" aria-busy={remote.busy} class={classes.remote}>
       <RemoteHead remote={remote} onDiagnostics={onDiagnostics} />
       {If(line, (text) => (
         <p class={classes.line}>{text}</p>
       ))}
       <RemoteActions remote={remote} />
       {If(remote.error, (message) => (
-        <p role="alert" class={classes.error} title={message}>
+        <p role="alert" title={message} class={classes.error}>
           {message}
         </p>
       ))}
@@ -80,14 +80,14 @@ function RemoteHead(props: RemoteAccessProps) {
         {If(signedOut, {
           false: () => (
             <>
-              <span class={classes.deviceName} title={deviceName}>
+              <span title={deviceName} class={classes.deviceName}>
                 {deviceName}
               </span>
               <span class={classes.os}>{os}</span>
             </>
           ),
         })}
-        <span class={classes.state} data-tone={tone}>
+        <span data-tone={tone} class={classes.state}>
           {label}
         </span>
       </p>
@@ -95,9 +95,9 @@ function RemoteHead(props: RemoteAccessProps) {
         {If(hasDiagnostics, () => (
           <button
             type="button"
-            class={classes.iconButton}
             title="Diagnostics"
             aria-label="Diagnostics"
+            class={classes.iconButton}
             onClick={onDiagnostics}
           >
             <Icon name="threeDots" aria-hidden="true" />

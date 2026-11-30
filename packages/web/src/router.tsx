@@ -6,6 +6,7 @@ import { defineRoutes, Outlet, Router, RouterProvider } from "retend/router";
 import { Connections } from "@/components/views/Activity/Activity";
 import { Chat } from "@/components/views/Chat/Chat";
 import { Plugins } from "@/components/views/Plugins/Plugins";
+import { Routines } from "@/components/views/Routines/Routines";
 import { Settings } from "@/components/views/Settings/Settings";
 import { SETTINGS_SECTIONS } from "@/components/views/Settings/SettingsSections";
 import { Shell } from "@/Shell";
@@ -39,6 +40,44 @@ export const routes = defineRoutes([
               { path: ":conversationId", component: RouteParams },
             ],
           },
+          {
+            path: "split",
+            title: "Split Chat · Squire",
+            component: RouteParams,
+            children: [{ path: ":splitId", component: RouteParams }],
+          },
+          // A paired computer's conversation: a static `devices` sibling of `chat`, so no path
+          // is ambiguous with a local conversation id.
+          {
+            path: "devices",
+            component: RouteParams,
+            children: [
+              {
+                path: ":device",
+                component: RouteParams,
+                children: [
+                  {
+                    path: "chat",
+                    title: "Chat · Squire",
+                    component: RouteParams,
+                    children: [
+                      { path: "", component: RouteParams },
+                      { path: ":conversationId", component: RouteParams },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+      {
+        path: "routines",
+        title: "Routines · Squire",
+        component: Routines,
+        children: [
+          { path: "", component: RouteParams },
+          { path: ":routineId", component: RouteParams },
         ],
       },
       { path: "connections", title: "Connections · Squire", component: Connections },

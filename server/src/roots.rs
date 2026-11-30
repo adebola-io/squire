@@ -1,4 +1,4 @@
-use crate::state::AppState;
+use crate::{state::AppState, util};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -429,47 +429,82 @@ pub fn resolve_readable(state: &AppState, target: &str) -> Result<PathBuf> {
     resolve_path(state, target, true)
 }
 
-fn resolve_path(state: &AppState, target: &str, readable: bool) -> Result<PathBuf> {
-    let path = PathBuf::from(target);
-    if !path.is_absolute() {
-        bail!("Path must be absolute");
-    }
-    // Canonicalize the nearest existing ancestor so `..` and symlinks in
-    // existing prefixes cannot escape; the non-existent remainder is joined
-    // lexically and checked against the canonical roots.
-    let mut ancestor = path.as_path();
+/// Canonicalizes the nearest existing ancestor of `path` so `..` and symlinks
+/// in existing prefixes cannot escape, then joins any non-existent remainder
+/// lexically.
+fn canonicalize_existing_prefix(path: &Path) -> Result<PathBuf> {
+    let mut ancestor = path;
     let mut remainder = Vec::new();
     while !ancestor.exists() {
         let Some(parent) = ancestor.parent() else {
             bail!("Path escapes the allowed root directories");
         };
-        if let Some(file_name) = ancestor.file_name() {
-            remainder.push(file_name.to_owned());
+        if let Some(name) = ancestor.file_name() {
+            remainder.push(name.to_owned());
         }
         ancestor = parent;
     }
-    let canonical = dunce::canonicalize(ancestor)
+    let mut normalized = dunce::canonicalize(ancestor)
         .with_context(|| format!("Could not resolve `{}`", ancestor.display()))?;
-    let mut normalized = canonical;
     for component in remainder.into_iter().rev() {
         normalized.push(component);
     }
+    Ok(normalized)
+}
+
+/// Resolves `target` without following a symlink or junction on the final path
+/// component, so `delete` removes the link itself rather than trashing its target.
+pub fn resolve_safe_no_follow(state: &AppState, target: &str) -> Result<PathBuf> {
+    let raw = PathBuf::from(target);
+    if !raw.is_absolute() {
+        bail!("Path must be absolute");
+    }
+    let trimmed = normalize_lexically(raw);
+    let (Some(file_name), Some(parent)) = (
+        trimmed.file_name().map(std::ffi::OsStr::to_os_string),
+        trimmed.parent(),
+    ) else {
+        bail!("Path escapes the allowed root directories");
+    };
+    let mut normalized = canonicalize_existing_prefix(parent)?;
+    normalized.push(file_name);
     let normalized = normalize_lexically(normalized);
-    if normalized.starts_with(state.config.storage.attachments_dir()) {
+    check_containment(state, &normalized, false)?;
+    Ok(normalized)
+}
+
+fn canonical_attachments_dir(state: &AppState) -> PathBuf {
+    let dir = state.config.storage.attachments_dir();
+    dunce::canonicalize(&dir).unwrap_or(dir)
+}
+
+fn check_containment(state: &AppState, normalized: &Path, readable: bool) -> Result<()> {
+    let attachments = canonical_attachments_dir(state);
+    if util::path_starts_with(normalized, &attachments) {
         if !readable {
             bail!(
                 "The attachments cache is read-only; pass an output path inside a workspace root"
             );
         }
-        return Ok(normalized);
+        return Ok(());
     }
     if !enabled(state)?
         .visible()
         .iter()
-        .any(|root| normalized.starts_with(root))
+        .any(|root| util::path_starts_with(normalized, root))
     {
         bail!("Path escapes the allowed root directories");
     }
+    Ok(())
+}
+
+fn resolve_path(state: &AppState, target: &str, readable: bool) -> Result<PathBuf> {
+    let path = PathBuf::from(target);
+    if !path.is_absolute() {
+        bail!("Path must be absolute");
+    }
+    let normalized = normalize_lexically(canonicalize_existing_prefix(&path)?);
+    check_containment(state, &normalized, readable)?;
     Ok(normalized)
 }
 

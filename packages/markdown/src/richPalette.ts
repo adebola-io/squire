@@ -1,29 +1,32 @@
-/** Shared rich-reply accent palette for sanitization and charts. */
-export const RICH_TONES = [
-  "ui-blue",
-  "ui-green",
-  "ui-teal",
-  "ui-violet",
-  "ui-amber",
-  "ui-orange",
-  "ui-rose",
-  "ui-cyan",
-  "ui-indigo",
-  "ui-lime",
-  "ui-pink",
+/** Accent tone names shared across answer components, sanitizer, and charts. */
+export const ACCENT_TONES = [
+  "blue",
+  "green",
+  "teal",
+  "violet",
+  "amber",
+  "orange",
+  "rose",
+  "cyan",
+  "indigo",
+  "lime",
+  "pink",
 ] as const;
+
+/** Shared rich-reply accent palette for sanitization and charts. */
+export const RICH_TONES = ACCENT_TONES.map((tone) => `ui-${tone}`);
 
 /** Cycle categorical colors after all eleven are used. */
 export const CHART_COLORS = [
-  "var(--ui-blue)",
-  "var(--ui-orange)",
-  "var(--ui-teal)",
-  "var(--ui-violet)",
-  "var(--ui-lime)",
-  "var(--ui-rose)",
-  "var(--ui-cyan)",
-  "var(--ui-amber)",
-  "var(--ui-indigo)",
-  "var(--ui-green)",
-  "var(--ui-pink)",
-] as const;
+  "blue",
+  "orange",
+  "teal",
+  "violet",
+  "lime",
+  "rose",
+  "cyan",
+  "amber",
+  "indigo",
+  "green",
+  "pink",
+].map((tone) => `var(--ui-${tone})`);

@@ -62,8 +62,8 @@ export function PluginPreview(props: PluginPreviewProps) {
 
   return (
     <li
-      class={classes.pluginPreviewContainer}
       data-state={state}
+      class={classes.pluginPreviewContainer}
       style={{ "--plugin-theme-color": themeColor }}
     >
       <div class={classes.pluginPreviewItem}>
@@ -73,7 +73,7 @@ export function PluginPreview(props: PluginPreviewProps) {
             error: () => <Icon name="info" />,
             success: () =>
               If(iconSrc, (src) => (
-                <img class={classes.pluginPreviewIconImage} src={src} alt="Plugin icon" />
+                <img src={src} alt="Plugin icon" class={classes.pluginPreviewIconImage} />
               )),
           })}
         </div>
@@ -93,7 +93,7 @@ export function PluginPreview(props: PluginPreviewProps) {
             })}
           </p>
         </div>
-        <button class={classes.pluginPreviewButton} type="button" onClick={() => onRemove(file)}>
+        <button type="button" class={classes.pluginPreviewButton} onClick={() => onRemove(file)}>
           {If(pluginData, {
             true: () => <Icon name="trash" />,
             false: () => <Icon name="cancel" />,

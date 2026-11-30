@@ -1,5 +1,7 @@
-import { Cell, If, onSetup } from "retend";
+import { Cell, If } from "retend";
 import { Icon } from "squire-ui";
+
+import { useCopyFeedback } from "@/utils/hooks";
 
 import classes from "./Chat.module.css";
 
@@ -10,44 +12,29 @@ interface CopyButtonProps {
   /** Read on click to copy the latest text. */
   text: () => string;
   label: string;
+  /** Replaces the message-action styling, for copy controls set inside content. */
+  class?: string;
 }
 
 /** Copy text and show a checkmark on success. */
 export function CopyButton(props: CopyButtonProps) {
-  const { text, label } = props;
-  const copied = Cell.source(false);
+  const { text, label, class: className = classes.actionButton } = props;
+  const { copied, copy: write } = useCopyFeedback(COPIED_MS);
   const title = Cell.derived(() => {
     return copied.get() ? "Copied" : label;
   });
-  let timer = 0;
 
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(text());
-    } catch {
-      // Do not show success if clipboard access fails.
-      return;
-    }
-    copied.set(true);
-    window.clearTimeout(timer);
-    timer = window.setTimeout(() => {
-      copied.set(false);
-    }, COPIED_MS);
+  const copy = () => {
+    void write(text());
   };
-
-  onSetup(() => {
-    return () => {
-      window.clearTimeout(timer);
-    };
-  });
 
   return (
     <button
       type="button"
-      class={classes.actionButton}
       title={title}
       aria-label={title}
       data-done={copied}
+      class={className}
       onClick={copy}
     >
       {If(copied, {

@@ -39,6 +39,9 @@
   background: transparent;
   box-shadow: none;
   color: inherit;
+  transition:
+    background-color var(--squire-duration-fast) var(--squire-easing-standard),
+    border-color var(--squire-duration-fast) var(--squire-easing-standard);
 }
 
 .input > span {
@@ -66,6 +69,11 @@
   box-shadow: none;
   translate: 0 -50%;
   transform: none;
+  /* Squash toward the edge the thumb travels to. */
+  transform-origin: left center;
+  transition:
+    transform 240ms var(--squire-easing-spring),
+    background-color var(--squire-duration-fast) var(--squire-easing-standard);
 }
 
 .input[aria-checked="true"] {
@@ -80,10 +88,26 @@
   background-color: var(--background);
   translate: 0 -50%;
   transform: translateX(var(--squire-toggle-thumb-translate));
+  transform-origin: right center;
+}
+
+.input:active > span > span > span {
+  scale: 0.88 1;
 }
 
 .input:focus-visible {
   box-shadow: none;
-  outline: var(--squire-focus-width) solid var(--accent);
+  outline: var(--squire-focus-ring);
   outline-offset: var(--squire-space-quarter);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .input,
+  .input > span > span > span {
+    transition: none;
+  }
+
+  .input:active > span > span > span {
+    scale: none;
+  }
 }

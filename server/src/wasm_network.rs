@@ -7,8 +7,37 @@
 //! flag. The invocation deadline bounds the whole operation.
 
 use anyhow::{bail, Context, Result};
-use std::time::Instant;
-use wreq::header::{HeaderName, HeaderValue};
+use hyper::Uri;
+use hyper_util::client::proxy::matcher::Matcher;
+use std::{
+    sync::{Arc, LazyLock},
+    time::Instant,
+};
+use wreq::{
+    header::{HeaderName, HeaderValue},
+    tls::trust::CertStore,
+    NoProxy, Proxy,
+};
+
+/// What plugin HTTPS trusts: wreq's built-in Mozilla roots, which it trusted
+/// alone before, plus the machine's own certificates (its platform store, or
+/// the `SSL_CERT_FILE` / `SSL_CERT_DIR` it names). A proxy that inspects TLS
+/// with its own CA then works for plugins as it does for the rest of Squire,
+/// and a bundle that holds only that CA does not cost the public roots.
+static TRUSTED_ROOTS: LazyLock<Option<CertStore>> = LazyLock::new(|| {
+    let machine = rustls_native_certs::load_native_certs();
+    for error in &machine.errors {
+        tracing::warn!("Could not load a system CA certificate: {error}");
+    }
+    CertStore::builder()
+        .add_der_certs(webpki_root_certs::TLS_SERVER_ROOT_CERTS)
+        .add_der_certs(machine.certs.iter().map(|cert| cert.as_ref()))
+        .build()
+        .inspect_err(|error| {
+            tracing::warn!("Could not add the system CA certificates for plugins: {error}")
+        })
+        .ok()
+});
 
 /// The public-web client uses this resolver to reject private addresses at
 /// connection time. All resolved addresses must be public: accepting a mixed
@@ -37,25 +66,110 @@ impl wreq::dns::Resolve for PublicDnsResolver {
     }
 }
 
-fn validate_public_target(url: &url::Url) -> Result<()> {
-    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
-        bail!("public web requests require HTTPS without URL credentials");
+fn first_nonempty_env(names: &[&str]) -> Option<String> {
+    names.iter().find_map(|name| {
+        std::env::var(name)
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+    })
+}
+
+/// Builds matching `hyper_util` and `wreq` proxy configurations from the same
+/// environment snapshot so the proxy check and HTTP transport cannot disagree.
+fn public_env_proxies() -> Option<(Matcher, Vec<Proxy>)> {
+    let no_proxy_raw = first_nonempty_env(&["NO_PROXY", "no_proxy"]);
+    let no_proxy = no_proxy_raw.as_deref().and_then(NoProxy::from_string);
+
+    let mut matcher = Matcher::builder();
+    if let Some(ref raw) = no_proxy_raw {
+        matcher = matcher.no(raw.clone());
     }
+
+    let mut proxies = Vec::new();
+    // Register specific scheme proxies before ALL_PROXY so wreq checks them in
+    // the same precedence order as curl and hyper_util's Matcher.
+    if let Some(raw) = first_nonempty_env(&["HTTP_PROXY", "http_proxy"]) {
+        if let Ok(proxy) = Proxy::http(&raw) {
+            matcher = matcher.http(raw);
+            proxies.push(proxy.no_proxy(no_proxy.clone()));
+        }
+    }
+    if let Some(raw) = first_nonempty_env(&["HTTPS_PROXY", "https_proxy"]) {
+        if let Ok(proxy) = Proxy::https(&raw) {
+            matcher = matcher.https(raw);
+            proxies.push(proxy.no_proxy(no_proxy.clone()));
+        }
+    }
+    if let Some(raw) = first_nonempty_env(&["ALL_PROXY", "all_proxy"]) {
+        if let Ok(proxy) = Proxy::all(&raw) {
+            matcher = matcher.all(raw);
+            proxies.push(proxy.no_proxy(no_proxy));
+        }
+    }
+    if proxies.is_empty() {
+        return None;
+    }
+    Some((matcher.build(), proxies))
+}
+
+fn matcher_intercepts(matcher: &Matcher, url: &url::Url) -> bool {
+    let Ok(uri) = url.as_str().parse::<Uri>() else {
+        return false;
+    };
+    matcher.intercept(&uri).is_some()
+}
+
+/// Through a proxy, the proxy resolves and connects, so the public-address
+/// check runs here, before the request, on this machine's own answer for the
+/// host. DNS lookup is part of the invocation deadline.
+async fn check_public_host(url: &url::Url, deadline: Instant) -> Result<()> {
+    tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), async {
+        let url::Host::Domain(domain) = url.host().context("public web URL has no host")? else {
+            // IP literals were checked by `validate_public_target`.
+            return Ok(());
+        };
+        let port = url.port_or_known_default().unwrap_or(443);
+        let addresses = tokio::net::lookup_host((domain, port))
+            .await
+            .with_context(|| format!("could not resolve {domain}"))?
+            .collect::<Vec<_>>();
+        if addresses.is_empty()
+            || !addresses
+                .iter()
+                .all(|addr| crate::plugins::is_public_ip(addr.ip()))
+        {
+            bail!("public web requests cannot resolve to private or reserved IP addresses");
+        }
+        Ok(())
+    })
+    .await
+    .context("network request exceeded the invocation deadline")??;
+    Ok(())
+}
+
+fn validate_public_target(url: &url::Url) -> Result<()> {
+    anyhow::ensure!(
+        url.scheme() == "https" && url.username().is_empty() && url.password().is_none(),
+        "public web requests require HTTPS without URL credentials"
+    );
     match url.host().context("public web URL has no host")? {
         url::Host::Domain(domain) => {
-            if domain == "localhost" || domain.ends_with(".localhost") {
-                bail!("public web requests cannot target localhost");
-            }
+            anyhow::ensure!(
+                domain != "localhost" && !domain.ends_with(".localhost"),
+                "public web requests cannot target localhost"
+            );
         }
         url::Host::Ipv4(ip) => {
-            if !crate::plugins::is_public_ip(ip.into()) {
-                bail!("public web requests cannot target private or reserved IP addresses");
-            }
+            anyhow::ensure!(
+                crate::plugins::is_public_ip(ip.into()),
+                "public web requests cannot target private or reserved IP addresses"
+            );
         }
         url::Host::Ipv6(ip) => {
-            if !crate::plugins::is_public_ip(ip.into()) {
-                bail!("public web requests cannot target private or reserved IP addresses");
-            }
+            anyhow::ensure!(
+                crate::plugins::is_public_ip(ip.into()),
+                "public web requests cannot target private or reserved IP addresses"
+            );
         }
     }
     Ok(())
@@ -73,6 +187,24 @@ pub const MAX_RESPONSE_HEADER_COUNT: usize = 256;
 pub const MAX_RESPONSE_HEADER_BYTES: usize = 64 * 1024;
 
 use crate::wasm::squire::plugin::network::{HeaderPair, NetworkRequest, NetworkResponse};
+
+/// A wreq error with its causes. Its own message is only the outer layer
+/// ("client error (Connect)"); the reason, such as a certificate this machine
+/// does not trust, is in the sources.
+fn describe(error: &wreq::Error) -> String {
+    let mut text = error.to_string();
+    let mut source = std::error::Error::source(error);
+    while let Some(cause) = source {
+        // Layers often repeat their source's message; say each reason once.
+        let cause_text = cause.to_string();
+        if !text.ends_with(&cause_text) {
+            text.push_str(": ");
+            text.push_str(&cause_text);
+        }
+        source = cause.source();
+    }
+    text
+}
 
 /// Copies response headers, one pair per value, failing rather than
 /// silently dropping some when a server sends more than the bounds allow.
@@ -173,34 +305,67 @@ pub enum NetworkPolicy {
 
 #[derive(Clone)]
 pub struct NetworkClient {
+    /// Unrestricted client for `NetworkPolicy::Unrestricted`, or the
+    /// direct-only `PublicDnsResolver` pool for `NetworkPolicy::PublicWeb`.
     client: wreq::Client,
+    /// Proxy-backed pool for `NetworkPolicy::PublicWeb` URLs intercepted by
+    /// the environment's proxy settings.
+    public_proxied: Option<(Arc<Matcher>, wreq::Client)>,
     policy: NetworkPolicy,
 }
 
 impl NetworkClient {
     pub fn new(policy: NetworkPolicy, profile: wreq_util::Profile) -> Result<Self> {
-        let mut builder = wreq::Client::builder()
-            .redirect(wreq::redirect::Policy::none())
-            .emulation(
-                wreq_util::Emulation::builder()
-                    .profile(profile)
-                    .platform(wreq_util::Platform::MacOS)
-                    .http2(true)
-                    .headers(false)
-                    .build(),
-            );
+        let build_client = || {
+            let mut builder = wreq::Client::builder()
+                .redirect(wreq::redirect::Policy::none())
+                .emulation(
+                    wreq_util::Emulation::builder()
+                        .profile(profile)
+                        .platform(wreq_util::Platform::MacOS)
+                        .http2(true)
+                        .headers(false)
+                        .build(),
+                );
+            if let Some(roots) = TRUSTED_ROOTS.as_ref() {
+                builder = builder.tls_cert_store(roots.clone());
+            }
+            builder
+        };
         if policy == NetworkPolicy::PublicWeb {
-            // Check DNS at connection time to prevent rebinding. A separate
-            // pool prevents reuse of unrestricted connections; proxies are off
-            // so they cannot bypass the resolver.
-            builder = builder
-                .dns_resolver(std::sync::Arc::new(PublicDnsResolver))
-                .no_proxy();
+            // Direct requests must resolve the destination through the public
+            // resolver. Keep this pool separate from any proxy-capable client.
+            let client = build_client()
+                .dns_resolver(Arc::new(PublicDnsResolver))
+                .no_proxy()
+                .build()
+                .context("failed to build public-web HTTP client")?;
+            let public_proxied = if let Some((matcher, proxies)) = public_env_proxies() {
+                let mut builder = build_client().no_proxy();
+                for proxy in proxies {
+                    builder = builder.proxy(proxy);
+                }
+                let proxied_client = builder
+                    .build()
+                    .context("failed to build proxied public-web HTTP client")?;
+                Some((Arc::new(matcher), proxied_client))
+            } else {
+                None
+            };
+            return Ok(Self {
+                client,
+                public_proxied,
+                policy,
+            });
         }
-        let client = builder
+        let client = build_client()
             .build()
             .context("failed to build plugin HTTP client")?;
-        Ok(Self { client, policy })
+        Ok(Self {
+            client,
+            public_proxied: None,
+            policy,
+        })
     }
 
     /// Executes one network call. Redirects are disabled, the response body is
@@ -223,9 +388,22 @@ impl NetworkClient {
             .map(|pair| (pair.name.clone(), pair.value.clone()))
             .collect::<Vec<_>>();
         let url = build_request_url(&request.url, &query).map_err(|error| format!("{error:#}"))?;
-        if self.policy == NetworkPolicy::PublicWeb {
+        let proxied_client = if self.policy == NetworkPolicy::PublicWeb {
             validate_public_target(&url).map_err(|error| format!("{error:#}"))?;
-        }
+            let matched = self
+                .public_proxied
+                .as_ref()
+                .filter(|(matcher, _)| matcher_intercepts(matcher, &url))
+                .map(|(_, client)| client);
+            if matched.is_some() {
+                check_public_host(&url, deadline)
+                    .await
+                    .map_err(|error| format!("{error:#}"))?;
+            }
+            matched
+        } else {
+            None
+        };
         let headers = build_headers(&headers).map_err(|error| format!("{error:#}"))?;
         if let Some(body) = &request.body {
             if body.len() > MAX_REQUEST_BODY_BYTES {
@@ -241,8 +419,8 @@ impl NetworkClient {
         }
         let cap = (request.max_response_bytes as usize).clamp(1, HARD_MAX_RESPONSE_BYTES);
 
-        let mut builder = self
-            .client
+        let client = proxied_client.unwrap_or(&self.client);
+        let mut builder = client
             .request(
                 request
                     .method
@@ -261,7 +439,7 @@ impl NetworkClient {
         let response = tokio::time::timeout(timeout, builder.send())
             .await
             .map_err(|_| DEADLINE.to_string())?
-            .map_err(|error| format!("HTTP request failed: {error}"))?;
+            .map_err(|error| format!("HTTP request failed: {}", describe(&error)))?;
         let status = response.status().as_u16();
         let response_headers = response_headers(response.headers())?;
 
@@ -279,7 +457,10 @@ impl NetworkClient {
             match next {
                 None => break,
                 Some(Err(error)) => {
-                    return Err(format!("HTTP response transfer failed: {error}"));
+                    return Err(format!(
+                        "HTTP response transfer failed: {}",
+                        describe(&error)
+                    ));
                 }
                 Some(Ok(chunk)) => {
                     if body.len() + chunk.len() <= cap {

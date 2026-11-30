@@ -1,12 +1,11 @@
 import { differenceInCalendarDays } from "date-fns";
 import type { IconName } from "squire-ui";
 
-import type {
-  ConversationMessage,
-  ConversationToolCall,
-  DesktopConversation,
-} from "@/platform/desktopEvents";
+import type { ConversationMessage, ConversationToolCall } from "@/platform/desktopEvents";
+import type { ConversationRow } from "@/scopes/conversationSync";
+import type { SplitGroup } from "@/scopes/splitChatStore";
 import { asRecord } from "@/utils/misc";
+import { shellCommandIcon } from "@/utils/shellIcon";
 
 /**
  * Extract the plugin ID from a `<plugin>.<action>` name when a job has no explicit plugin ID.
@@ -17,18 +16,7 @@ export function actionPluginIdFromName(action: string): string | null {
 }
 
 export function actionPluginId(call: ConversationToolCall): string | null {
-  if (call.pluginId !== undefined && call.pluginId !== null) return call.pluginId;
-  const args = call.args;
-  if (
-    call.tool !== "use_action" ||
-    args === null ||
-    typeof args !== "object" ||
-    !("action" in args) ||
-    typeof args.action !== "string"
-  ) {
-    return null;
-  }
-  return actionPluginIdFromName(args.action);
+  return call.pluginId ?? null;
 }
 
 /** User messages and assistant work grouped into one turn. */
@@ -148,6 +136,29 @@ export function resultAttachments(result: unknown): ResultAttachment[] {
 }
 
 /**
+ * Index of the first turn that begins at or after `startSeq`, `turns.length` when every loaded
+ * turn was compacted into the active summary, or -1 when nothing has been compacted or the
+ * boundary sits above the loaded page.
+ */
+export function epochStartTurn(turns: Turn[], startSeq: number): number {
+  if (startSeq <= 1 || turns.length === 0) return -1;
+  const first = turns[0]?.users[0] ?? turns[0]?.replies[0];
+  const firstSeq = first?.seq ?? 0;
+  // The summary may begin above what is loaded: the boundary is then not in view at all.
+  if (firstSeq === 0 || firstSeq > startSeq) return -1;
+  const index = turns.findIndex((turn) => {
+    const start = turn.users[0] ?? turn.replies[0];
+    return (start?.seq ?? 0) >= startSeq;
+  });
+  return index === -1 ? turns.length : index;
+}
+
+/** Stable UI key for a message across optimistic send -> server confirmation. */
+export function messageRowKey(message: ConversationMessage): string {
+  return message.clientMessageId ?? message.id;
+}
+
+/**
  * Group user messages with subsequent assistant work. Consecutive queued messages share a turn;
  * a follow-up joining an active run starts a new turn. User messages never enter the work log.
  */
@@ -159,7 +170,7 @@ export function toTurns(messages: ConversationMessage[]): Turn[] {
       if (current !== undefined && current.replies.length === 0) {
         current.users.push(message);
       } else {
-        turns.push({ id: message.id, users: [message], replies: [] });
+        turns.push({ id: messageRowKey(message), users: [message], replies: [] });
       }
       continue;
     }
@@ -206,36 +217,61 @@ export function formatDuration(milliseconds: number) {
 }
 
 const TOOL_ICONS: Record<string, IconName> = {
+  shell: "shell",
   read_files: "file",
   edit_files: "edit",
   write_files: "edit",
   delete: "trash",
-  mkdir: "folder",
   get_file_tree: "grid",
   search_files: "search",
   search_file_contents: "search",
   use_skills: "info",
   read_skill_resources: "info",
-  search_actions: "search",
   check_job: "clock",
   cancel_job: "cancel",
   web_search: "search",
   web_search_images: "search",
   fetch_page: "browser",
+  get_routines: "routine",
+  list_routine_events: "routine",
+  create_routine: "routine",
+  update_routine: "routine",
 };
 
-export function toolIcon(tool: string): IconName {
+export function toolIcon(tool: string, command?: string | null): IconName {
+  if (tool === "shell") return shellCommandIcon(command);
   return TOOL_ICONS[tool] ?? "plugin";
 }
 
-export interface ConversationGroup {
+/** Discriminated sidebar item: a standalone conversation or a persistent horizontal split group. */
+export type SidebarEntry =
+  | {
+      kind: "conversation";
+      key: string;
+      row: ConversationRow;
+      pinnedAt: string | null;
+      updatedAt: string;
+    }
+  | {
+      kind: "split";
+      key: string;
+      group: SplitGroup;
+      pinnedAt: string | null;
+      updatedAt: string;
+    };
+
+/** One dated section of rows, each of which names its own computer (used by search). */
+export interface RowSection {
+  key: string;
   label: string;
-  conversations: DesktopConversation[];
+  rows: ConversationRow[];
 }
 
-/** Section of the sidebar history, keyed by its oldest row. */
-export interface HistorySection extends ConversationGroup {
+/** One dated section of sidebar entries (conversations and split rows). */
+export interface SidebarSection {
   key: string;
+  label: string;
+  entries: SidebarEntry[];
 }
 
 /** Parts of the day used for chats from today, as exclusive upper hour bounds. */
@@ -282,8 +318,7 @@ export function relativeLabel(updatedAt: string, now: Date) {
     // Count hours only within the stretch of the day still in progress.
     if (part === partOfDay(now)) {
       const hours = Math.round(elapsed / HOUR_MS);
-      if (hours <= HOUR_LABELS.length) return HOUR_LABELS[hours - 1];
-      return "A few hours ago";
+      return HOUR_LABELS[hours - 1] ?? "A few hours ago";
     }
     return part.label;
   }
@@ -304,26 +339,52 @@ export function relativeLabel(updatedAt: string, now: Date) {
   return monthLabel(updated, now);
 }
 
-/**
- * Preserve newest-first conversation order within labelled groups. Each group is keyed by its
- * oldest row, so it keeps its identity as newer chats arrive above it.
- */
-export function groupConversations(
-  conversations: DesktopConversation[],
-  now: Date,
-): HistorySection[] {
-  const groups: HistorySection[] = [];
-  for (const conversation of conversations) {
-    const label = relativeLabel(conversation.updatedAt, now);
-    const current = groups.at(-1);
+/** Pinned rows first, then dated sections of conversation rows across computers.
+ * Each dated section is keyed by its oldest row so it keeps its identity as newer chats arrive. */
+export function groupRows(rows: ConversationRow[], now: Date): RowSection[] {
+  const pinned: ConversationRow[] = [];
+  const sections: RowSection[] = [];
+  for (const row of rows) {
+    if (row.conversation.pinnedAt !== null) {
+      pinned.push(row);
+      continue;
+    }
+    const label = relativeLabel(row.conversation.updatedAt, now);
+    const current = sections.at(-1);
     if (current !== undefined && current.label === label) {
-      current.conversations.push(conversation);
-      current.key = conversation.id;
+      current.rows.push(row);
+      current.key = row.key;
     } else {
-      groups.push({ key: conversation.id, label, conversations: [conversation] });
+      sections.push({ key: row.key, label, rows: [row] });
     }
   }
-  return groups;
+  return pinned.length > 0
+    ? [{ key: "pinned", label: "Pinned", rows: pinned }, ...sections]
+    : sections;
+}
+
+/** Pinned entries first, then dated sections of sidebar entries across computers and split rows.
+ * Each dated section is keyed by its oldest entry so it keeps its identity as newer chats arrive. */
+export function groupSidebarEntries(entries: SidebarEntry[], now: Date): SidebarSection[] {
+  const pinned: SidebarEntry[] = [];
+  const sections: SidebarSection[] = [];
+  for (const entry of entries) {
+    if (entry.pinnedAt !== null) {
+      pinned.push(entry);
+      continue;
+    }
+    const label = relativeLabel(entry.updatedAt, now);
+    const current = sections.at(-1);
+    if (current !== undefined && current.label === label) {
+      current.entries.push(entry);
+      current.key = entry.key;
+    } else {
+      sections.push({ key: entry.key, label, entries: [entry] });
+    }
+  }
+  return pinned.length > 0
+    ? [{ key: "pinned", label: "Pinned", entries: pinned }, ...sections]
+    : sections;
 }
 
 /** Time-based greeting with an optional first name. */

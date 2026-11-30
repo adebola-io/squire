@@ -12,7 +12,7 @@ interface ProviderTileProps {
 export function ProviderTile(props: ProviderTileProps) {
   const { letter, large = false } = props;
   return (
-    <span class={classes.providerTile} data-large={large} aria-hidden="true">
+    <span data-large={large} aria-hidden="true" class={classes.providerTile}>
       {letter}
     </span>
   );
@@ -34,7 +34,7 @@ export function ProviderMark(props: ProviderMarkProps) {
   const { icon, name, large = false } = props;
   if (isIconName(icon)) {
     return (
-      <span class={classes.providerTile} data-large={large} aria-hidden="true">
+      <span data-large={large} aria-hidden="true" class={classes.providerTile}>
         <Icon name={icon} />
       </span>
     );

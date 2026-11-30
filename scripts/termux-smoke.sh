@@ -110,7 +110,7 @@ const options = launchOptions(
 (async () => {
   const browser = await chromium.launch(options);
   const page = await browser.newPage();
-  await page.goto("data:text/html,<title>Squire Probe</title><button>Ready</button>");
+  await page.setContent("<title>Squire Probe</title><button>Ready</button>");
   const title = await page.title();
   const snapshot = await page.locator("body").ariaSnapshot();
   await browser.close();

@@ -1,5 +1,5 @@
 import { Cell, If } from "retend";
-import { Icon } from "squire-ui";
+import { Field, Icon, Input } from "squire-ui";
 
 import { useLiveValue } from "@/utils/fieldValue";
 import { useSecretVisibility } from "@/utils/secretField";
@@ -27,16 +27,19 @@ export function ProviderCredentials(props: ProviderCredentialsProps) {
   const headerHint = existing
     ? "For services that route requests by conversation. Leave blank to keep the current setting."
     : "For services that route requests by conversation.";
+  const setHeader = (next: string) => header.set(next);
 
   return (
     <>
-      <label class={classes.field}>
-        <span class={classes.fieldLabel}>API key</span>
+      <Field id="provider-api-key" class={classes.field}>
+        <Field.Label class={classes.fieldLabel}>API key</Field.Label>
         <span class={classes.inputFrame}>
           <input
             ref={secretRef}
+            id="provider-api-key-control"
             type={visibility.inputType}
             value={secret}
+            aria-describedby="provider-api-key-description"
             {...{ autocomplete: "new-password" }}
             placeholder={placeholder}
             onInput={(event) => {
@@ -45,20 +48,20 @@ export function ProviderCredentials(props: ProviderCredentialsProps) {
           />
           <button
             type="button"
-            class={classes.inputButton}
             title={visibility.label}
             aria-label={visibility.label}
+            class={classes.inputButton}
             onClick={visibility.toggle}
           >
             <Icon name={visibility.icon} aria-hidden="true" />
           </button>
         </span>
-        <span class={classes.fieldHint}>{hint}</span>
-      </label>
+        <Field.Description class={classes.fieldHint}>{hint}</Field.Description>
+      </Field>
       <button
         type="button"
-        class={classes.disclosure}
         aria-expanded={showAdvanced}
+        class={classes.disclosure}
         onClick={() => {
           showAdvanced.set(!showAdvanced.get());
         }}
@@ -68,18 +71,17 @@ export function ProviderCredentials(props: ProviderCredentialsProps) {
       </button>
       {If(showAdvanced, () => {
         return (
-          <label class={classes.field}>
-            <span class={classes.fieldLabel}>Session header</span>
-            <input
-              class={classes.input}
+          <Field id="provider-session-header" class={classes.field}>
+            <Field.Label class={classes.fieldLabel}>Session header</Field.Label>
+            <Input
+              type="text"
               value={header}
               placeholder="e.g. x-opencode-session"
-              onInput={(event) => {
-                header.set((event.currentTarget as HTMLInputElement).value);
-              }}
+              class={classes.input}
+              onChange={setHeader}
             />
-            <span class={classes.fieldHint}>{headerHint}</span>
-          </label>
+            <Field.Description class={classes.fieldHint}>{headerHint}</Field.Description>
+          </Field>
         );
       })}
     </>

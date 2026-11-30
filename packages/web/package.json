@@ -14,17 +14,17 @@
   },
   "dependencies": {
     "@squire/markdown": "workspace:*",
-    "squire-ui": "workspace:*",
     "anser": "^2.3.5",
     "date-fns": "^4.4.0",
     "diff": "^8.0.0",
-    "innate-ui": "https://pkg.pr.new/adebola-io/innate-ui@0a4d72a",
+    "innate-ui": "https://pkg.pr.new/adebola-io/innate-ui@e6fdcba",
     "postcss-nesting": "^14.0.0",
-    "retend": "https://pkg.pr.new/resuite/retend/retend@e89f6885",
-    "retend-utils": "https://pkg.pr.new/resuite/retend/retend-utils@e89f6885",
-    "retend-web": "https://pkg.pr.new/resuite/retend/retend-web@e89f6885",
-    "retend-web-devtools": "https://pkg.pr.new/resuite/retend/retend-web-devtools@e89f6885",
+    "retend": "https://pkg.pr.new/resuite/retend/retend@f7764b6",
+    "retend-utils": "https://pkg.pr.new/resuite/retend/retend-utils@f7764b6",
+    "retend-web": "https://pkg.pr.new/resuite/retend/retend-web@f7764b6",
+    "retend-web-devtools": "https://pkg.pr.new/resuite/retend/retend-web-devtools@f7764b6",
     "shell-quote": "^1.12.0",
+    "squire-ui": "workspace:*",
     "valibot": "^1.1.0"
   },
   "devDependencies": {

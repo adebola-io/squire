@@ -17,7 +17,12 @@ function rebuild() {
   }
   running = true;
   console.log("[squire-ui] Rebuilding after source change...");
-  child = spawn("pnpm", ["build"], { cwd: root, stdio: "inherit" });
+  // Marks the build as a rebuild, so it updates `dist` in place instead of emptying it.
+  child = spawn("pnpm", ["build"], {
+    cwd: root,
+    stdio: "inherit",
+    env: { ...process.env, SQUIRE_UI_WATCH: "1" },
+  });
   child.on("error", (error) => {
     console.error("[squire-ui] Could not start build:", error);
   });

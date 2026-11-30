@@ -16,7 +16,7 @@ interface AccountState {
   view: AsyncCell<AccountView>;
 }
 
-const AccountScope = createScope<AccountState>();
+const AccountScope = createScope<AccountState>("Account");
 
 interface AccountProviderProps {
   children: JSX.Children;
@@ -59,7 +59,9 @@ export function AccountProvider(props: AccountProviderProps) {
   onDesktopEvent("account", refresh);
   onDesktopEvent("connection.opened", refresh);
 
-  return <AccountScope.Provider value={{ profile, view }}>{children}</AccountScope.Provider>;
+  const accountValue = { profile, view };
+
+  return <AccountScope.Provider value={accountValue}>{children}</AccountScope.Provider>;
 }
 
 export function useAccountProfile() {

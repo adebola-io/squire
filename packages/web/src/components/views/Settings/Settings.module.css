@@ -4,6 +4,58 @@
   gap: var(--squire-space-1);
 }
 
+/* Which computer's settings these are: the pane's top-right corner, clear of every section's
+ * own header and its actions, and in place while a page scrolls. */
+.deviceCorner {
+  position: fixed;
+  inset-block-start: var(--squire-space-3);
+  inset-inline-end: var(--squire-space-3);
+  z-index: 1;
+}
+
+/* An outlined button: the computer's state dot, its name, a downward caret. */
+.deviceCornerTrigger {
+  display: flex;
+  align-items: center;
+  gap: var(--squire-space-1);
+  max-inline-size: var(--squire-popup-width-medium);
+  min-block-size: var(--squire-click-icon);
+  padding: var(--squire-click-pad-block) var(--squire-click-pad-inline);
+  border: var(--squire-surface-stroke) solid var(--line-highlight);
+  border-radius: var(--squire-round-md);
+  background: var(--foreground);
+  color: var(--base);
+  font: var(--text-small);
+  transition:
+    border-color var(--squire-duration-fast) var(--squire-easing-standard),
+    background-color var(--squire-duration-fast) var(--squire-easing-standard);
+
+  &:hover:not(:disabled),
+  &:focus-visible,
+  &[aria-expanded="true"] {
+    border-color: var(--shallow);
+    background: color-mix(in srgb, var(--base) 5%, var(--foreground));
+  }
+
+  &[aria-expanded="true"] .deviceCornerCaret {
+    rotate: -90deg;
+  }
+
+  &:focus-visible {
+    outline: var(--squire-focus-ring);
+    outline-offset: var(--squire-space-quarter);
+  }
+}
+
+.deviceCornerCaret {
+  flex: none;
+  inline-size: var(--squire-space-2);
+  block-size: var(--squire-space-2);
+  color: var(--shallow);
+  rotate: 90deg;
+  transition: rotate var(--squire-duration-fast) var(--squire-easing-standard);
+}
+
 .sidebarHeading {
   display: flex;
   flex-direction: row;
@@ -36,7 +88,7 @@
   }
 
   &:focus-visible {
-    outline: var(--squire-focus-width) solid var(--accent);
+    outline: var(--squire-focus-ring);
     outline-offset: calc(var(--squire-focus-width) * -1);
   }
 }

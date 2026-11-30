@@ -3,7 +3,7 @@ import { AsyncCell, Cell, If } from "retend";
 import { useDerivedAsyncValue } from "retend-utils/hooks";
 import type { JSX } from "retend/jsx-runtime";
 
-import { SpinnerIcon } from "../../icons/SpinnerIcon";
+import { Icon } from "../../icons/Icon";
 import classes from "./Button.module.css";
 
 type NativeButtonProps = JSX.IntrinsicElements["button"];
@@ -78,7 +78,7 @@ export function Button(props: ButtonProps) {
       class={[classes.button, variantClass, classProp]}
     >
       {If(loading, () => (
-        <SpinnerIcon class={classes.spinner} />
+        <Icon name="spinner" class={classes.spinner} />
       ))}
       {children}
     </InnateButton>

@@ -18,8 +18,8 @@ pub fn call_payload(
     let row: Option<(String, Option<String>, Option<String>)> = db
         .query_row(
             "SELECT p.args_json,p.result_json,p.model_text
-         FROM tool_calls t JOIN payloads p ON p.id = t.payload_id
-         WHERE t.id = ?1 AND t.conversation_id = ?2",
+         FROM calls t JOIN payloads p ON p.id = t.payload_id
+         WHERE t.public_id = CAST(?1 AS TEXT) AND t.conversation_id = ?2",
             params![call_id, conversation_id],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )

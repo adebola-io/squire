@@ -10,7 +10,7 @@ use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 /// Kinds only custom profiles use; built-in kinds are valid too.
 const CUSTOM_KINDS: [&str; 2] = ["chatCompletions", "custom"];
@@ -45,47 +45,32 @@ pub struct ModelInfo {
 }
 
 fn build_provider(
-    kind: &str,
-    base_url: &str,
+    info: &ProfileInfo,
     api_key: String,
     session_header: Option<&str>,
     chatgpt: Option<Arc<Manager>>,
+    acp: Option<Arc<crate::acp::AcpRuntime>>,
     catalog: Option<Arc<catalog::ModelCatalog>>,
 ) -> Result<Arc<dyn ModelProvider>> {
     let api_key = Some(api_key);
+    let kind = info.kind.as_str();
+    let base_url = info.base_url.as_str();
     let provider: Arc<dyn ModelProvider> = match kind {
-        // One gateway serving models over three wire formats: routed per
-        // model, from the appropriate OpenCode catalog entry.
-        "opencode" | "opencode-zen" => Arc::new(OpenCodeProvider::new(
-            base_url,
-            api_key,
-            session_header,
-            catalog,
-            if kind == "opencode" {
-                "opencode"
-            } else {
-                "opencode-zen"
-            },
-        )?),
+        // OpenCode declares each model's protocol and endpoint in its catalog.
+        "opencode" | "opencode-zen" => {
+            Arc::new(OpenCodeProvider::new(base_url, api_key, session_header)?)
+        }
         "chatgpt" => Arc::new(ChatGPTProvider::new(
             chatgpt.context("ChatGPT authentication is unavailable")?,
         )),
-        "responses" => Arc::new(RigProvider::new(
-            base_url,
-            api_key,
-            "responses",
-            session_header,
-        )?),
+        "acp" => Arc::new(crate::acp::AcpCatalogProvider::new(
+            &info.id,
+            acp.context("ACP runtime is unavailable")?,
+        )),
         "anthropic" => Arc::new(
             RigProvider::new(base_url, api_key, "anthropic", session_header)?
                 .with_model_catalog(catalog, "anthropic"),
         ),
-        "google" => Arc::new(RigProvider::new(
-            base_url,
-            api_key,
-            "google",
-            session_header,
-        )?),
         _ => Arc::new(RigProvider::new(base_url, api_key, kind, session_header)?),
     };
     Ok(provider)
@@ -99,6 +84,7 @@ fn read_profiles(
     db: &Connection,
     id: Option<&str>,
     chatgpt: Option<Arc<Manager>>,
+    acp: Option<Arc<crate::acp::AcpRuntime>>,
     store: &crate::store::Store,
     catalog: Option<Arc<catalog::ModelCatalog>>,
 ) -> Result<Vec<Entry>> {
@@ -110,7 +96,7 @@ fn read_profiles(
     let mut query = db.prepare(profile_sql)?;
     let rows = query.query_map([id], |row| {
         Ok((
-            row.get(0)?,
+            row.get::<_, String>(0)?,
             row.get::<_, String>(1)?,
             row.get(2)?,
             row.get(3)?,
@@ -130,13 +116,16 @@ fn read_profiles(
             builtin.map_or(default, field).to_string()
         };
         let info = ProfileInfo {
-            id,
+            id: id.clone(),
             kind: kind.clone(),
             display_name,
             base_url,
             builtin: builtin.is_some(),
             configured: if kind == "chatgpt" {
                 chatgpt.as_ref().is_some_and(|auth| auth.configured())
+            } else if kind == "acp" {
+                acp.as_ref()
+                    .is_some_and(|runtime| runtime.is_configured(&id))
             } else {
                 !api_key.trim().is_empty()
             },
@@ -147,11 +136,11 @@ fn read_profiles(
             icon: guidance(|builtin| builtin.icon, ""),
         };
         let provider = build_provider(
-            &info.kind,
-            &info.base_url,
+            &info,
             api_key,
             session_header.as_deref(),
             chatgpt.clone(),
+            acp.clone(),
             catalog.clone(),
         )?;
         Ok((info, provider))
@@ -159,40 +148,41 @@ fn read_profiles(
     .collect()
 }
 
+fn parse_model_prefs(
+    hidden: bool,
+    alias: Option<String>,
+    options: Option<String>,
+    metadata: Option<String>,
+) -> Result<ModelPrefs> {
+    Ok(ModelPrefs {
+        hidden,
+        alias,
+        native_options: options
+            .map(|s| serde_json::from_str(&s))
+            .transpose()?
+            .unwrap_or(Value::Null),
+        metadata: metadata.map(|s| serde_json::from_str(&s)).transpose()?,
+    })
+}
+
 fn read_prefs(db: &Connection, model: &ModelRef) -> Result<ModelPrefs> {
-    /// One `model_prefs` row: hidden flag, alias, native options JSON and
-    /// metadata override JSON.
-    type PrefsRow = (bool, Option<String>, Option<String>, Option<String>);
     let sql = concat!(
         "SELECT hidden, alias, native_options_json, metadata_override ",
         "FROM model_prefs ",
         "WHERE profile_id = (SELECT id FROM provider_profiles WHERE public_id = ?1) ",
         "AND model_id = ?2",
     );
-    let row: Option<PrefsRow> = db
+    let row = db
         .query_row(sql, params![model.profile_id, model.model_id], |r| {
-            let options: Option<String> = r.get(2)?;
-            let metadata: Option<String> = r.get(3)?;
-            Ok((r.get(0)?, r.get(1)?, options, metadata))
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
         })
         .optional()?;
-    let prefs = match row {
-        None => ModelPrefs::default(),
+    match row {
+        None => Ok(ModelPrefs::default()),
         Some((hidden, alias, options, metadata)) => {
-            let native_options = options
-                .map(|s| serde_json::from_str(&s))
-                .transpose()?
-                .unwrap_or(Value::Null);
-            let metadata = metadata.map(|s| serde_json::from_str(&s)).transpose()?;
-            ModelPrefs {
-                hidden,
-                alias,
-                native_options,
-                metadata,
-            }
+            parse_model_prefs(hidden, alias, options, metadata)
         }
-    };
-    Ok(prefs)
+    }
 }
 fn save_prefs_in(db: &Connection, model: &ModelRef, prefs: &ModelPrefs) -> Result<()> {
     let native_options = serde_json::to_string(&prefs.native_options)?;
@@ -226,7 +216,10 @@ fn save_prefs_in(db: &Connection, model: &ModelRef, prefs: &ModelPrefs) -> Resul
     Ok(())
 }
 impl ProviderRegistry {
-    pub fn from_store(store: Arc<crate::store::Store>) -> Result<Self> {
+    pub fn from_store(
+        store: Arc<crate::store::Store>,
+        acp: Arc<crate::acp::AcpRuntime>,
+    ) -> Result<Self> {
         store.write_blocking(|db| {
             for b in BUILTINS {
                 let builtin_sql = concat!(
@@ -255,14 +248,23 @@ impl ProviderRegistry {
         let auth = Manager::new(store.chatgpt_auth_path.clone())?;
         let credentials = store.clone();
         let chatgpt = auth.clone();
+        let acp_handle = acp.clone();
         // Loaded first: gateway providers route models by it.
         let catalog = Arc::new(catalog::ModelCatalog::load_from_store(store.clone())?);
         let routes = catalog.clone();
         let entries = store.read_blocking(move |db| {
-            read_profiles(db, None, Some(chatgpt), &credentials, Some(routes))
+            read_profiles(
+                db,
+                None,
+                Some(chatgpt),
+                Some(acp_handle),
+                &credentials,
+                Some(routes),
+            )
         })?;
         let mut registry = Self {
             chatgpt: Some(auth),
+            acp: Some(acp),
             storage: Some(store.clone()),
             catalog,
             ..Self::default()
@@ -289,10 +291,11 @@ impl ProviderRegistry {
         let store = self.store()?;
         let credentials = store.clone();
         let auth = self.chatgpt.clone();
+        let acp = self.acp.clone();
         let routes = self.catalog.clone();
         let id = id.to_owned();
         store.read_blocking(move |db| {
-            Ok(read_profiles(db, Some(&id), auth, &credentials, Some(routes))?.pop())
+            Ok(read_profiles(db, Some(&id), auth, acp, &credentials, Some(routes))?.pop())
         })
     }
     pub fn save_profile(&mut self, id: Option<&str>, input: ProfileInput) -> Result<ProfileInfo> {
@@ -324,6 +327,10 @@ impl ProviderRegistry {
         ensure!(
             kind != "chatgpt" || key == "chatgpt",
             "ChatGPT uses its built-in account connection"
+        );
+        ensure!(
+            kind != "acp" || builtin,
+            "ACP providers use their built-in connection"
         );
         if id.is_some() {
             ensure!(self.profiles.contains_key(&key), "Unknown provider profile")
@@ -435,8 +442,11 @@ impl ProviderRegistry {
         let model = model.clone();
         store.read_blocking(move |db| read_prefs(db, &model))
     }
-    fn resolve(&self, kind: &str, id: &str, prefs: &ModelPrefs) -> ModelMetadata {
-        let catalogued = self.catalog.lookup(kind, id);
+    fn resolve(&self, profile_id: &str, kind: &str, id: &str, prefs: &ModelPrefs) -> ModelMetadata {
+        let mut catalogued = self.catalog.lookup(kind, id);
+        if let ("acp", Some(acp)) = (kind, &self.acp) {
+            acp.describe_model(profile_id, id, &mut catalogued);
+        }
         match prefs.metadata.clone() {
             // Edited limits keep the catalog's reasoning levels and default.
             Some(pinned) => ModelMetadata {
@@ -457,7 +467,12 @@ impl ProviderRegistry {
             .profiles
             .get(&model.profile_id)
             .context("Unknown provider profile")?;
-        Ok(self.resolve(&profile.info.kind, &model.model_id, &self.prefs(model)?))
+        Ok(self.resolve(
+            &model.profile_id,
+            &profile.info.kind,
+            &model.model_id,
+            &self.prefs(model)?,
+        ))
     }
     pub fn save_prefs(&self, model: &ModelRef, prefs: &ModelPrefs) -> Result<()> {
         ensure!(
@@ -514,14 +529,43 @@ impl ProviderRegistry {
             .context("Unknown provider profile")?
             .info
             .kind;
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let prefs_by_model = if let Some(store) = &self.storage {
+            let profile = profile.to_owned();
+            store.read_blocking(move |db| {
+                let sql = concat!(
+                    "SELECT model_id, hidden, alias, native_options_json, metadata_override ",
+                    "FROM model_prefs ",
+                    "WHERE profile_id = (SELECT id FROM provider_profiles WHERE public_id = ?1)",
+                );
+                let rows = db
+                    .prepare(sql)?
+                    .query_map([profile], |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, bool>(1)?,
+                            row.get::<_, Option<String>>(2)?,
+                            row.get::<_, Option<String>>(3)?,
+                            row.get::<_, Option<String>>(4)?,
+                        ))
+                    })?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                rows.into_iter()
+                    .map(|(id, hidden, alias, options, metadata)| {
+                        Ok((id, parse_model_prefs(hidden, alias, options, metadata)?))
+                    })
+                    .collect::<Result<HashMap<_, _>>>()
+            })?
+        } else {
+            HashMap::new()
+        };
         ids.into_iter()
             .map(|id| {
-                let prefs = self.prefs(&ModelRef {
-                    profile_id: profile.into(),
-                    model_id: id.clone(),
-                })?;
+                let prefs = prefs_by_model.get(&id).cloned().unwrap_or_default();
                 Ok(ModelInfo {
-                    metadata: self.resolve(kind, &id, &prefs),
+                    metadata: self.resolve(profile, kind, &id, &prefs),
                     id,
                     prefs,
                 })

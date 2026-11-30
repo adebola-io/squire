@@ -1,12 +1,16 @@
-import { Cell, For, If } from "retend";
+import { Cell, For, If, onSetup, type SourceCell } from "retend";
 
 import { useChat } from "@/scopes/ChatScope";
 
-import { type Turn } from "./chatModel";
+import { messageRowKey, type Turn } from "./chatModel";
+import { FinishedJobsNotice } from "./FinishedJobsNotice";
+import { InlineConnectionCard } from "./InlineConnectionCard";
 import { QueuedFollowUps } from "./QueuedFollowUps";
 import { ReplyActions } from "./ReplyActions";
 import { ReplyBody, ReplyHeader } from "./ReplyParts";
 import { useReplyState } from "./replyState";
+import { RoutineCards } from "./RoutineCards";
+import { RoutineWakeBubble } from "./RoutineWakeBubble";
 import { UserMessage } from "./UserMessage";
 import { InlineWork } from "./WorkLog";
 import { useInlineWorkState } from "./workLogState";
@@ -20,6 +24,8 @@ interface TurnViewProps {
   initial: Turn;
   /** Whether this turn should run its entry animation. */
   entering: boolean;
+  /** Whether compaction has replaced this turn with part of a summary. */
+  archived: Cell<boolean>;
 }
 
 /**
@@ -27,7 +33,7 @@ interface TurnViewProps {
  * are synchronous.
  */
 export function TurnView(props: TurnViewProps) {
-  const { turns, index, initial, entering } = props;
+  const { turns, index, initial, entering, archived } = props;
   const { snapshot, live } = useChat();
   // Use the initial turn while a shrinking list updates before `For` unmounts this row.
   const turn = Cell.derived(() => {
@@ -58,18 +64,29 @@ export function TurnView(props: TurnViewProps) {
     if (!isLast.get()) {
       return [];
     }
+    const currentLive = live.get();
+    if (currentLive?.kind === "compacting") {
+      return [];
+    }
     const status = snapshot.get()?.conversation.executionStatus;
     const started = status !== undefined && status !== "idle";
-    if (started || live.get() !== null) {
+    if (started || currentLive !== null) {
       return [{ id: current.id }];
     }
     return [];
   });
 
   return (
-    <li class={classes.turn} data-turn-id={initial.id} data-entering={entering}>
-      {/* Render the user messages that open this turn, excluding work-log entries. */}
+    <li
+      data-turn-id={initial.id}
+      data-entering={entering}
+      data-archived={archived}
+      class={classes.turn}
+    >
+      {/* Render the user messages that open this turn, plus routine/job bubbles on the left. */}
       <div class={classes.userGroup}>
+        <RoutineWakeBubble turn={turn} />
+        <FinishedJobsNotice turn={turn} />
         {For(
           users,
           ({ current }) => {
@@ -109,12 +126,14 @@ interface AssistantReplyProps {
 /** Work status, execution log, reply body, and its actions. */
 function AssistantReply(props: AssistantReplyProps) {
   const { turn, isLast, joinedFollowUp, entering } = props;
+  const { authWaits, activeDevice, cancelAuthWait } = useChat();
   const reply = useReplyState(turn, isLast, entering, joinedFollowUp);
   const work = useInlineWorkState(turn, isLast);
   // Keep the log open until the completed Markdown is prepared, so the exit and reveal
   // share one start point. An explicit disclosure choice takes precedence.
   const manualOpen = Cell.source<boolean | null>(null);
   const wasAutoOpen = Cell.source(isLast.get() && reply.phase.get() === "working");
+  const visibleAuthWaits = Cell.derived(() => (isLast.get() ? authWaits.get() : []));
   const open = Cell.derived(
     () =>
       manualOpen.get() ??
@@ -130,13 +149,14 @@ function AssistantReply(props: AssistantReplyProps) {
   const empty = Cell.derived(() => {
     return reply.phase.get() === "stopped" || reply.phase.get() === "unanswered";
   });
+  const answered = Cell.derived(() => reply.phase.get() === "done");
   const toggleWork = () => manualOpen.set(!open.get());
   open.listen((expanded) => {
     if (expanded && manualOpen.get() === null) wasAutoOpen.set(true);
   });
 
   return (
-    <article class={classes.reply} data-reveal={reveal} data-handoff={handoff}>
+    <article data-reveal={reveal} data-handoff={handoff} class={classes.reply}>
       <div class={classes.workSection}>
         <ReplyHeader
           phase={reply.phase}
@@ -148,8 +168,19 @@ function AssistantReply(props: AssistantReplyProps) {
         {If(work.hasWork, () => (
           <InlineWork work={work} open={open} />
         ))}
+        {For(
+          visibleAuthWaits,
+          (prompt) => (
+            <InlineConnectionCard
+              prompt={prompt}
+              device={activeDevice}
+              onCancel={() => void cancelAuthWait(prompt.pluginId)}
+            />
+          ),
+          { key: "pluginId" },
+        )}
       </div>
-      <div class={classes.assistantContent} data-empty={empty}>
+      <div data-empty={empty} class={classes.assistantContent}>
         {For(
           reply.bodyPanes,
           (pane) => {
@@ -158,6 +189,7 @@ function AssistantReply(props: AssistantReplyProps) {
           { key: "key" },
         )}
       </div>
+      <RoutineCards turn={turn} done={answered} />
       <div class={classes.messageActions}>
         {For(
           reply.actionPanes,
@@ -172,15 +204,39 @@ function AssistantReply(props: AssistantReplyProps) {
 }
 
 function useTurnUsers(turn: Cell<Turn>) {
-  const users = Cell.derived(() => {
-    const messages = turn.get().users;
+  type TurnUser = Turn["users"][number];
+  type TurnUserRow = { id: string; current: SourceCell<TurnUser> };
+  const currentById = new Map<string, SourceCell<TurnUser>>();
+  const users = Cell.source<TurnUserRow[]>([]);
+  const sync = () => {
+    // Automated wake prompts (task runs, finished jobs) anchor their turn without a user bubble.
+    const messages = turn
+      .peek()
+      .users.filter((message) => !message.routineWake && message.finishedJobs.length === 0);
+    const active = new Set<string>();
     const rows = messages.map((message) => {
-      const current = Cell.derived(() => {
-        return turn.get().users.find((user) => user.id === message.id) ?? message;
-      });
-      return { id: message.id, current };
+      const rowKey = messageRowKey(message);
+      active.add(rowKey);
+      let current = currentById.get(rowKey);
+      if (!current) {
+        current = Cell.source(message);
+        currentById.set(rowKey, current);
+      } else if (current.peek() !== message) {
+        current.set(message);
+      }
+      return { id: rowKey, current };
     });
-    return rows;
-  });
+    for (const id of currentById.keys()) {
+      if (!active.has(id)) currentById.delete(id);
+    }
+    const previous = users.peek();
+    const orderChanged =
+      previous.length !== rows.length || rows.some((row, index) => previous[index]?.id !== row.id);
+    if (orderChanged) {
+      users.set(rows);
+    }
+  };
+  sync();
+  onSetup(() => turn.runAndListen(sync));
   return users;
 }

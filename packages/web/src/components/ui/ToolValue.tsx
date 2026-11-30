@@ -94,7 +94,7 @@ interface ToolValueProps {
 export function ToolValue(props: ToolValueProps) {
   const { value, error = false } = props;
   return (
-    <div class={classes.root} data-error={error}>
+    <div data-error={error} class={classes.root}>
       <Value value={decodeToolValue(value)} />
     </div>
   );
@@ -127,7 +127,7 @@ export function Value(props: ValueProps) {
   }
   if (typeof value === "boolean" || typeof value === "number") {
     return (
-      <code class={classes.scalar} data-type={typeof value}>
+      <code data-type={typeof value} class={classes.scalar}>
         {String(value)}
       </code>
     );
@@ -143,7 +143,7 @@ export function Value(props: ValueProps) {
     }
     const content = value === "" ? '""' : value;
     return (
-      <span class={classes.string} title={value}>
+      <span title={value} class={classes.string}>
         {content}
       </span>
     );

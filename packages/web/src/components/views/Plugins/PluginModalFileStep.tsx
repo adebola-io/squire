@@ -1,5 +1,5 @@
 import { Cell, If } from "retend";
-import type { AsyncCell, SourceCell } from "retend";
+import type { AsyncCell } from "retend";
 import { ModalHeading } from "squire-ui";
 
 import type { DesktopPluginPreviewResult } from "@/platform/desktopClient";
@@ -10,29 +10,30 @@ import { PluginPreviewList } from "./PluginModalPreviewList";
 import classes from "./Plugins.module.css";
 
 interface PluginModalFileStepProps {
-  files: SourceCell<File[]>;
+  files: Cell<File[]>;
   previews: AsyncCell<DesktopPluginPreviewResult[]>;
+  onFilesChange: (next: File[]) => void;
 }
 
 export function PluginModalFileStep(props: PluginModalFileStepProps) {
-  const { files, previews } = props;
+  const { files, previews, onFilesChange } = props;
   const hasRows = Cell.derived(() => files.get().length > 0);
   const needsFile = Cell.derived(() => !hasRows.get());
 
   const removeFile = (file: File) => {
-    files.set(files.get().filter((f) => f !== file));
+    onFilesChange(files.get().filter((f) => f !== file));
   };
 
   return (
     <>
       <ModalHeading title="Add Plugins" subtitle="Import plugin.zip packages to install them." />
-      <PluginModalDropZone files={files} />
+      <PluginModalDropZone files={files} onFilesChange={onFilesChange} />
       {If(hasRows, {
         true: () => <PluginPreviewList files={files} previews={previews} onRemove={removeFile} />,
         false: () => null,
       })}
       {If(needsFile, () => (
-        <input class={classes.pluginValidityInput} required aria-label="Choose a plugin package" />
+        <input required aria-label="Choose a plugin package" class={classes.pluginValidityInput} />
       ))}
     </>
   );

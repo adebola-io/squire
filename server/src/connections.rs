@@ -1,6 +1,6 @@
 //! Connection threads, tool call headers, and shared result validation.
-use crate::{roots, state::AppState};
-use anyhow::{bail, Context, Result};
+use crate::{roots, state::AppState, util};
+use anyhow::{Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Serialize, Serializer};
 use serde_json::{json, value::RawValue, Value};
@@ -20,7 +20,9 @@ fn timestamp(ms: i64) -> String {
 fn cursor_time(time: &str) -> Result<i64> {
     Ok(chrono::DateTime::parse_from_rfc3339(time)?.timestamp_millis())
 }
-fn random_id() -> String {
+/// The one generator for ids that leave the instance, including every call's
+/// `public_id`, so ids never depend on a table's row numbering.
+pub(crate) fn random_id() -> String {
     (uuid::Uuid::new_v4().as_u128() as u64 & i64::MAX as u64).to_string()
 }
 macro_rules! store_read {
@@ -49,6 +51,8 @@ pub struct ThreadCall {
     pub source: String,
     pub tool: String,
     pub description: String,
+    pub plugin_id: Option<String>,
+    pub action: Option<String>,
     pub status: String,
     pub started_at: String,
     pub finished_at: Option<String>,
@@ -73,6 +77,8 @@ pub struct ThreadCallHeader {
     pub source: String,
     pub tool: String,
     pub description: String,
+    pub plugin_id: Option<String>,
+    pub action: Option<String>,
     pub status: String,
     pub started_at: String,
     pub finished_at: Option<String>,
@@ -146,14 +152,19 @@ fn serialize_optional_json<S: Serializer>(
 #[derive(Clone)]
 pub struct PendingStart {
     pub id: String,
-    source: String,
-    tool: String,
-    description: String,
-    started_at: i64,
-    args_json: String,
-    metadata: Option<String>,
-    command: Option<String>,
-    cwd: Option<String>,
+    pub(crate) source: String,
+    pub(crate) tool: String,
+    pub(crate) description: String,
+    pub(crate) started_at: i64,
+    pub(crate) args_json: String,
+    pub(crate) plugin_id: Option<String>,
+    pub(crate) action: Option<String>,
+    pub(crate) mutative: bool,
+    pub(crate) metadata: Option<String>,
+    pub(crate) command: Option<String>,
+    pub(crate) cwd: Option<String>,
+    /// The parallel call this one runs under, if it is a child.
+    pub(crate) parent: Option<String>,
 }
 
 pub fn start(
@@ -163,15 +174,21 @@ pub fn start(
     tool: &str,
     args: &Value,
 ) -> Result<String> {
-    let pending = prepare_start(source, tool, args)?;
+    let pending = prepare_start(state, source, tool, args)?;
     insert_start(state, thread_id, &pending)?;
     Ok(pending.id)
 }
 
-pub fn prepare_start(source: &str, tool: &str, args: &Value) -> Result<PendingStart> {
+pub fn prepare_start(
+    state: &AppState,
+    source: &str,
+    tool: &str,
+    args: &Value,
+) -> Result<PendingStart> {
     let id = random_id();
-    let description = match tool {
-        "use_action" => crate::agent::tools::label(tool, args),
+    let meta = crate::agent::tools::metadata(state, tool, args);
+    let mut description = match tool {
+        "shell" => meta.label,
         "multi_tool_use_parallel" => format!(
             "Parallel tool call ({} calls)",
             args.get("calls")
@@ -182,7 +199,9 @@ pub fn prepare_start(source: &str, tool: &str, args: &Value) -> Result<PendingSt
         _ => tool.to_string(),
     };
     if description.chars().count() > 120 {
-        bail!("Tool description must be 120 characters or fewer");
+        let mut truncated: String = description.chars().take(119).collect();
+        truncated.push('…');
+        description = truncated;
     }
     Ok(PendingStart {
         id,
@@ -191,9 +210,16 @@ pub fn prepare_start(source: &str, tool: &str, args: &Value) -> Result<PendingSt
         description,
         started_at: now(),
         args_json: serde_json::to_string(args)?,
+        plugin_id: meta.plugin_id,
+        action: meta.action,
+        mutative: meta.mutative,
         metadata: call_metadata(tool, args),
-        command: args.get("cmd").and_then(Value::as_str).map(str::to_string),
+        command: args
+            .get("command")
+            .and_then(Value::as_str)
+            .map(str::to_string),
         cwd: args.get("cwd").and_then(Value::as_str).map(str::to_string),
+        parent: None,
     })
 }
 
@@ -201,7 +227,7 @@ fn call_metadata(tool: &str, args: &Value) -> Option<String> {
     let path = match tool {
         "edit_files" => first_item_field(args, "edits", "path"),
         "read_files" | "write_files" => first_item_field(args, "files", "path"),
-        "delete" | "mkdir" => first_item(args, "paths").and_then(Value::as_str),
+        "delete" => first_item(args, "paths").and_then(Value::as_str),
         _ => args.get("path").and_then(Value::as_str),
     };
     let path = path.and_then(|value| {
@@ -215,20 +241,9 @@ fn call_metadata(tool: &str, args: &Value) -> Option<String> {
     match tool {
         "read_files" | "write_files" => batch_metadata(args, "files", "files", path),
         "edit_files" => batch_metadata(args, "edits", "edits", path),
-        "get_file_tree" | "delete" | "mkdir" => path,
+        "get_file_tree" | "delete" => path,
         "search_files" => string_field(args, "query"),
         "search_file_contents" => string_field(args, "regex"),
-        "search_actions" => {
-            let joined = args
-                .get("keywords")?
-                .as_array()?
-                .iter()
-                .filter_map(Value::as_str)
-                .collect::<Vec<_>>()
-                .join(", ");
-            (!joined.is_empty()).then_some(joined)
-        }
-        "use_action" => string_field(args, "action"),
         "check_job" | "cancel_job" => string_field(args, "job"),
         "use_skills" => batch_metadata(
             args,
@@ -291,25 +306,101 @@ pub struct ConnectionClient {
 pub struct ConnectionClients {
     pub clients: Vec<ConnectionClient>,
 }
+/// A bounded reconstruction of the foreground episodes for one visible
+/// thread. This replaces persisted counters, gap samples, and reset logic.
+/// The longest a Working badge can last after a thread's last activity: the
+/// foreground ceiling, which exceeds the largest grace window (180 s).
+const WORKING_HORIZON_MS: i64 = 15 * 60_000;
+
+fn working_remaining(
+    db: &Connection,
+    thread: i64,
+    last_activity_at: i64,
+    as_of: i64,
+) -> Result<Option<i64>> {
+    // Every deadline falls within WORKING_HORIZON_MS of the thread's last activity.
+    if as_of.saturating_sub(last_activity_at) > WORKING_HORIZON_MS {
+        return Ok(None);
+    }
+    const EPISODE_BREAK_MS: i64 = 5 * 60_000;
+    const MAX_FOREGROUND_MS: i64 = WORKING_HORIZON_MS;
+    const FALLBACK_MS: i64 = 60_000;
+    #[derive(Clone)]
+    struct Interval {
+        started: i64,
+        ended: Option<i64>,
+        ordinary: bool,
+    }
+    let mut calls: Vec<Interval> = db
+        .prepare(
+            "SELECT c.started_at, COALESCE(c.detached_at,c.finished_at),
+                    c.tool!='start_thread'
+             FROM calls c
+             WHERE c.thread_id=?1 AND
+               (c.status!='running' OR c.boot_id=
+                 (SELECT value FROM meta WHERE key='current_boot'))
+               AND (c.status='running' OR
+                    COALESCE(c.detached_at,c.finished_at) IS NOT NULL)
+             ORDER BY c.started_at DESC,c.id DESC LIMIT 96",
+        )?
+        .query_map([thread], |r| {
+            Ok(Interval {
+                started: r.get(0)?,
+                ended: r.get(1)?,
+                ordinary: r.get(2)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    calls.reverse();
+    let mut last: Option<Interval> = None;
+    let mut gaps = Vec::<i64>::new();
+    for call in calls {
+        // Old-boot and incomplete rows have no trustworthy foreground end.
+        if let Some(previous) = &mut last {
+            if previous.ended.is_none() || call.started <= previous.ended.unwrap_or(i64::MAX) {
+                previous.started = previous.started.max(call.started);
+                previous.ordinary |= call.ordinary;
+                previous.ended = match (previous.ended, call.ended) {
+                    (None, _) | (_, None) => None,
+                    (Some(a), Some(b)) => Some(a.max(b)),
+                };
+                continue;
+            }
+            let gap = call.started - previous.ended.unwrap_or(call.started);
+            if gap > EPISODE_BREAK_MS {
+                gaps.clear();
+            } else if previous.ordinary && call.ordinary && gap > 0 {
+                gaps.push(gap);
+                if gaps.len() > 12 {
+                    gaps.remove(0);
+                }
+            }
+        }
+        last = Some(call);
+    }
+    let Some(last) = last else {
+        return Ok(None);
+    };
+    let grace = if gaps.len() < 3 {
+        FALLBACK_MS
+    } else {
+        gaps.sort_unstable();
+        let p75 = gaps[(gaps.len() * 3).div_ceil(4) - 1];
+        (p75 * 3 / 2).clamp(45_000, 180_000)
+    };
+    let deadline = last
+        .ended
+        .map(|end| end.saturating_add(grace))
+        .unwrap_or_else(|| last.started.saturating_add(MAX_FOREGROUND_MS));
+    let remaining = deadline.saturating_sub(as_of);
+    Ok((remaining > 0).then_some(remaining))
+}
+
 fn thread_summary(
     t: crate::store::connections::ThreadHeader,
     client: &str,
-    as_of: Option<i64>,
+    working_remaining_ms: Option<i64>,
 ) -> ThreadSummary {
-    // Only the active Connections list requests inferred activity. Everything
-    // here comes from observed, persisted call boundaries; no history scan.
-    const MAX_FOREGROUND_MS: i64 = 15 * 60_000;
-    let working_remaining_ms = as_of.and_then(|now| {
-        let deadline = if t.foreground_count > 0 {
-            t.last_foreground_started_at?
-                .saturating_add(MAX_FOREGROUND_MS)
-        } else {
-            t.last_foreground_end_at?
-                .saturating_add(t.foreground_grace_ms)
-        };
-        let remaining = deadline.saturating_sub(now);
-        (remaining > 0).then_some(remaining)
-    });
     ThreadSummary {
         id: t.public_id,
         cursor_id: t.id.to_string(),
@@ -322,6 +413,21 @@ fn thread_summary(
         working_remaining_ms,
         error_count: t.error_count as usize,
     }
+}
+/// The list row for one thread, exactly as `list_all_threads` builds it. It
+/// answers a change feed's question about a single thread; `None` means the
+/// thread is gone. Reads on the caller's connection, so it joins their
+/// transaction.
+pub(crate) fn thread_summary_by_public_id(
+    db: &Connection,
+    id: &str,
+    as_of: i64,
+) -> Result<Option<ThreadSummary>> {
+    let Some((thread, client)) = crate::store::connections::thread_by_public_id(db, id)? else {
+        return Ok(None);
+    };
+    let remaining = working_remaining(db, thread.id, thread.last_activity_at, as_of)?;
+    Ok(Some(thread_summary(thread, &client, remaining)))
 }
 pub fn list_connection_clients(state: &AppState, query: &str) -> Result<ConnectionClients> {
     let search = crate::store::connections::ThreadSearch::new(query);
@@ -366,8 +472,12 @@ pub fn list_all_threads(
         Ok(ThreadsPage {
             threads: threads
                 .into_iter()
-                .map(|(thread, client)| thread_summary(thread, &client, Some(as_of)))
-                .collect(),
+                .map(|(thread, client)| {
+                    let remaining =
+                        working_remaining(db, thread.id, thread.last_activity_at, as_of)?;
+                    Ok(thread_summary(thread, &client, remaining))
+                })
+                .collect::<Result<Vec<_>>>()?,
             total: total as usize,
         })
     })
@@ -455,6 +565,8 @@ pub fn list_calls(
                     source: c.source,
                     tool: c.tool,
                     description: c.description,
+                    plugin_id: c.plugin_id,
+                    action: c.action,
                     status: c.status,
                     started_at: timestamp(c.started_at),
                     finished_at: c.finished_at.map(timestamp),
@@ -476,6 +588,19 @@ pub struct ThreadInfo {
     pub title: String,
     pub client: String,
 }
+/// Threads belong to one connection (MCP client), not to all callers.
+pub(crate) fn same_connection(state: &AppState, left: &str, right: &str) -> Result<bool> {
+    store_read!(state, [left, right], |db| {
+        Ok(db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM threads a JOIN threads b \
+             ON a.connection_id=b.connection_id \
+             WHERE a.public_id=?1 AND b.public_id=?2)",
+            params![left, right],
+            |r| r.get(0),
+        )?)
+    })
+}
+
 pub fn thread_info(state: &AppState, id: &str) -> Result<Option<ThreadInfo>> {
     store_read!(state, [id], |db| {
         let sql = concat!(
@@ -498,25 +623,31 @@ pub fn thread_info(state: &AppState, id: &str) -> Result<Option<ThreadInfo>> {
 pub fn entry(state: &AppState, id: &str) -> Result<Option<ThreadCall>> {
     store_read!(state, [id], |db| {
         let sql = concat!(
-            "SELECT c.id, t.public_id, c.source, c.tool, c.description, c.status, ",
+            "SELECT c.public_id, t.public_id, c.source, c.tool, c.label, ",
+            "CASE WHEN c.status='running' AND c.boot_id IS NOT ",
+            "(SELECT value FROM meta WHERE key='current_boot') ",
+            "THEN 'interrupted' ELSE c.status END, ",
             "c.started_at, c.finished_at, c.duration_ms, ",
-            "p.args_json, p.result_json, c.command, c.cwd, c.metadata, c.error ",
-            "FROM thread_calls c ",
+            "p.args_json, p.result_json, c.command, c.cwd, c.metadata, c.error, ",
+            "c.plugin_id, c.action ",
+            "FROM calls c ",
             "JOIN threads t ON t.id = c.thread_id ",
             "LEFT JOIN payloads p ON p.id = c.payload_id ",
-            "WHERE c.id = ?1",
+            "WHERE c.public_id = ?1",
         );
         let row = db
             .query_row(sql, [id], |r| {
-                let id: i64 = r.get(0)?;
+                let id: String = r.get(0)?;
                 let finished: Option<i64> = r.get(7)?;
                 let args: Option<String> = r.get(9)?;
                 Ok(ThreadCall {
-                    id: id.to_string(),
+                    id,
                     thread_id: r.get(1)?,
                     source: r.get(2)?,
                     tool: r.get(3)?,
                     description: r.get(4)?,
+                    plugin_id: r.get(15)?,
+                    action: r.get(16)?,
                     status: r.get(5)?,
                     started_at: timestamp(r.get(6)?),
                     finished_at: finished.map(timestamp),
@@ -526,7 +657,10 @@ pub fn entry(state: &AppState, id: &str) -> Result<Option<ThreadCall>> {
                     command: r.get(11)?,
                     cwd: r.get(12)?,
                     metadata: r.get(13)?,
-                    error: r.get(14)?,
+                    error: r.get::<_, Option<String>>(14)?.or_else(|| {
+                        (r.get::<_, String>(5).ok().as_deref() == Some("interrupted"))
+                            .then(|| crate::conversations::OUTCOME_UNKNOWN.into())
+                    }),
                 })
             })
             .optional()?;
@@ -552,15 +686,22 @@ pub fn delete_all_threads(state: &AppState) -> Result<usize> {
 
 pub fn delete_thread(state: &AppState, id: &str) -> Result<()> {
     state.jobs.delete_thread(id);
+    state
+        .shell
+        .cancel_owner(&crate::jobs::JobOwner::Thread(id.to_string()));
     store_write!(state, [id], |db| {
         let (thread, rev): (i64, i64) =
             db.query_row("SELECT id,rev FROM threads WHERE public_id=?1", [id], |r| {
                 Ok((r.get(0)?, r.get(1)?))
             })?;
-        db.execute("DELETE FROM threads WHERE id=?1", [thread])?;
         crate::store::changes::append(db, "thread", thread, rev + 1, true, now())?;
+        db.execute("DELETE FROM threads WHERE id=?1", [thread])?;
         Ok(())
-    })
+    })?;
+    state.emit_thread_activity(id);
+    // Browser viewer leases for this thread end immediately.
+    state.browser.remove_scope(&format!("thread:{id}"));
+    Ok(())
 }
 pub fn create_thread(state: &AppState, title: &str, client: &str) -> Result<String> {
     let title = title.trim();
@@ -585,6 +726,7 @@ pub fn create_thread(state: &AppState, title: &str, client: &str) -> Result<Stri
         crate::store::changes::append(db, "thread", thread, 1, false, now())?;
         Ok(())
     })?;
+    state.emit_thread_activity(&id);
     Ok(id)
 }
 fn validate_thread_field(value: &str, field: &str) -> Result<()> {
@@ -611,6 +753,7 @@ fn thread_change(db: &rusqlite::Transaction<'_>, thread: i64) -> Result<()> {
 }
 pub fn insert_start(state: &AppState, thread_id: &str, pending: &PendingStart) -> Result<()> {
     let p = pending.clone();
+    let boot_id = state.boot_id.to_string();
     store_write!(state, [thread_id], |db| {
         let thread_row: i64 = db
             .query_row(
@@ -623,9 +766,9 @@ pub fn insert_start(state: &AppState, thread_id: &str, pending: &PendingStart) -
         db.execute("INSERT INTO payloads(args_json) VALUES (?1)", [p.args_json])?;
         let payload = db.last_insert_rowid();
         let insert_call_sql = concat!(
-            "INSERT INTO thread_calls(id, thread_id, source, tool, description, status, ",
-            "started_at, payload_id, command, cwd, metadata) ",
-            "VALUES (?1, ?2, ?3, ?4, ?5, 'running', ?6, ?7, ?8, ?9, ?10)",
+            "INSERT INTO calls(public_id,thread_id,source,tool,plugin_id,action,label,mutative,status, ",
+            "started_at,payload_id,command,cwd,metadata,boot_id,parent_public_id) ",
+            "VALUES (?1,?2,?3,?4,?14,?15,?5,?12,'running',?6,?7,?8,?9,?10,?11,?13)",
         );
         db.execute(
             insert_call_sql,
@@ -639,23 +782,73 @@ pub fn insert_start(state: &AppState, thread_id: &str, pending: &PendingStart) -
                 payload,
                 p.command,
                 p.cwd,
-                p.metadata
+                p.metadata,
+                boot_id,
+                p.mutative,
+                p.parent,
+                p.plugin_id,
+                p.action,
             ],
         )?;
-        crate::store::activity::started(db, thread_row, &p.tool, p.started_at)?;
         thread_change(db, thread_row)?;
         Ok(())
     })
 }
-pub(crate) fn finish(
+
+/// Stamps `plugin_id` and `action` on a `shell` call row when `/internal/action`
+/// runs inside it (covering pipelines like `squire action … | jq .`), then bumps
+/// the owning thread or conversation revision and notifies live UI listeners.
+pub(crate) fn record_shell_action(
     state: &AppState,
-    id: &str,
-    result: Value,
-    slots: &[crate::tools::AttachmentSlot],
-) -> Result<PreparedResult> {
-    finish_with_slots(state, id, result, slots)
+    call_id: &str,
+    plugin_id: &str,
+    action_id: &str,
+) -> Result<()> {
+    let owner = store_write!(state, [call_id, plugin_id, action_id], |db| {
+        let changed = db.execute(
+            "UPDATE calls \
+             SET plugin_id = ?2, action = ?3 \
+             WHERE public_id = ?1 AND tool = 'shell' AND plugin_id IS NULL",
+            params![call_id, plugin_id, action_id],
+        )?;
+        if changed == 0 {
+            return Ok(None);
+        }
+        let (thread_row, conversation_id): (Option<i64>, Option<i64>) = db
+            .query_row(
+                "SELECT thread_id, conversation_id FROM calls WHERE public_id = ?1",
+                [call_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?
+            .unwrap_or((None, None));
+        if let Some(tid) = thread_row {
+            thread_change(db, tid)?;
+            let public_id: Option<String> = db
+                .query_row("SELECT public_id FROM threads WHERE id = ?1", [tid], |r| {
+                    r.get(0)
+                })
+                .optional()?;
+            return Ok(public_id.map(crate::jobs::JobOwner::Thread));
+        }
+        if let Some(cid) = conversation_id {
+            let cid = cid.to_string();
+            crate::conversations::touch(db, &cid)?;
+            return Ok(Some(crate::jobs::JobOwner::Conversation(cid)));
+        }
+        Ok(None)
+    })?;
+    if let Some(owner) = owner {
+        owner.emit(state);
+        // A live conversation needs the row itself, or the running step keeps the generic mark
+        // from its command text until the call finishes.
+        if let crate::jobs::JobOwner::Conversation(id) = &owner {
+            crate::conversations::events::tool_updated(state, id, call_id);
+        }
+    }
+    Ok(())
 }
-pub(crate) fn finish_with_slots(
+pub(crate) fn finish(
     state: &AppState,
     id: &str,
     result: Value,
@@ -671,10 +864,10 @@ pub(crate) fn finish_prepared(
 ) -> Result<PreparedResult> {
     let blobs = state.store.blobs.clone();
     store_write!(state, [id], |db| {
-        let (thread, payload, promoted): (i64, i64, Option<i64>) = db.query_row(
-            "SELECT thread_id,payload_id,promoted_at FROM thread_calls WHERE id=?1",
+        let (thread, payload): (i64, i64) = db.query_row(
+            "SELECT thread_id,payload_id FROM calls WHERE public_id=?1",
             [id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         persist_result(db, &blobs, payload, &mut prepared)?;
         let error = result_error(&prepared.result);
@@ -684,32 +877,13 @@ pub(crate) fn finish_prepared(
             "completed"
         };
         let update_sql = concat!(
-            "UPDATE thread_calls ",
+            "UPDATE calls ",
             "SET status = ?2, error = ?3, finished_at = ?4, ",
             "duration_ms = MAX(0, ?4 - started_at) ",
-            "WHERE id = ?1",
+            "WHERE public_id = ?1",
         );
         let finished_at = now();
         db.execute(update_sql, params![id, status, error, finished_at])?;
-        if promoted.is_none() {
-            crate::store::activity::ended(db, thread, finished_at)?;
-        }
-        if let Some(old) = db
-            .query_row(
-                "SELECT payload_id FROM jobs WHERE public_id=?1 AND thread_id=?2",
-                params![id, thread],
-                |r| r.get::<_, Option<i64>>(0),
-            )
-            .optional()?
-            .flatten()
-        {
-            let copy = crate::store::blobs::copy_payload(db, payload)?;
-            db.execute(
-                "UPDATE jobs SET payload_id=?2,state=?3,finished_at=?4 WHERE public_id=?1",
-                params![id, copy, status, now()],
-            )?;
-            db.execute("DELETE FROM payloads WHERE id=?1", [old])?;
-        }
         thread_change(db, thread)?;
         Ok(prepared)
     })
@@ -898,7 +1072,8 @@ fn snapshot_attachments(
         );
     }
     let roots = roots::snapshot(state)?;
-    let cache = state.config.storage.attachments_dir();
+    let raw_cache = state.config.storage.attachments_dir();
+    let cache = dunce::canonicalize(&raw_cache).unwrap_or(raw_cache);
     let mut total = 0;
     let mut prepared = vec![];
     for (idx, a) in attachments.iter().enumerate() {
@@ -911,12 +1086,20 @@ fn snapshot_attachments(
             data.clone()
         } else {
             let path =
-                fs::canonicalize(a["path"].as_str().context("Attachment path is required")?)?;
-            let staging = slot.staging.as_ref().and_then(|p| fs::canonicalize(p).ok());
+                dunce::canonicalize(a["path"].as_str().context("Attachment path is required")?)?;
+            let staging = slot
+                .staging
+                .as_ref()
+                .and_then(|p| dunce::canonicalize(p).ok());
             anyhow::ensure!(
-                roots.visible().iter().any(|r| path.starts_with(r))
-                    || path.starts_with(&cache)
-                    || staging.is_some_and(|s| path.starts_with(s)),
+                roots
+                    .visible()
+                    .iter()
+                    .any(|r| util::path_starts_with(&path, r))
+                    || util::path_starts_with(&path, &cache)
+                    || staging
+                        .as_ref()
+                        .is_some_and(|s| util::path_starts_with(&path, s)),
                 "Attachment is outside enabled roots, attachment cache and invocation staging"
             );
             let file = fs::File::open(&path)?;
@@ -986,8 +1169,8 @@ pub fn attachment(state: &AppState, id: &str, index: usize) -> Result<(Attachmen
         let sql = concat!(
             "SELECT a.mime_type, a.blob_hash ",
             "FROM result_attachments a ",
-            "JOIN thread_calls c ON c.payload_id = a.payload_id ",
-            "WHERE c.id = ?1 AND a.idx = ?2",
+            "JOIN calls c ON c.payload_id = a.payload_id ",
+            "WHERE c.public_id = ?1 AND a.idx = ?2",
         );
         let index = index as i64;
         let (mime, hash): (String, String) =
@@ -1005,8 +1188,8 @@ pub fn attachments(state: &AppState, id: &str) -> Result<Vec<AttachmentRecord>> 
         let sql = concat!(
             "SELECT a.mime_type, a.bytes ",
             "FROM result_attachments a ",
-            "JOIN thread_calls c ON c.payload_id = a.payload_id ",
-            "WHERE c.id = ?1 ",
+            "JOIN calls c ON c.payload_id = a.payload_id ",
+            "WHERE c.public_id = ?1 ",
             "ORDER BY a.idx",
         );
         let rows = db
@@ -1023,104 +1206,68 @@ pub fn attachments(state: &AppState, id: &str) -> Result<Vec<AttachmentRecord>> 
         Ok(rows)
     })
 }
-pub fn interrupt_running(state: &AppState) -> Result<()> {
-    store_write!(state, [], |db| {
-        let calls = db
-            .prepare("SELECT id,payload_id FROM thread_calls WHERE status='running'")?
-            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        for (id, payload) in calls {
-            let result = error_result(format!(
-                "Job {id} was interrupted because Squire restarted."
-            ));
-            db.execute(
-                "UPDATE payloads SET result_json=?2,model_text=?3 WHERE id=?1",
-                params![
-                    payload,
-                    serde_json::to_string(&result)?,
-                    crate::agent::tools::render_for_model(&result)
-                ],
-            )?;
-            let update_sql = concat!(
-                "UPDATE thread_calls ",
-                "SET status = 'interrupted', error = ?2, ",
-                "finished_at = ?3, ",
-                "duration_ms = MAX(0, ?3 - started_at) ",
-                "WHERE id = ?1 ",
-                "RETURNING thread_id",
-            );
-            let thread: i64 =
-                db.query_row(update_sql, params![id, result_error(&result), now()], |r| {
-                    r.get(0)
-                })?;
-            thread_change(db, thread)?;
-        }
-        // Interrupted calls have no trustworthy foreground end timestamp.
-        db.execute(
-            "UPDATE threads SET foreground_count=0,
-                    last_foreground_started_at=NULL, last_foreground_end_at=NULL,
-                    current_batch_has_ordinary=0, last_batch_had_ordinary=0
-             WHERE foreground_count>0",
-            [],
-        )?;
-        Ok(())
-    })
-}
 pub(crate) fn mark_job(state: &AppState, id: &str) -> Result<()> {
     store_write!(state, [id], |db| {
-        let select_sql = concat!(
-            "SELECT thread_id, payload_id, COALESCE(action, tool), started_at ",
-            "FROM thread_calls ",
-            "WHERE id = ?1",
-        );
-        let (thread, payload, action, started): (i64, i64, String, i64) =
-            db.query_row(select_sql, [id], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-            })?;
-        let payload = crate::store::blobs::copy_payload(db, payload)?;
-        let insert_sql = concat!(
-            "INSERT INTO jobs(public_id, thread_id, action, state, started_at, payload_id) ",
-            "VALUES (?1, ?2, ?3, 'running', ?4, ?5)",
-        );
-        db.execute(insert_sql, params![id, thread, action, started, payload])?;
-        let promoted_at = now();
-        db.execute(
-            "UPDATE thread_calls SET promoted_at=?2 WHERE id=?1",
-            params![id, promoted_at],
+        let (thread,): (i64,) = db.query_row(
+            "UPDATE calls SET detached_at=?2
+             WHERE public_id=?1 AND thread_id IS NOT NULL AND detached_at IS NULL
+             RETURNING thread_id",
+            params![id, now()],
+            |r| Ok((r.get(0)?,)),
         )?;
-        crate::store::activity::ended(db, thread, promoted_at)?;
+        thread_change(db, thread)?;
         Ok(())
     })
 }
 pub(crate) fn mark_job_cancelled(state: &AppState, id: &str) -> Result<()> {
     store_write!(state, [id], |db| {
-        db.execute("UPDATE jobs SET state='cancelled' WHERE public_id=?1", [id])?;
+        db.execute(
+            "UPDATE calls SET status='cancelled' WHERE public_id=?1 AND detached_at IS NOT NULL",
+            [id],
+        )?;
         Ok(())
     })
 }
-pub(crate) fn job_cancelled(state: &AppState, id: &str) -> Result<Option<bool>> {
-    store_read!(state, [id], |db| {
+/// Return job state only to threads belonging to the owning MCP client.
+pub(crate) fn job_cancelled(
+    state: &AppState,
+    id: &str,
+    caller_thread: &str,
+) -> Result<Option<bool>> {
+    store_read!(state, [id, caller_thread], |db| {
         Ok(db
             .query_row(
-                "SELECT state='cancelled' FROM jobs WHERE public_id=?1",
-                [id],
+                "SELECT j.status='cancelled' FROM calls j \
+                 JOIN threads owner ON owner.id=j.thread_id \
+                 JOIN threads caller ON caller.connection_id=owner.connection_id \
+                 WHERE j.public_id=?1 AND caller.public_id=?2 AND j.detached_at IS NOT NULL",
+                params![id, caller_thread],
                 |r| r.get(0),
             )
             .optional()?)
     })
 }
 
-pub(crate) fn recorded_job(state: &AppState, id: &str) -> Result<crate::tools::ProducedResult> {
+pub(crate) fn recorded_job(
+    state: &AppState,
+    id: &str,
+    caller_thread: &str,
+) -> Result<crate::tools::ProducedResult> {
     let blobs = state.store.blobs.clone();
-    store_read!(state, [id], |db| {
+    store_read!(state, [id, caller_thread], |db| {
         let sql = concat!(
-            "SELECT j.payload_id, p.result_json ",
-            "FROM jobs j ",
+            "SELECT j.payload_id, p.result_json, j.status='running' AND ",
+            "j.boot_id IS NOT (SELECT value FROM meta WHERE key='current_boot') ",
+            "FROM calls j ",
             "JOIN payloads p ON p.id = j.payload_id ",
-            "WHERE j.public_id = ?1 AND j.thread_id IS NOT NULL",
+            "JOIN threads owner ON owner.id = j.thread_id ",
+            "JOIN threads caller ON caller.connection_id = owner.connection_id ",
+            "WHERE j.public_id = ?1 AND caller.public_id = ?2 AND j.detached_at IS NOT NULL",
         );
-        let (payload, json): (i64, Option<String>) = db
-            .query_row(sql, [id], |r| Ok((r.get(0)?, r.get(1)?)))
+        let (payload, json, stale): (i64, Option<String>, bool) = db
+            .query_row(sql, params![id, caller_thread], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
             .optional()?
             .with_context(|| format!("No job {id}."))?;
         let hashes = db
@@ -1128,7 +1275,11 @@ pub(crate) fn recorded_job(state: &AppState, id: &str) -> Result<crate::tools::P
             .query_map([payload], |r| r.get::<_, String>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(crate::tools::ProducedResult {
-            result: serde_json::from_str(&json.context("Job has no recorded result")?)?,
+            result: if stale {
+                error_result(crate::conversations::OUTCOME_UNKNOWN)
+            } else {
+                serde_json::from_str(&json.context("Job has no recorded result")?)?
+            },
             attachments: hashes
                 .into_iter()
                 .map(|hash| {
@@ -1138,7 +1289,123 @@ pub(crate) fn recorded_job(state: &AppState, id: &str) -> Result<crate::tools::P
                     })
                 })
                 .collect::<Result<_>>()?,
-            recorded: false,
         })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plugins::test_fixtures::gmail_catalog;
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn store_records_shell_command_cwd_and_standalone_plugin_action_metadata() {
+        let (_dir, state) = crate::state::test_state();
+        *state.plugin_catalog.write().unwrap() = Some(Arc::new(gmail_catalog()));
+
+        let thread = create_thread(&state, "Shell test", "test-client").unwrap();
+
+        let standalone_id = start(
+            &state,
+            &thread,
+            "mcp",
+            "shell",
+            &json!({
+                "command": "squire action gmail.search_messages '{\"query\":\"hi\"}'",
+                "summary": "Search Gmail messages",
+                "cwd": "/tmp"
+            }),
+        )
+        .unwrap();
+
+        let chained_id = start(
+            &state,
+            &thread,
+            "mcp",
+            "shell",
+            &json!({
+                "command": "squire action gmail.search_messages '{}' | jq .",
+                "summary": "Running Gmail filter pipeline",
+                "cwd": "/tmp"
+            }),
+        )
+        .unwrap();
+
+        let read_row = |id: &str| -> (
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            bool,
+            Option<String>,
+        ) {
+            let id = id.to_string();
+            state
+                .store
+                .read_blocking(move |db| {
+                    Ok(db.query_row(
+                        "SELECT command, cwd, plugin_id, action, mutative, metadata FROM calls WHERE public_id = ?1",
+                        [id],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+                    )?)
+                })
+                .unwrap()
+        };
+
+        let (cmd, cwd, plug, act, mutative, meta) = read_row(&standalone_id);
+        assert_eq!(
+            cmd.as_deref(),
+            Some("squire action gmail.search_messages '{\"query\":\"hi\"}'")
+        );
+        assert_eq!(cwd.as_deref(), Some("/tmp"));
+        assert_eq!(plug.as_deref(), Some("gmail"));
+        assert_eq!(act.as_deref(), Some("gmail.search_messages"));
+        assert!(!mutative);
+        assert!(meta.is_none());
+
+        // Thread header & entry endpoints expose real `plugin_id` and `action` columns.
+        let page = list_calls(&state, &thread, 10, None).unwrap();
+        let header = page.entries.iter().find(|e| e.id == standalone_id).unwrap();
+        assert_eq!(header.plugin_id.as_deref(), Some("gmail"));
+        assert_eq!(header.action.as_deref(), Some("gmail.search_messages"));
+        let detail = entry(&state, &standalone_id).unwrap().unwrap();
+        assert_eq!(detail.plugin_id.as_deref(), Some("gmail"));
+        assert_eq!(detail.action.as_deref(), Some("gmail.search_messages"));
+
+        let (cmd2, cwd2, plug2, act2, mutative2, meta2) = read_row(&chained_id);
+        assert_eq!(
+            cmd2.as_deref(),
+            Some("squire action gmail.search_messages '{}' | jq .")
+        );
+        assert_eq!(cwd2.as_deref(), Some("/tmp"));
+        assert!(plug2.is_none());
+        assert!(act2.is_none());
+        assert!(mutative2);
+        assert!(meta2.is_none());
+
+        // Bridge stamps plugin_id/action on piped shell calls without rewriting
+        // summaries (even ones starting with "Running "), and emits a live event.
+        let mut events = state.desktop_events.subscribe();
+        record_shell_action(&state, &chained_id, "gmail", "gmail.search_messages").unwrap();
+        let event = events.try_recv().unwrap();
+        assert!(event.contains(&thread));
+        let piped_detail = entry(&state, &chained_id).unwrap().unwrap();
+        assert_eq!(piped_detail.plugin_id.as_deref(), Some("gmail"));
+        assert_eq!(
+            piped_detail.action.as_deref(),
+            Some("gmail.search_messages")
+        );
+        assert_eq!(piped_detail.description, "Running Gmail filter pipeline");
+
+        // Explicit summary is preserved as the call label.
+        let described = prepare_start(
+            &state,
+            "internal",
+            "shell",
+            &json!({ "command": "cargo test", "summary": "Run test suite" }),
+        )
+        .unwrap();
+        assert_eq!(described.description, "Run test suite");
+    }
 }

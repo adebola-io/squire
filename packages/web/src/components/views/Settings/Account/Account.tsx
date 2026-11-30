@@ -1,6 +1,8 @@
 import { Cell, If } from "retend";
 import { FadeSwitch } from "squire-ui";
 
+import { ErrorToast } from "@/components/ui/ErrorToast";
+
 import { PhaseView } from "./PhaseView";
 import { useAccount, type AccountPhase } from "./useAccount";
 
@@ -49,7 +51,7 @@ export function Account() {
     <section class={classes.page}>
       <div class={classes.content}>
         <h1 class={classes.title}>Account</h1>
-        <p class={classes.srOnly} aria-live="polite">
+        <p aria-live="polite" class={classes.srOnly}>
           {announcement}
         </p>
         <div class={classes.identity}>
@@ -62,19 +64,15 @@ export function Account() {
               />
             ),
             false: () => (
-              <p class={classes.checking} role="status" aria-busy="true">
+              <p role="status" aria-busy="true" class={classes.checking}>
                 Checking account…
               </p>
             ),
           })}
         </div>
-        {If(visibleFailure, (message) => (
-          <p class={classes.notice} data-tone="error" role="alert">
-            {message}
-          </p>
-        ))}
+        <ErrorToast error={visibleFailure} />
         {If(warning, (message) => (
-          <p class={classes.notice} role="status">
+          <p role="status" class={classes.notice}>
             {message}
           </p>
         ))}

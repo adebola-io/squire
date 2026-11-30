@@ -128,6 +128,20 @@ pub(super) fn insert_attachments(
     }
     Ok(())
 }
+pub(super) fn attachment_from_row(r: &Row, offset: usize) -> rusqlite::Result<MessageAttachment> {
+    let index: i64 = r.get(offset)?;
+    let bytes: i64 = r.get(offset + 3)?;
+    Ok(MessageAttachment {
+        index: index as usize,
+        mime_type: r.get(offset + 1)?,
+        name: r.get(offset + 2)?,
+        bytes: bytes as usize,
+        width: r.get(offset + 4)?,
+        height: r.get(offset + 5)?,
+        hash: r.get(offset + 6)?,
+    })
+}
+
 pub(super) fn attachments(
     db: &Connection,
     id: &str,
@@ -142,19 +156,7 @@ pub(super) fn attachments(
     );
     let rows = db
         .prepare(&sql)?
-        .query_map([id], |r| {
-            let index: i64 = r.get(0)?;
-            let bytes: i64 = r.get(3)?;
-            Ok(MessageAttachment {
-                index: index as usize,
-                mime_type: r.get(1)?,
-                name: r.get(2)?,
-                bytes: bytes as usize,
-                width: r.get(4)?,
-                height: r.get(5)?,
-                hash: r.get(6)?,
-            })
-        })?
+        .query_map([id], |r| attachment_from_row(r, 0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows)
 }
@@ -180,69 +182,111 @@ pub fn attachment(
         Ok((mime, std::fs::read(blobs.path(&hash)?)?))
     })
 }
+/// Maximum UTF-8 bytes read for a text-like attachment (100,000 Unicode chars
+/// is at most 400,000 bytes; +4 lets us detect truncation without loading multi-MB files).
+const MAX_TEXT_ATTACHMENT_READ_BYTES: u64 = 400_004;
+
+fn read_bounded(path: &std::path::Path, max_bytes: u64) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    let file = std::fs::File::open(path)?;
+    let mut buf = Vec::new();
+    file.take(max_bytes).read_to_end(&mut buf)?;
+    Ok(buf)
+}
+
 pub(super) fn context_parts(
     blobs: &crate::store::blobs::BlobStore,
     message: &StoredMessage,
     vision: bool,
+    inline_images: InlineImages,
+    image_ordinal: &mut usize,
+    image_cut: usize,
 ) -> Result<Vec<ContentPart>> {
     let mut parts = vec![];
     for a in &message.attachments {
         // Repairing a missing cache copy here is intentional: older messages
         // and manually deleted copies acquire usable paths without DB writes.
-        let path_note =
-            blobs.materialized_path_note(&a.hash, &a.name, &a.mime_type, a.bytes as u64);
-        let kind = if is_inline_image(&a.mime_type) {
-            "image"
-        } else {
-            "file"
+        // Sizing calls skip filesystem stats while keeping the same note length.
+        let path_note = match inline_images {
+            InlineImages::Load => {
+                blobs.materialized_path_note(&a.hash, &a.name, &a.mime_type, a.bytes as u64)
+            }
+            InlineImages::Placeholder => blobs.path_note(&a.hash, &a.name, &a.mime_type),
         };
+        let inline_image = is_inline_image(&a.mime_type);
+        let kind = if inline_image { "image" } else { "file" };
         let caption = format!(
             "[attached {kind}: {}, {}, {} bytes, id {}{}]",
             a.name, a.mime_type, a.bytes, a.hash, path_note
         );
-        let data = if (is_inline_image(&a.mime_type) && vision) || is_text_like(&a.mime_type) {
-            match blobs
-                .path(&a.hash)
-                .and_then(|path| Ok(std::fs::read(path)?))
-            {
-                Ok(data) => Some(data),
-                Err(error) => {
-                    tracing::warn!(%error, hash = %a.hash, "Could not read attachment blob");
-                    None
-                }
-            }
-        } else {
-            None
-        };
-        if is_inline_image(&a.mime_type) && vision {
-            parts.push(ContentPart::Text { text: caption });
-            if let Some(data) = data {
-                parts.push(ContentPart::Image {
-                    url: format!("data:{};base64,{}", a.mime_type, STANDARD.encode(data)),
+        if inline_image && vision {
+            let keep = *image_ordinal >= image_cut;
+            *image_ordinal += 1;
+            if !keep {
+                parts.push(ContentPart::Text {
+                    text: format!("{caption}; {OMITTED_IMAGE_NOTE}"),
                 });
+                continue;
             }
-        } else {
-            let text = if is_text_like(&a.mime_type) {
-                data.as_deref()
-                    .and_then(|data| std::str::from_utf8(data).ok())
-                    .map(|s| {
-                        let mut chars = s.chars();
-                        let mut excerpt: String = chars.by_ref().take(100_000).collect();
-                        if chars.next().is_some() {
-                            excerpt.push_str("\n[attachment truncated after 100,000 characters]");
-                        }
-                        excerpt
-                    })
-            } else {
-                None
-            };
-            parts.push(ContentPart::Text {
-                text: match text {
-                    Some(text) => format!("{caption}\n{text}"),
-                    None => format!("{}; contents not inlined", caption),
+            match inline_images {
+                InlineImages::Placeholder => {
+                    parts.push(ContentPart::Text { text: caption });
+                    parts.push(ContentPart::Image { url: String::new() });
+                }
+                InlineImages::Load => match blobs
+                    .path(&a.hash)
+                    .and_then(|path| Ok(std::fs::read(path)?))
+                {
+                    Ok(data) => {
+                        parts.push(ContentPart::Text { text: caption });
+                        parts.push(ContentPart::Image {
+                            url: format!("data:{};base64,{}", a.mime_type, STANDARD.encode(data)),
+                        });
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, hash = %a.hash, "Could not read attachment blob");
+                        parts.push(ContentPart::Text { text: caption });
+                    }
                 },
-            });
+            }
+            continue;
         }
+        let text = is_text_like(&a.mime_type)
+            .then(|| {
+                blobs
+                    .path(&a.hash)
+                    .and_then(|path| Ok(read_bounded(&path, MAX_TEXT_ATTACHMENT_READ_BYTES)?))
+                    .inspect_err(|error| {
+                        tracing::warn!(%error, hash = %a.hash, "Could not read attachment blob");
+                    })
+                    .ok()
+            })
+            .flatten()
+            .and_then(|bytes| {
+                // If the bounded read cut inside a multi-byte UTF-8 sequence,
+                // trim to the last valid UTF-8 boundary so we still inline cleanly.
+                let valid = match std::str::from_utf8(&bytes) {
+                    Ok(s) => Some(s),
+                    Err(err) if err.error_len().is_none() => {
+                        std::str::from_utf8(&bytes[..err.valid_up_to()]).ok()
+                    }
+                    Err(_) => None,
+                };
+                valid.map(|s| {
+                    let mut chars = s.chars();
+                    let mut excerpt: String = chars.by_ref().take(100_000).collect();
+                    if chars.next().is_some() || (a.bytes as u64) > MAX_TEXT_ATTACHMENT_READ_BYTES {
+                        excerpt.push_str("\n[attachment truncated after 100,000 characters]");
+                    }
+                    excerpt
+                })
+            });
+        parts.push(ContentPart::Text {
+            text: match text {
+                Some(text) => format!("{caption}\n{text}"),
+                None => format!("{}; contents not inlined", caption),
+            },
+        });
     }
     Ok(parts)
 }
@@ -267,15 +311,20 @@ pub fn search(
     limit: usize,
     after: Option<&ListCursor>,
 ) -> Result<Vec<Conversation>> {
-    let (at, id) = after
+    let (pinned, at, id) = after
         .map(|c| {
+            let pinned = match &c.pinned_at {
+                Some(ts) => chrono::DateTime::parse_from_rfc3339(ts)?.timestamp_millis(),
+                None => 0,
+            };
             Ok::<_, anyhow::Error>((
+                pinned,
                 chrono::DateTime::parse_from_rfc3339(&c.updated_at)?.timestamp_millis(),
                 c.id.parse::<i64>()?,
             ))
         })
         .transpose()?
-        .unwrap_or((i64::MAX, i64::MAX));
+        .unwrap_or((i64::MAX, i64::MAX, i64::MAX));
     let terms = query
         .split_whitespace()
         .take(32)
@@ -288,11 +337,11 @@ pub fn search(
         } else {
             concat!(
                 " AND c.id IN (",
-                "SELECT rowid FROM conversations_fts WHERE conversations_fts MATCH ?4 ",
+                "SELECT rowid FROM conversations_fts WHERE conversations_fts MATCH ?5 ",
                 "UNION ",
                 "SELECT m.conversation_id FROM messages_fts ",
                 "JOIN messages m ON m.id = messages_fts.rowid ",
-                "WHERE messages_fts MATCH ?4",
+                "WHERE messages_fts MATCH ?5",
                 ")",
             )
             .to_string()
@@ -301,15 +350,16 @@ pub fn search(
             "SELECT {CONVERSATION_COLUMNS} \
              FROM conversations c \
              LEFT JOIN provider_profiles p ON p.id = c.model_profile_id \
-             WHERE c.kind = 'chat' AND (c.updated_at, c.id) < (?1, ?2){filter} \
-             ORDER BY c.updated_at DESC, c.id DESC LIMIT ?3"
+             LEFT JOIN routines r ON r.id = c.routine_id \
+             WHERE c.kind = 'chat' AND (c.pinned_at, c.updated_at, c.id) < (?1, ?2, ?3){filter} \
+             ORDER BY c.pinned_at DESC, c.updated_at DESC, c.id DESC LIMIT ?4"
         );
         let mut stmt = db.prepare(&sql)?;
         let page_size = limit.clamp(1, 200) as i64;
         let mut rows = if terms.is_empty() {
-            stmt.query(params![at, id, page_size])?
+            stmt.query(params![pinned, at, id, page_size])?
         } else {
-            stmt.query(params![at, id, page_size, terms])?
+            stmt.query(params![pinned, at, id, page_size, terms])?
         };
         let mut result = vec![];
         while let Some(row) = rows.next()? {
@@ -341,6 +391,13 @@ pub fn search(
     })
 }
 pub(super) fn editability(db: &Connection, id: &str, messages: &mut [StoredMessage]) -> Result<()> {
+    // ACP agents keep their own history, so earlier turns cannot be rewritten.
+    if crate::acp::store::is_acp_conversation_in(db, id)? {
+        for m in messages {
+            m.editable = false;
+        }
+        return Ok(());
+    }
     // Any complete user message in the active epoch can be edited, even after actions that
     // changed files or data: editing rewrites the transcript, not what those actions did.
     let start: i64 = db.query_row(
@@ -355,6 +412,7 @@ pub(super) fn editability(db: &Connection, id: &str, messages: &mut [StoredMessa
     Ok(())
 }
 pub fn edit(state: &AppState, id: &str, mid: &str, text: &str) -> Result<StoredMessage> {
+    let boot_id = state.boot_id.to_string();
     store_write!(state, [id, mid, text], |db| {
         let c = get_conversation(db, id)?.ok_or(StoreError::NotFound)?;
         if c.execution_status == ExecutionStatus::Running {
@@ -383,12 +441,6 @@ pub fn edit(state: &AppState, id: &str, mid: &str, text: &str) -> Result<StoredM
             "UPDATE message_payloads SET parts_json=?2 WHERE message_id=?1",
             params![mid, text_parts(text)?],
         )?;
-        let latest_sql = concat!(
-            "SELECT seq FROM messages ",
-            "WHERE conversation_id = ?1 AND role = 'assistant' ",
-            "ORDER BY seq DESC LIMIT 1",
-        );
-        let _ = latest_sql;
         let update_sql = concat!(
             "UPDATE conversations ",
             "SET last_seq = ?2, ",
@@ -397,13 +449,13 @@ pub fn edit(state: &AppState, id: &str, mid: &str, text: &str) -> Result<StoredM
             "WHERE conversation_id = ?1 AND role = 'assistant' ",
             "ORDER BY seq DESC LIMIT 1), 0), ",
             "last_seen_seq = MIN(last_seen_seq, ?2), ",
-            "exec_status = 'running', exec_error = NULL, ",
+            "exec_status = 'running', exec_error = NULL, boot_id=?4, ",
             "exec_started_at = ?3, updated_at = ?3 ",
             "WHERE id = ?1",
         );
         let seq = m.seq;
         let stamped = now();
-        db.execute(update_sql, params![id, seq, stamped])?;
+        db.execute(update_sql, params![id, seq, stamped, boot_id])?;
         refresh_preview(db, id)?;
         touch(db, id)?;
         get_message(db, mid)
@@ -423,22 +475,49 @@ pub fn branch(state: &AppState, id: &str, mid: &str) -> Result<Conversation> {
             )
             .optional()?
             .ok_or(StoreError::NotFound)?;
+        // A branch copies the raw messages, so it takes the summaries above them too: the epoch
+        // holding the cut message, and the ones before it. Without them the branch would hold the
+        // whole conversation verbatim and have to summarize it again, which costs a second pass
+        // over messages the parent already summarized and fails outright once that history is
+        // larger than the model's window.
+        let inherited_start: i64 = db
+            .query_row(
+                "SELECT COALESCE(MAX(start_seq),1) FROM epochs WHERE conversation_id=?1 AND start_seq<=?2",
+                params![id, cut],
+                |r| r.get(0),
+            )?;
         let branch_sql = concat!(
             "INSERT INTO conversations(",
             "title, title_source, created_at, updated_at, prompt_id, ",
             "model_profile_id, model_id, parent_conversation_id, parent_seq, ",
-            "last_seq, last_assistant_seq, last_seen_seq",
+            "last_seq, last_assistant_seq, last_seen_seq, active_epoch_start_seq",
             ") SELECT title, title_source, ?2, ?2, prompt_id, ",
-            "model_profile_id, model_id, id, ?3, ?3, 0, ?3 ",
+            "model_profile_id, model_id, id, ?3, ?3, 0, ?3, ?4 ",
             "FROM conversations WHERE id = ?1",
         );
         let stamped = now();
-        db.execute(branch_sql, params![id, stamped, cut])?;
+        db.execute(branch_sql, params![id, stamped, cut, inherited_start])?;
         let branch = db.last_insert_rowid().to_string();
-        db.execute(
-            "INSERT INTO epochs(conversation_id,ordinal,start_seq,created_at) VALUES (?1,1,1,?2)",
-            params![branch, now()],
+        // Copy inherited epochs, keeping the branch's active epoch open even if
+        // the cut sits inside an older epoch that the parent later closed.
+        let copied_epochs = db.execute(
+            concat!(
+                "INSERT INTO epochs(",
+                "conversation_id, ordinal, start_seq, created_at, closed_at, summary, ",
+                "summary_model_call_id",
+                ") SELECT ?1, ordinal, start_seq, created_at, ",
+                "CASE WHEN start_seq = ?3 THEN NULL ELSE closed_at END, summary, ",
+                "summary_model_call_id ",
+                "FROM epochs WHERE conversation_id=?2 AND start_seq<=?3 ORDER BY ordinal",
+            ),
+            params![branch, id, inherited_start],
         )?;
+        if copied_epochs == 0 {
+            db.execute(
+                "INSERT INTO epochs(conversation_id,ordinal,start_seq,created_at) VALUES (?1,1,1,?2)",
+                params![branch, stamped],
+            )?;
+        }
         let old_messages = db
             .prepare("SELECT id FROM messages WHERE conversation_id=?1 AND seq<=?2 ORDER BY seq")?
             .query_map(params![id, cut], |r| id_column(r, 0))?
@@ -470,24 +549,32 @@ pub fn branch(state: &AppState, id: &str, mid: &str) -> Result<Conversation> {
             );
             db.execute(attachment_sql, params![old, new])?;
             let calls = db
-                .prepare(
-                    "SELECT id,payload_id FROM tool_calls WHERE message_id=?1 ORDER BY ordinal",
-                )?
+                .prepare("SELECT id,payload_id FROM calls WHERE message_id=?1 ORDER BY ordinal")?
                 .query_map([&old], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             for (call, payload) in calls {
                 let new_payload = crate::store::blobs::copy_payload(db, payload)?;
                 let call_sql = concat!(
-                    "INSERT INTO tool_calls(",
-                    "conversation_id, message_id, ordinal, call_id, tool, plugin_id, action, ",
-                    "label, mutative, status, error, started_at, finished_at, ",
-                    "duration_ms, attachment_count, payload_id",
-                    ") SELECT ?2, ?3, ordinal, call_id, tool, plugin_id, action, ",
-                    "label, mutative, status, error, started_at, finished_at, ",
-                    "duration_ms, attachment_count, ?4 ",
-                    "FROM tool_calls WHERE id = ?1",
+                    "INSERT INTO calls(",
+                    "public_id, conversation_id, message_id, ordinal, provider_call_id, source, tool, plugin_id, action, ",
+                    "label, mutative, status, error, started_at, detached_at, finished_at, ",
+                    "duration_ms, command, cwd, metadata, attachment_count, payload_id, boot_id, foreground_text",
+                    ") SELECT ?5, ?2, ?3, ordinal, provider_call_id, source, tool, plugin_id, action, ",
+                    "label, mutative, CASE WHEN detached_at IS NOT NULL THEN 'completed' ELSE status END, ",
+                    "error, started_at, detached_at, finished_at, ",
+                    "duration_ms, command, cwd, metadata, attachment_count, ?4, boot_id, foreground_text ",
+                    "FROM calls WHERE id = ?1",
                 );
-                db.execute(call_sql, params![call, branch, new, new_payload])?;
+                db.execute(
+                    call_sql,
+                    params![
+                        call,
+                        branch,
+                        new,
+                        new_payload,
+                        crate::connections::random_id()
+                    ],
+                )?;
             }
         }
         let assistant_sql = concat!(
@@ -563,4 +650,172 @@ pub(super) fn commit_compaction(db: &Connection, id: &str, p: &PreparedCompactio
         params![id, p.cut_seq + 1],
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn branch_inherits_epochs_reopens_active_epoch_and_preserves_call_command() {
+        let (_dir, state) = crate::state::test_state();
+        let model = ModelRef {
+            profile_id: "test-profile".into(),
+            model_id: "test-model".into(),
+        };
+        // Seed a provider profile so conversation/message foreign keys succeed.
+        state
+            .store
+            .write_blocking(|db| {
+                let ts = now();
+                db.execute(
+                    "INSERT INTO provider_profiles(public_id,kind,display_name,base_url,created_at) \
+                     VALUES ('test-profile','responses','Test','https://example.invalid',?1)",
+                    [ts],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+
+        let FirstTurn::Started {
+            conversation_id: conv_id,
+            ..
+        } = create_with_first_turn(
+            &state,
+            "first question",
+            &model,
+            &Value::Null,
+            &[],
+            None,
+            "sys prompt",
+        )
+        .unwrap()
+        else {
+            panic!("expected new conversation");
+        };
+        let mc1 = record_model_call(
+            &state,
+            &conv_id,
+            &model,
+            "chat",
+            "completed",
+            None,
+            None,
+            now(),
+        )
+        .unwrap();
+        let m2 = append_assistant(
+            &state,
+            &conv_id,
+            &model,
+            &[ContentPart::Text {
+                text: "first answer".into(),
+            }],
+            None,
+            &[NewToolCall {
+                call_id: "tc1".into(),
+                tool: "shell".into(),
+                label: "Check files".into(),
+                plugin_id: None,
+                action: None,
+                args: json!({ "command": "ls -la", "summary": "Check files", "cwd": "/tmp" }),
+                mutative: true,
+            }],
+            mc1,
+        )
+        .unwrap();
+        // Compact after m2 (cut_seq = 2 -> epoch 2 starts at seq 3).
+        let mc_comp = record_model_call(
+            &state,
+            &conv_id,
+            &model,
+            "compaction",
+            "completed",
+            None,
+            None,
+            now(),
+        )
+        .unwrap();
+        let epoch1_id = state
+            .store
+            .read_blocking({
+                let cid = conv_id.clone();
+                move |db| active_epoch(db, &cid)
+            })
+            .unwrap();
+        finish_branch_compaction(
+            &state,
+            &conv_id,
+            &PreparedCompaction {
+                epoch_id: epoch1_id,
+                expected_seq: 2,
+                cut_seq: 2,
+                summary: "Summary of turn 1".into(),
+                model: model.clone(),
+                model_call_id: mc_comp,
+            },
+        )
+        .unwrap();
+        let turn2 = begin_turn(
+            &state,
+            &conv_id,
+            "second question",
+            &model,
+            &Value::Null,
+            || Ok("sys prompt".into()),
+        )
+        .unwrap();
+        let m3 = turn2.message;
+        set_execution(&state, &conv_id, ExecutionStatus::Idle, None).unwrap();
+
+        // 1. Branch in the active compacted epoch (at m3, seq 3).
+        let branch_active = branch(&state, &conv_id, &m3.id).unwrap();
+        assert_eq!(branch_active.active_epoch_start_seq, 3);
+        let ctx = active_context(&state, &branch_active.id).unwrap();
+        assert!(
+            ctx.messages.iter().any(|m| m.role == Role::System
+                && m.parts.iter().any(
+                    |p| matches!(p, ContentPart::Text { text } if text == "Summary of turn 1")
+                )),
+            "branch in epoch 2 should inherit epoch 2 summary"
+        );
+        // Copied shell call preserves command and cwd.
+        let copied_cmd: (Option<String>, Option<String>) = state
+            .store
+            .read_blocking({
+                let bid = branch_active.id.clone();
+                move |db| {
+                    Ok(db.query_row(
+                        "SELECT command, cwd FROM calls WHERE conversation_id = ?1",
+                        [bid],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )?)
+                }
+            })
+            .unwrap();
+        assert_eq!(copied_cmd.0.as_deref(), Some("ls -la"));
+        assert_eq!(copied_cmd.1.as_deref(), Some("/tmp"));
+
+        // 2. Branch inside the older closed epoch (at m2, seq 2) — its active epoch must have closed_at = NULL.
+        let branch_older = branch(&state, &conv_id, &m2.id).unwrap();
+        assert_eq!(branch_older.active_epoch_start_seq, 1);
+        let older_closed: Option<i64> = state
+            .store
+            .read_blocking({
+                let bid = branch_older.id.clone();
+                move |db| {
+                    Ok(db.query_row(
+                        "SELECT closed_at FROM epochs WHERE conversation_id = ?1 AND start_seq = 1",
+                        [bid],
+                        |r| r.get(0),
+                    )?)
+                }
+            })
+            .unwrap();
+        assert!(
+            older_closed.is_none(),
+            "branch's active epoch must not inherit parent's closed_at"
+        );
+    }
 }

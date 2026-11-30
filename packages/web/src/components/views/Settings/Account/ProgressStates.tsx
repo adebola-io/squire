@@ -59,7 +59,7 @@ export function AwaitingState(props: AccountStateProps) {
           <span>Approve this installation in your browser</span>
           {If(userCode, (code) => (
             <>
-              <span class={classes.separator} aria-hidden="true">
+              <span aria-hidden="true" class={classes.separator}>
                 ·
               </span>
               <span>
@@ -69,7 +69,7 @@ export function AwaitingState(props: AccountStateProps) {
           ))}
           {If(expiry, (text) => (
             <>
-              <span class={classes.separator} aria-hidden="true">
+              <span aria-hidden="true" class={classes.separator}>
                 ·
               </span>
               <span class={classes.countdown}>{text}</span>

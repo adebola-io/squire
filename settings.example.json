@@ -7,7 +7,7 @@
     "maxReadFileSizeBytes": 100000,
     "maxSearchLineLength": 300,
     "commandTimeoutMs": 30000,
-    "actionMaxRuntimeMs": 1200000,
+    "actionMaxRuntimeMs": 3600000,
     "commandOutputLimitBytes": 100000,
     "treeMaxResults": 200
   },

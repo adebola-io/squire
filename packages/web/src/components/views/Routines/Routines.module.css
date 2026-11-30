@@ -1,0 +1,1185 @@
+/*
+ * Rules that restyle a library control are scoped under a Routines container, so they outweigh the
+ * control's own single-class rule whatever order the sheets load in.
+ */
+
+.routinesView {
+  --routines-control: var(--squire-click-icon);
+  --routines-subtle-error: color-mix(in srgb, var(--error) 12%, var(--foreground));
+  --routines-subtle-working: color-mix(in srgb, var(--pending) 10%, var(--foreground));
+  --routines-subtle-success: color-mix(in srgb, var(--success) 12%, var(--foreground));
+
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-inline-size: 0;
+  min-block-size: 0;
+  block-size: 100%;
+}
+
+/* The app keeps every element on one line; Routines' prose wraps. Single-line text (`.ellipsis`)
+   is declared after this, so it keeps its own line. */
+:is(.hint, .ferror, .pickerNote, .choiceDetail),
+:is(.hint, .ferror, .pickerNote, .choiceDetail) * {
+  text-wrap: wrap;
+  white-space: normal;
+}
+
+/* ─── Shared controls ─────────────────────────────────────────────────────────────────────── */
+
+.spinner {
+  display: block;
+  flex: none;
+  inline-size: var(--squire-space-2);
+  block-size: var(--squire-space-2);
+  border: 2px solid color-mix(in srgb, currentColor 25%, transparent);
+  border-inline-start-color: currentColor;
+  border-radius: var(--squire-round-full);
+  animation: routines-spin var(--squire-duration-spin) linear infinite;
+}
+
+@keyframes routines-spin {
+  to {
+    rotate: 1turn;
+  }
+}
+
+.statusDot {
+  display: block;
+  flex: none;
+  inline-size: var(--squire-space-1);
+  block-size: var(--squire-space-1);
+  border-radius: var(--squire-round-full);
+  background: currentColor;
+}
+
+.brandIcon {
+  display: block;
+  flex: none;
+  inline-size: var(--squire-space-2);
+  block-size: var(--squire-space-2);
+  object-fit: contain;
+}
+
+.routinesView .iconButton,
+.sheet .iconButton {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  inline-size: var(--squire-click-icon);
+  block-size: var(--squire-click-icon);
+  min-inline-size: 0;
+  min-block-size: 0;
+  padding: 0;
+  border-radius: var(--squire-round-md);
+  color: var(--shallow);
+  transition:
+    background-color var(--squire-duration-fast) var(--squire-easing-standard),
+    color var(--squire-duration-fast) var(--squire-easing-standard);
+
+  & svg {
+    inline-size: var(--squire-space-2);
+    block-size: var(--squire-space-2);
+  }
+
+  &:hover:not(:disabled),
+  &[aria-expanded="true"] {
+    background: var(--hover-state);
+    color: var(--base);
+  }
+
+  &:active:not(:disabled) {
+    scale: var(--squire-scale-press-soft);
+  }
+
+  &:disabled {
+    opacity: 0.4;
+  }
+}
+
+/* A view's or a sheet's main actions. Matches squire-ui's Button sizing. */
+.routinesView .button,
+.sheet .button {
+  justify-content: center;
+  gap: var(--squire-space-1);
+  min-block-size: 0;
+  padding: var(--squire-click-pad-block) var(--squire-click-pad-inline);
+  border: 1px solid var(--line-highlight);
+  border-radius: var(--squire-round-md);
+  font: var(--text-body);
+  white-space: nowrap;
+
+  &[data-tone="primary"] {
+    border-color: var(--btn-color);
+  }
+
+  &[data-tone="subtle"] {
+    border-color: transparent;
+    color: var(--shallow);
+  }
+
+  &[data-tone="danger"] {
+    border-color: var(--traffic-red);
+    color: var(--traffic-red);
+  }
+
+  &:hover:not(:disabled) {
+    opacity: 0.88;
+  }
+
+  &:disabled {
+    opacity: 0.4;
+  }
+}
+
+/* Secondary actions: an outlined button with an icon, at squire-ui's Button sizing. */
+.routinesView .actionButton,
+.sheet .actionButton {
+  justify-content: center;
+  gap: var(--squire-space-1);
+  min-block-size: 0;
+  padding: var(--squire-click-pad-block) var(--squire-click-pad-inline);
+  border: 1px solid var(--line-highlight);
+  border-radius: var(--squire-round-md);
+  color: var(--base);
+  font: var(--text-body);
+  white-space: nowrap;
+  transition:
+    background-color var(--squire-duration-fast) var(--squire-easing-standard),
+    color var(--squire-duration-fast) var(--squire-easing-standard);
+
+  & svg {
+    flex: none;
+    inline-size: var(--squire-space-2);
+    block-size: var(--squire-space-2);
+  }
+
+  &[data-tone="ghost"] {
+    border-color: transparent;
+    color: var(--shallow);
+  }
+
+  &:hover:not(:disabled) {
+    background: var(--hover-state);
+    color: var(--base);
+  }
+
+  &:active:not(:disabled) {
+    scale: 0.98;
+  }
+
+  &:disabled {
+    opacity: 0.4;
+  }
+}
+
+.routinesView .backButton svg,
+.sheet .backButton svg {
+  rotate: 180deg;
+}
+
+/* ─── List page (matches PluginsHome layout, container width, and mobile collapse) ────────── */
+
+.page {
+  flex: 1 1 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--squire-space-1);
+  min-inline-size: 0;
+  min-block-size: 0;
+  padding-block: calc(var(--squire-space-9) + var(--squire-space-2)) var(--squire-space-3);
+  padding-inline: var(--squire-space-3);
+  container-type: inline-size;
+
+  & > * {
+    inline-size: min(100%, calc(var(--squire-space-17) * 6.5));
+  }
+
+  & > :last-child {
+    flex: 1 1 0;
+    min-block-size: 0;
+  }
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  gap: var(--squire-space-2);
+  min-inline-size: 0;
+
+  & > :nth-child(1) {
+    flex: 1 1 0;
+    min-inline-size: 0;
+  }
+}
+
+.page .newRoutineButton {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--squire-space-1);
+  min-inline-size: 0;
+  white-space: nowrap;
+
+  & svg {
+    flex: none;
+    inline-size: var(--squire-space-2);
+    block-size: var(--squire-space-2);
+  }
+}
+
+.newRoutinePlus {
+  display: none;
+}
+
+.pagePanel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--squire-space-2);
+  min-inline-size: 0;
+  min-block-size: 0;
+
+  & > :nth-child(3) {
+    flex: 1 1 0;
+    min-block-size: 0;
+  }
+}
+
+.pageTabs {
+  padding-block-start: var(--squire-space-2);
+}
+
+/* As the composer's attach button does: the list reaches past the column by the rows' padding,
+   so each row's text sits on the column's edge and only its hover surface overhangs. */
+.listScroll {
+  min-block-size: 0;
+  margin-inline: calc(var(--squire-space-2) * -1);
+}
+
+.listState,
+.emptyState {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--squire-space-2);
+  min-block-size: 0;
+  padding-block: var(--squire-space-4);
+}
+
+.toolbarCount {
+  color: var(--squire-text-muted);
+  font: var(--text-small);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.list {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* Rows as in Connections: no rules between them, one hover surface across the row. */
+.item {
+  display: flex;
+  align-items: center;
+  gap: var(--squire-space-2);
+  padding-inline: var(--squire-space-2) var(--squire-space-1);
+  border-radius: var(--squire-round-sm);
+
+  &:hover,
+  &:focus-within,
+  &:has([aria-expanded="true"]) {
+    background: var(--hover-state-lighter);
+  }
+
+  &:has(> a:active) {
+    background: var(--hover-state);
+  }
+}
+
+.itemLink {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  justify-content: center;
+  gap: var(--squire-space-half);
+  min-inline-size: 0;
+  min-block-size: var(--routines-control);
+  padding-block: var(--squire-space-2);
+  color: inherit;
+  text-decoration: none;
+
+  &:focus-visible {
+    outline: var(--squire-focus-ring);
+    outline-offset: var(--squire-focus-width);
+  }
+}
+
+.itemTitleRow {
+  display: flex;
+  align-items: center;
+  gap: var(--squire-space-1);
+  min-inline-size: 0;
+}
+
+.ellipsis {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.listFoot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--squire-space-2);
+  padding-block-start: var(--squire-space-2);
+}
+
+/* ─── Sheets: the routine form, the trigger editors and the delete confirmation ──────────── */
+
+.sheet[data-size] {
+  --routines-control: var(--squire-click-icon);
+  --routines-control-column: minmax(9rem, 11rem);
+  --routines-label-column: 6.5rem;
+  --routines-icon-inset: calc((var(--squire-click-icon) - var(--squire-space-2)) / -2);
+
+  inline-size: min(calc(100dvw - var(--squire-space-2)), 32rem);
+  padding: 0;
+  border: 1px solid var(--line-highlight);
+  border-radius: var(--squire-round-lg);
+  background: var(--foreground);
+}
+
+.sheetForm {
+  display: flex;
+  flex-direction: column;
+  max-block-size: calc(100dvh - var(--squire-space-2));
+}
+
+.sheetHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--squire-space-2);
+  padding: var(--squire-space-3) var(--squire-space-3) 0;
+
+  & > .iconButton:last-child {
+    margin-inline-end: var(--routines-icon-inset);
+  }
+}
+
+.sheetTitle {
+  /* Block, not flex: an ellipsis only applies to text in a block container. */
+  display: block;
+  flex: 1;
+  min-inline-size: 0;
+  overflow: hidden;
+  font: var(--text-heading);
+  line-height: 1.25;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+
+  & svg {
+    flex: none;
+    inline-size: var(--squire-space-2);
+    block-size: var(--squire-space-2);
+  }
+}
+
+.sheetBody {
+  display: flex;
+  flex-direction: column;
+  gap: var(--squire-space-3);
+  min-block-size: 0;
+  padding: var(--squire-space-3);
+  overflow-y: auto;
+}
+
+.sheetFoot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--squire-space-1);
+  padding: var(--squire-space-2) var(--squire-space-3);
+  border-block-start: 1px solid var(--fainter-stroke);
+}
+
+.fgroup {
+  display: flex;
+  flex-direction: column;
+  gap: var(--squire-space-1);
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+/* "Model" on the left, the composer's model chooser on the right. */
+.modelRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--squire-space-2);
+  min-inline-size: 0;
+}
+
+/* A fieldset's legend is not a flex item, so the group's gap skips it; give it the same space
+   as a label above its control. */
+.fgroup > legend {
+  margin-block-end: var(--squire-space-1);
+}
+
+/* In a form row the chooser reads at the same size as the values in the rows beside it. */
+.modelRowChooser button {
+  font: var(--text-body);
+}
+
+.sheet .flabel {
+  padding: 0;
+  color: var(--base);
+  font: var(--text-body);
+  font-weight: 500;
+  line-height: 1.35;
+}
+
+.sheet .finput {
+  transition: border-color var(--squire-duration-fast) var(--squire-easing-standard);
+
+  &::placeholder {
+    color: var(--faint);
+  }
+}
+
+.sheet textarea.finput {
+  min-block-size: calc(var(--squire-space-6) * 2);
+  resize: vertical;
+}
+
+.sheet .ferror {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--squire-space-1);
+  color: var(--error);
+  font: var(--text-small);
+  line-height: 1.5;
+
+  & svg {
+    flex: none;
+    inline-size: var(--squire-space-2);
+    block-size: var(--squire-space-2);
+    margin-block-start: 0.1em;
+  }
+}
+
+.triggerList {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.triggerRow {
+  display: flex;
+  align-items: center;
+  gap: var(--squire-space-1);
+  min-block-size: var(--routines-control);
+  font: var(--text-body);
+  line-height: 1.35;
+}
+
+.sheet .triggerEdit {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: flex-start;
+  gap: var(--squire-space-1);
+  min-inline-size: 0;
+  min-block-size: var(--routines-control);
+  padding: 0;
+  border-radius: var(--squire-round-sm);
+  color: var(--base);
+  text-align: start;
+
+  & svg {
+    flex: none;
+    inline-size: var(--squire-space-2);
+    block-size: var(--squire-space-2);
+    color: var(--squire-text-muted);
+  }
+
+  &:hover:not(:disabled) .ellipsis {
+    text-decoration: underline;
+    text-underline-offset: 0.2em;
+  }
+
+  &:focus-visible {
+    outline: var(--squire-focus-ring);
+  }
+}
+
+.addTriggers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--squire-space-1);
+}
+
+.sheet .toggleRow {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--squire-space-2);
+}
+
+.toggleCopy {
+  display: flex;
+  flex-direction: column;
+  gap: var(--squire-space-half);
+}
+
+.hint {
+  color: var(--shallow);
+  font: var(--text-small);
+  line-height: 1.5;
+}
+
+/* Step sheets: the plugin picker and the trigger editors. */
+.stepHead {
+  display: flex;
+  align-items: center;
+  gap: var(--squire-space-1);
+  padding: var(--squire-space-2) var(--squire-space-3);
+  border-block-end: 1px solid var(--fainter-stroke);
+
+  & > .backButton {
+    margin-inline-start: var(--routines-icon-inset);
+  }
+
+  & > .iconButton:last-child {
+    margin-inline-end: var(--routines-icon-inset);
+  }
+}
+
+.stepSection {
+  display: flex;
+  flex-direction: column;
+  gap: var(--squire-space-2);
+  margin: 0;
+  padding: var(--squire-space-3);
+  border: 0;
+
+  & + & {
+    border-block-start: 1px solid var(--fainter-stroke);
+  }
+}
+
+.stepScroll {
+  display: flex;
+  flex-direction: column;
+  min-block-size: 0;
+  overflow-y: auto;
+}
+
+.sheet .sectionHeading {
+  padding: 0;
+  color: var(--shallow);
+  font: var(--text-small);
+  font-weight: 500;
+  line-height: 1.35;
+}
+
+.sheet .searchField {
+  inline-size: 100%;
+}
+
+/* Fixed list region so loading, filtering, or empty states never resize the centered dialog. */
+.pickerBody {
+  display: flex;
+  flex-direction: column;
+  block-size: 13.5rem;
+  min-block-size: 0;
+}
+
+.choiceScroll {
+  --squire-scrollbar-gutter: auto;
+  max-block-size: 13.5rem;
+}
+
+.pickerNote {
+  color: var(--shallow);
+  font: var(--text-body);
+  line-height: 1.5;
+}
+
+.pluginList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--squire-space-half);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.sheet .pluginButton {
+  display: flex;
+  align-items: center;
+  gap: var(--squire-space-2);
+  inline-size: 100%;
+  min-block-size: var(--routines-control);
+  padding: var(--squire-space-1) var(--squire-space-2);
+  border: 1px solid transparent;
+  border-radius: var(--squire-round-md);
+  color: inherit;
+  text-align: start;
+  transition: background-color var(--squire-duration-fast) var(--squire-easing-standard);
+
+  &:hover:not(:disabled) {
+    background: var(--hover-state);
+  }
+
+  &:disabled {
+    opacity: 0.5;
+  }
+
+  &:focus-visible {
+    outline: var(--squire-focus-ring);
+  }
+}
+
+.choiceCopy {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--squire-space-half);
+  min-inline-size: 0;
+}
+
+.choiceName {
+  color: var(--base);
+  font: var(--text-body);
+  font-weight: 500;
+  line-height: 1.35;
+}
+
+.choiceDetail {
+  color: var(--shallow);
+  font: var(--text-small);
+  line-height: 1.35;
+  white-space: normal;
+}
+
+/* The event radio group: each item is a card with the event's name, cadence and description. */
+.sheet .eventList {
+  inline-size: 100%;
+  align-items: stretch;
+  gap: var(--squire-space-1);
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.sheet .eventOption {
+  display: flex;
+  inline-size: 100%;
+  align-items: flex-start;
+  gap: var(--squire-space-1);
+  min-block-size: var(--squire-target-min);
+  padding: var(--squire-space-2);
+  border: var(--squire-surface-stroke) solid var(--fainter-stroke);
+  border-radius: var(--squire-round-md);
+  transition:
+    background-color var(--squire-duration-fast) var(--squire-easing-standard),
+    border-color var(--squire-duration-fast) var(--squire-easing-standard);
+
+  &:hover:not([data-disabled="true"]) {
+    background: var(--hover-state);
+  }
+
+  &[data-state="checked"] {
+    border-color: var(--line-highlight);
+    background: var(--badge);
+  }
+
+  &[data-disabled="true"] {
+    opacity: 0.55;
+  }
+
+  & > span:last-child {
+    flex: 1;
+    min-inline-size: 0;
+  }
+}
+
+.eventTop {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--squire-space-1);
+}
+
+.cadence {
+  color: var(--squire-text-muted);
+  font: var(--text-small);
+  line-height: 1.35;
+  white-space: nowrap;
+}
+
+.filterList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--squire-space-1);
+}
+
+/* The operator comes first in the markup, so it is reached before the value, and sits between the
+   field's name and its value. Shares `--routines-label-column` with `.cadenceRow`. */
+.filterRow {
+  display: grid;
+  grid-template-columns: var(--routines-label-column) minmax(7.5rem, 8.5rem) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--squire-space-1);
+
+  & > :first-child {
+    grid-row: 1;
+    grid-column: 2;
+  }
+
+  & > :last-child {
+    grid-row: 1;
+    grid-column: 4;
+    margin-inline-end: var(--routines-icon-inset);
+  }
+}
+
+.sheet .filterField {
+  display: contents;
+}
+
+.sheet .filterValue {
+  grid-row: 1;
+  grid-column: 3;
+}
+
+.sheet .filterName {
+  grid-row: 1;
+  grid-column: 1;
+  overflow: hidden;
+  padding: 0;
+  color: var(--base);
+  font: var(--text-body);
+  line-height: 1.35;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.addFilter {
+  align-self: flex-start;
+}
+
+/* The repeat cadence: Innate's segmented tabs, one column each. */
+.sheet .modes {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  justify-self: stretch;
+  gap: var(--squire-space-half);
+  padding: var(--squire-space-half);
+  border: var(--squire-surface-stroke) solid var(--line-highlight);
+  border-radius: var(--squire-round-md);
+  background: transparent;
+  box-shadow: none;
+  overflow: visible;
+}
+
+.sheet .mode {
+  min-block-size: 0;
+  padding: var(--squire-click-pad-block) var(--squire-space-1);
+  border-radius: var(--squire-round-sm);
+  background: transparent;
+  box-shadow: none;
+  color: var(--shallow);
+  font: var(--text-small);
+  white-space: nowrap;
+
+  &:hover {
+    background: var(--hover-state);
+    color: var(--base);
+  }
+
+  &[data-state="active"] {
+    background: var(--badge);
+    color: var(--base);
+    font-weight: 500;
+  }
+}
+
+.modePanel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--squire-space-2);
+}
+
+.sheet .formRows {
+  display: flex;
+  flex-direction: column;
+  gap: var(--squire-space-1);
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.sheet .formRow,
+.sheet .cadenceRow,
+.endRow {
+  display: grid;
+  align-items: center;
+  column-gap: var(--squire-space-1);
+  min-block-size: var(--routines-control);
+}
+
+.sheet .formRow {
+  grid-template-columns: minmax(0, 1fr) var(--routines-control-column);
+}
+
+.sheet .cadenceRow {
+  grid-template-columns: var(--routines-label-column) minmax(0, 1fr);
+}
+
+.endRow {
+  /* Innate's radio group sizes its children to their content. */
+  inline-size: 100%;
+  grid-template-columns: minmax(0, 1fr) var(--routines-control-column);
+
+  /* Innate's radio item takes the label column. */
+  & > label {
+    color: var(--base);
+    font: var(--text-body);
+  }
+}
+
+.sheet .formRowLabel {
+  min-inline-size: 0;
+  padding: 0;
+  color: var(--base);
+  font: var(--text-body);
+  line-height: 1.35;
+}
+
+/* Innate's inputs, time and date pickers, at squire-ui's Input height. */
+.sheet .control {
+  inline-size: 100%;
+  block-size: var(--squire-space-5);
+  min-block-size: var(--squire-space-5);
+  padding-inline: var(--squire-space-2);
+  border: var(--squire-surface-stroke) solid var(--line-highlight);
+  border-radius: var(--squire-round-sm);
+  background: var(--background);
+  box-shadow: none;
+  color: var(--base);
+  font: var(--text-body);
+  color-scheme: inherit;
+
+  &:hover:not(:disabled, :has(:disabled)) {
+    border-color: var(--shallow);
+  }
+
+  &:focus-visible {
+    outline: var(--squire-focus-ring);
+    outline-offset: var(--squire-space-quarter);
+    box-shadow: none;
+  }
+
+  &[aria-invalid="true"] {
+    border-color: var(--error);
+    box-shadow: none;
+  }
+
+  &:disabled {
+    opacity: 0.65;
+  }
+}
+
+.days {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(var(--routines-control), 1fr));
+  gap: var(--squire-space-half);
+}
+
+.sheet .day {
+  display: inline-grid;
+  place-items: center;
+  min-inline-size: 0;
+  min-block-size: var(--routines-control);
+  padding: 0;
+  border: var(--squire-surface-stroke) solid var(--line-highlight);
+  border-radius: var(--squire-round-sm);
+  color: var(--shallow);
+  font: var(--text-small);
+  white-space: nowrap;
+
+  &:hover {
+    background: var(--hover-state);
+    color: var(--base);
+  }
+
+  &[aria-pressed="true"] {
+    border-color: var(--shallow);
+    background: var(--badge);
+    color: var(--base);
+    font-weight: 500;
+  }
+}
+
+/* ─── Narrow containers (matches PluginsHome's 42rem container query) ────────────────────── */
+
+@container (max-width: 42rem) {
+  .head {
+    align-items: flex-start;
+  }
+
+  .head > :first-child p {
+    white-space: normal;
+  }
+
+  .page .newRoutineButton {
+    inline-size: var(--squire-click-icon);
+    min-inline-size: var(--squire-click-icon);
+    min-block-size: var(--squire-click-icon);
+    justify-content: center;
+    padding: var(--squire-click-pad-block);
+    border-color: transparent;
+    background: transparent;
+    color: var(--base);
+
+    &:hover:not(:disabled) {
+      background: var(--hover-state-lighter);
+    }
+  }
+
+  .newRoutineLabel {
+    display: none;
+  }
+
+  .newRoutinePlus {
+    display: block;
+  }
+
+  .statusLabel {
+    display: none;
+  }
+
+  .headerActionLabel {
+    display: none;
+  }
+}
+
+@media (max-width: 48rem) {
+  .filterRow {
+    grid-template-columns: minmax(6.5rem, 7.5rem) minmax(0, 1fr) auto;
+    row-gap: var(--squire-space-1);
+
+    & > :first-child {
+      grid-row: 2;
+      grid-column: 1;
+    }
+
+    & > :last-child {
+      grid-row: 1;
+      grid-column: 3;
+    }
+  }
+
+  .sheet .filterName {
+    grid-row: 1;
+    grid-column: 1 / 3;
+  }
+
+  .sheet .filterValue {
+    grid-row: 2;
+    grid-column: 2 / 4;
+  }
+
+  .days {
+    grid-template-columns: repeat(auto-fit, minmax(var(--routines-control), 1fr));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spinner {
+    animation-duration: 2.4s;
+  }
+}
+
+/* ─── Routine rows ─────────────────────────────────────────────────────────────────────── */
+
+.rowItem {
+  display: block;
+}
+
+.rowButton {
+  display: flex;
+  align-items: center;
+  inline-size: 100%;
+  padding: var(--squire-space-2);
+  border: none;
+  border-radius: var(--squire-round-sm);
+  background: transparent;
+  color: var(--base);
+  text-align: start;
+  cursor: pointer;
+
+  &:hover,
+  &:focus-visible {
+    background: var(--hover-state-lighter);
+  }
+
+  &:active {
+    background: var(--hover-state);
+  }
+
+  &:focus-visible {
+    outline: var(--squire-focus-ring);
+    outline-offset: calc(var(--squire-focus-width) * -1);
+  }
+}
+
+.rowText {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  gap: var(--squire-space-half);
+  min-inline-size: 0;
+}
+
+.rowNameRow {
+  display: flex;
+  align-items: center;
+  gap: var(--squire-space-1);
+  min-inline-size: 0;
+}
+
+.rowName {
+  min-inline-size: 0;
+  overflow: hidden;
+  font: var(--text-body);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rowTag {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--squire-space-half);
+  padding: var(--squire-space-quarter) var(--squire-space-1);
+  border: var(--squire-surface-stroke) solid var(--line-highlight);
+  border-radius: var(--squire-round-pill);
+  color: var(--shallow);
+  font: var(--text-tiny);
+  line-height: var(--squire-leading-tight);
+  white-space: nowrap;
+
+  & svg {
+    inline-size: calc(var(--squire-space-1) + var(--squire-space-half));
+    block-size: calc(var(--squire-space-1) + var(--squire-space-half));
+  }
+
+  &[data-tone="attention"] {
+    border-color: var(--error);
+    color: var(--error);
+  }
+}
+
+.rowTriggers {
+  display: flex;
+  align-items: center;
+  gap: var(--squire-space-1);
+  min-inline-size: 0;
+  color: var(--shallow);
+  font: var(--text-small);
+}
+
+.triggerMarks {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--squire-space-half);
+
+  & svg,
+  & img {
+    inline-size: var(--squire-space-2);
+    block-size: var(--squire-space-2);
+    object-fit: contain;
+  }
+}
+
+.rowSummary {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ─── Sheet conversation mode, fixed settings, actions bar, delete modal ─────────────────── */
+
+/* The edit sheet's fixed settings: label and value rows, like the Model row. */
+.fixedSettings {
+  display: flex;
+  flex-direction: column;
+  gap: var(--squire-space-1);
+}
+
+.fixedSettingsList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--squire-space-1);
+  margin: 0;
+}
+
+/* As tall as the Model row, whose chooser sets the rhythm of these label and value rows. */
+.fixedSettingsRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--squire-space-2);
+  min-block-size: calc(max(1lh, var(--squire-space-2)) + 2 * var(--squire-click-pad-block));
+}
+
+.fixedSettingsLabel {
+  color: var(--base);
+  font: var(--text-body);
+  font-weight: 500;
+}
+
+.fixedSettingsValue {
+  margin: 0;
+  color: var(--shallow);
+  font: var(--text-body);
+  text-align: end;
+  white-space: normal;
+  text-wrap: wrap;
+}
+
+.sheetHeadActions {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--squire-space-half);
+}
+
+.sheet .dangerButton {
+  color: var(--error);
+
+  &:hover:not(:disabled) {
+    background: var(--routines-subtle-error);
+    color: var(--error);
+  }
+}
+
+.sheetErrorBanner {
+  margin: var(--squire-space-2) var(--squire-space-3) 0;
+}

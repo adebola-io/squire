@@ -70,6 +70,8 @@ const STATUS_LABELS: Record<FileToolStatus, string> = {
   error: "Failed",
   skipped: "Skipped",
   interrupted: "Outcome unknown",
+  cancelled: "Cancelled",
+  rejected: "Rejected",
 };
 
 interface PreparedParallelItem {
@@ -115,10 +117,10 @@ function ParallelEntry(props: ParallelEntryProps) {
   const { entry } = props;
   const { item, details } = entry;
   return (
-    <li class={classes.entry} data-status={item.status}>
+    <li data-status={item.status} class={classes.entry}>
       <div class={classes.header}>
-        <span class={classes.index} aria-hidden="true" />
-        <strong class={classes.name} title={item.tool}>
+        <span aria-hidden="true" class={classes.index} />
+        <strong title={item.tool} class={classes.name}>
           {item.tool}
         </strong>
         <span class={classes.status}>{STATUS_LABELS[item.status]}</span>
@@ -152,7 +154,7 @@ function ParallelEntry(props: ParallelEntryProps) {
                   </div>
                 ))}
                 {If(item.error, (error) => (
-                  <p class={classes.error} role="alert">
+                  <p role="alert" class={classes.error}>
                     {error}
                   </p>
                 ))}
@@ -183,7 +185,7 @@ export function ParallelToolDetails(props: PreparedParallelToolDetailsProps) {
         ))}
       </ol>
       {If(error, (message) => (
-        <p class={classes.error} role="alert">
+        <p role="alert" class={classes.error}>
           {message}
         </p>
       ))}

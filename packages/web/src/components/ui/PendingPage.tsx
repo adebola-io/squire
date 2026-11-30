@@ -17,10 +17,10 @@ export function PendingPage(props: PendingPageProps) {
   const { switching, children } = props;
   return (
     <div
-      class={classes.pendingPage}
       data-pending={switching}
       inert={switching}
       aria-busy={switching}
+      class={classes.pendingPage}
     >
       {children}
     </div>

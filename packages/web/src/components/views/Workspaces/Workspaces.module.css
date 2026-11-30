@@ -24,17 +24,19 @@
   min-inline-size: 0;
 }
 
-.header {
+.header,
+.error {
   display: flex;
-  flex-direction: row;
   min-inline-size: 0;
+  gap: var(--squire-space-2);
   & > :nth-child(1) {
     flex: 1 1 0;
     min-inline-size: 0;
   }
+}
 
+.header {
   align-items: start;
-  gap: var(--squire-space-2);
 }
 
 .addButton {
@@ -42,16 +44,7 @@
 }
 
 .error {
-  display: flex;
-  flex-direction: row;
-  min-inline-size: 0;
-  & > :nth-child(1) {
-    flex: 1 1 0;
-    min-inline-size: 0;
-  }
-
   align-items: center;
-  gap: var(--squire-space-2);
   color: var(--error);
   padding-inline: var(--squire-space-1);
 }
@@ -119,8 +112,9 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  min-width: var(--squire-space-6);
-  min-height: var(--squire-space-6);
+  min-width: calc(var(--squire-space-3) + var(--squire-click-pad-block) * 2);
+  min-height: calc(var(--squire-space-3) + var(--squire-click-pad-block) * 2);
+  padding: var(--squire-click-pad-block);
   color: var(--base);
   border-radius: var(--squire-round-sm);
 
@@ -153,18 +147,4 @@
 .emptyActions {
   display: flex;
   flex-direction: column;
-}
-
-.emptyError {
-  display: flex;
-  flex-direction: row;
-  min-inline-size: 0;
-  & > :nth-child(1) {
-    flex: 1 1 0;
-    min-inline-size: 0;
-  }
-
-  align-items: center;
-  gap: var(--squire-space-2);
-  color: var(--error);
 }

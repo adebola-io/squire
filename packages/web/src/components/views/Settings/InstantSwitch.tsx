@@ -1,6 +1,8 @@
 import { Cell, If } from "retend";
 import { Toggle } from "squire-ui";
 
+import { ErrorToast } from "@/components/ui/ErrorToast";
+
 import { useInstantSwitch } from "./instantSwitchState";
 
 import classes from "./Providers.module.css";
@@ -37,14 +39,14 @@ export function InstantSwitch(props: InstantSwitchProps) {
   };
 
   return (
-    <div class={classes.switchRow} data-compact={compact} aria-busy={pending}>
+    <div data-compact={compact} aria-busy={pending} class={classes.switchRow}>
       {If(!compact, () => {
         return (
           <span class={classes.switchText}>
             <span title={labelText}>{labelText}</span>
             {If(hint !== undefined, () => {
               return (
-                <span class={classes.fieldHint} title={hint}>
+                <span title={hint} class={classes.fieldHint}>
                   {hint}
                 </span>
               );
@@ -59,13 +61,7 @@ export function InstantSwitch(props: InstantSwitchProps) {
         disabled={pending}
         onChange={toggle}
       />
-      {If(error, (message) => {
-        return (
-          <p class={classes.switchError} role="alert" title={message}>
-            {message}
-          </p>
-        );
-      })}
+      <ErrorToast error={error} />
     </div>
   );
 }

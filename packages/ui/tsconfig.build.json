@@ -9,7 +9,5 @@
     "sourceMap": false,
     "emitDeclarationOnly": true
   },
-  "include": [
-    "src"
-  ]
+  "include": ["src"]
 }

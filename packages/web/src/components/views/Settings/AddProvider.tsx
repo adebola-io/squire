@@ -5,6 +5,8 @@ import { Button, Dialog, Icon } from "squire-ui";
 import type { DesktopProviderProfile } from "@/platform/desktopClient";
 
 import { ProfileForm } from "./ProfileForm";
+import { providerPath } from "./settingsDevice";
+import { useSettings } from "./SettingsScope";
 
 import classes from "./Providers.module.css";
 
@@ -16,6 +18,7 @@ interface AddProviderProps {
 export function AddProvider(props: AddProviderProps) {
   const { label = "Add provider" } = props;
   const router = useRouter();
+  const { device } = useSettings();
   const open = Cell.source(false);
   const dialogId = `add-provider-${crypto.randomUUID()}`;
   const route = useCurrentRoute();
@@ -25,7 +28,7 @@ export function AddProvider(props: AddProviderProps) {
   };
   const added = (profile: DesktopProviderProfile) => {
     open.set(false);
-    void router.navigate(`/settings/providers/${encodeURIComponent(profile.id)}`);
+    void router.navigate(providerPath(profile.id, device.get()));
   };
   const setOpen = (next: boolean) => {
     open.set(next);
@@ -44,7 +47,7 @@ export function AddProvider(props: AddProviderProps) {
           {label}
         </Button>
       </Dialog.Trigger>
-      <Dialog.Content size="larger" class={classes.dialog} ariaLabel="Add provider">
+      <Dialog.Content size="larger" ariaLabel="Add provider" class={classes.dialog}>
         <header class={classes.dialogHeading}>
           <div>
             <Dialog.Title>Add a provider</Dialog.Title>
@@ -54,10 +57,10 @@ export function AddProvider(props: AddProviderProps) {
           </div>
           <button
             type="button"
-            class={classes.iconButton}
-            onClick={close}
             title="Close"
             aria-label="Close"
+            class={classes.iconButton}
+            onClick={close}
           >
             <Icon name="cancel" aria-hidden="true" />
           </button>

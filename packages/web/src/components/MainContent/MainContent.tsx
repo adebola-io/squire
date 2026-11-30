@@ -1,6 +1,8 @@
 import { Cell } from "retend";
 import { Outlet, useCurrentRoute } from "retend/router";
 
+import { useLayout } from "@/scopes/LayoutScope";
+
 import classes from "./MainContent.module.css";
 
 /**
@@ -9,13 +11,27 @@ import classes from "./MainContent.module.css";
  */
 export function MainContent() {
   const route = useCurrentRoute();
+  const { rightPanelWidth } = useLayout();
+  // Inherit the shared CSS default until the user resizes the panel.
+  const panelWidth = Cell.derived(() => rightPanelWidth.get() ?? "inherit");
   const isChat = Cell.derived(() => {
     const path = route.get().path;
-    return path === "/" || path === "/chat" || path.startsWith("/chat/");
+    return (
+      path === "/" ||
+      path === "/chat" ||
+      path.startsWith("/chat/") ||
+      path === "/split" ||
+      path.startsWith("/split/") ||
+      /^\/devices\/[^/]+\/chat(\/|$)/.test(path)
+    );
   });
 
   return (
-    <div class={classes.mainContent} data-chat-page={isChat}>
+    <div
+      data-chat-page={isChat}
+      class={classes.mainContent}
+      style={{ "--squire-right-panel-width": panelWidth }}
+    >
       <Outlet />
     </div>
   );

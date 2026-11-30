@@ -42,14 +42,14 @@ export function AccountStep(props: StepProps) {
   });
 
   return (
-    <div class={classes.signin} data-color-scheme="dark">
+    <div data-color-scheme="dark" class={classes.signin}>
       <div class={classes.sheet}>
         <div class={classes.sheetContent}>
           {Switch(phase, {
             connected: () => (
               <>
                 <h1>Account connected</h1>
-                <p>Your account is ready on this computer.</p>
+                <p>Your account is ready on this device.</p>
                 <Button onClick={next}>Continue</Button>
               </>
             ),
@@ -68,7 +68,7 @@ export function AccountStep(props: StepProps) {
               <AccountRetry title="Approval link expired" account={account} next={next} />
             ),
             failed: () => (
-              <AccountRetry title="Couldn’t connect this computer" account={account} next={next} />
+              <AccountRetry title="Couldn’t connect this device" account={account} next={next} />
             ),
             revoked: () => (
               <AccountRetry title="Account access was revoked" account={account} next={next} />
@@ -89,7 +89,7 @@ export function AccountStep(props: StepProps) {
             ),
           })}
           {If(message, (text) => (
-            <p class={classes.error} role="alert">
+            <p role="alert" class={classes.error}>
               {text}
             </p>
           ))}

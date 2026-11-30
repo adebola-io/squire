@@ -6,8 +6,104 @@
   padding-inline: var(--squire-space-2);
   padding-block: var(--squire-space-1);
   color: var(--base);
-  font: var(--text-small);
+  font: var(--text-body);
   background: transparent;
   border: var(--squire-surface-stroke) solid var(--line-highlight);
   border-radius: var(--squire-round-sm);
+  box-shadow: none;
+
+  &:focus-visible {
+    outline: var(--squire-focus-ring);
+    outline-offset: var(--squire-space-quarter);
+    box-shadow: none;
+  }
+
+  &[aria-invalid="true"] {
+    border-color: var(--error);
+    box-shadow: none;
+  }
+
+  &:disabled {
+    opacity: 0.65;
+  }
+}
+
+/* An input with content beside its value: the frame is the control, and Innate's own frame,
+   value and adornment boxes sit flat inside it. */
+.adorned {
+  display: flex;
+  align-items: center;
+  padding-block: 0;
+
+  &:focus-within {
+    outline: var(--squire-focus-ring);
+    outline-offset: var(--squire-space-quarter);
+    box-shadow: none;
+  }
+
+  &:has([aria-invalid="true"]) {
+    border-color: var(--error);
+    box-shadow: none;
+  }
+
+  &:has(:disabled) {
+    opacity: 0.65;
+  }
+
+  & > span {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    gap: var(--squire-space-half);
+    min-inline-size: 0;
+    min-block-size: 0;
+    background: none;
+    box-shadow: none;
+
+    &:has(:focus-visible),
+    &:has([aria-invalid="true"]) {
+      box-shadow: none;
+    }
+  }
+
+  & > span > span {
+    flex: none;
+    padding: 0;
+    color: var(--squire-text-muted);
+    font: var(--text-body);
+    pointer-events: none;
+  }
+}
+
+.adornedValue {
+  flex: 1;
+  inline-size: 0;
+  min-inline-size: 0;
+  min-block-size: calc(var(--squire-space-5) - 2 * var(--squire-surface-stroke));
+  padding: 0;
+  background: none;
+  box-shadow: none;
+  color: inherit;
+  font: inherit;
+
+  &:focus-visible {
+    outline: none;
+    box-shadow: none;
+  }
+
+  &[aria-invalid="true"] {
+    box-shadow: none;
+  }
+
+  &[type="number"] {
+    text-align: end;
+    font-variant-numeric: tabular-nums;
+    appearance: textfield;
+  }
+
+  &[type="number"]::-webkit-inner-spin-button,
+  &[type="number"]::-webkit-outer-spin-button {
+    appearance: none;
+    margin: 0;
+  }
 }

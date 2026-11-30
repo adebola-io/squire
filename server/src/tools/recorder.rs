@@ -1,5 +1,4 @@
-//! The persistence owner of a call. Dispatch never creates an Activity session
-//! for a Conversation; both recorders share result validation and snapshots.
+//! The single persistence coordinator for calls, regardless of owner.
 use crate::{
     connections,
     conversations::{self, ToolCallRecord},
@@ -8,85 +7,52 @@ use crate::{
 };
 use anyhow::Result;
 
-pub(crate) trait ToolCallRecorder {
-    fn record_id(&self) -> &str;
-    fn start(&self, state: &AppState) -> Result<()>;
-    /// Validate and snapshot the whole attachment batch before recording it.
-    fn store_attachment(
-        &self,
-        state: &AppState,
-        produced: ProducedResult,
-    ) -> Result<connections::PreparedResult> {
-        let prepared = connections::prepare_result(
-            state,
-            self.record_id(),
-            produced.result,
-            &produced.attachments,
-        );
-        clean_staging(&produced.attachments);
-        prepared
-    }
-    fn finish(
-        &self,
-        state: &AppState,
-        result: ProducedResult,
-        duration_ms: i64,
-    ) -> Result<connections::PreparedResult>;
+pub(crate) enum CallRecorder<'a> {
+    Thread {
+        id: &'a str,
+        thread: &'a str,
+        pending: Option<&'a connections::PendingStart>,
+    },
+    Conversation {
+        conversation: &'a str,
+        call: &'a ToolCallRecord,
+    },
 }
 
-pub(crate) struct ThreadRecorder<'a> {
-    pub id: &'a str,
-    pub thread: &'a str,
-    pub pending: Option<&'a connections::PendingStart>,
-}
-
-impl ToolCallRecorder for ThreadRecorder<'_> {
-    fn record_id(&self) -> &str {
-        self.id
-    }
-    fn start(&self, state: &AppState) -> Result<()> {
-        connections::insert_start(
-            state,
-            self.thread,
-            self.pending.expect("prepared activity start"),
-        )
+impl CallRecorder<'_> {
+    pub fn start(&self, state: &AppState) -> Result<()> {
+        match self {
+            Self::Thread {
+                thread, pending, ..
+            } => connections::insert_start(state, thread, pending.expect("prepared call start")),
+            Self::Conversation { call, .. } => conversations::start_tool_call(state, &call.id),
+        }
     }
 
-    fn finish(
-        &self,
-        state: &AppState,
-        produced: ProducedResult,
-        _duration_ms: i64,
-    ) -> Result<connections::PreparedResult> {
-        let prepared = self.store_attachment(state, produced)?;
-        connections::finish_prepared(state, self.id, prepared)
-    }
-}
-
-pub(crate) struct ConversationRecorder<'a> {
-    pub conversation: &'a str,
-    pub call: &'a ToolCallRecord,
-}
-
-impl ToolCallRecorder for ConversationRecorder<'_> {
-    fn record_id(&self) -> &str {
-        &self.call.id
-    }
-    fn start(&self, state: &AppState) -> Result<()> {
-        conversations::start_tool_call(state, &self.call.id)
-    }
-
-    fn finish(
+    /// One result validation and attachment snapshot path for both owners.
+    pub fn finish(
         &self,
         state: &AppState,
         produced: ProducedResult,
         duration_ms: i64,
     ) -> Result<connections::PreparedResult> {
-        let prepared = self.store_attachment(state, produced)?;
+        let id = match self {
+            Self::Thread { id, .. } => *id,
+            Self::Conversation { call, .. } => &call.id,
+        };
         let prepared =
-            conversations::finish_prepared_tool_call(state, &self.call.id, prepared, duration_ms)?;
-        conversations::events::tool_finished(state, self.conversation, self.call);
-        Ok(prepared)
+            connections::prepare_result(state, id, produced.result, &produced.attachments);
+        clean_staging(&produced.attachments);
+        let prepared = prepared?;
+        match self {
+            Self::Thread { .. } => connections::finish_prepared(state, id, prepared),
+            Self::Conversation { conversation, call } => {
+                let prepared =
+                    conversations::finish_prepared_tool_call(state, id, prepared, duration_ms)?;
+                conversations::events::tool_finished(state, conversation, call);
+                Ok(prepared)
+            }
+        }
     }
 }
 

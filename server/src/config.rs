@@ -53,7 +53,6 @@ impl Config {
 
     pub fn load_from_storage(storage: StoragePaths) -> Result<Self> {
         let settings = Settings::load(&storage)?;
-        settings.validate()?;
         Ok(Self {
             service_url: service_url(|name| env::var(name).ok())?,
             web_port: settings.ports.web.get(),

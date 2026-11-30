@@ -1,4 +1,4 @@
-import { Cell, If, type AsyncDerivedCell, type SourceCell } from "retend";
+import { Cell, If, type AsyncDerivedCell } from "retend";
 import { Icon } from "squire-ui";
 
 import { ClientIcon, knownClient } from "./ClientName";
@@ -74,27 +74,27 @@ interface AddAppProps {
   remote: RemoteAccessModel;
   target: AppTarget;
   openTarget: AsyncDerivedCell<string | null>;
-  expanded: SourceCell<string | null | undefined>;
+  onExpandedChange: (next: string | null) => void;
 }
 
 /** Client-specific setup with a shared endpoint and OAuth device authorization. */
 export function AddApp(props: AddAppProps) {
-  const { remote, target, openTarget, expanded } = props;
+  const { remote, target, openTarget, onExpandedChange } = props;
   const isOpen = Cell.derivedAsync(async (get) => (await get(openTarget)) === target.name);
   const address = Cell.derivedAsync(async (get) => (await get(remote.status)).mcpUrl);
   const toggle = async () => {
-    expanded.set((await openTarget.get()) === target.name ? null : target.name);
+    onExpandedChange((await openTarget.get()) === target.name ? null : target.name);
   };
   const copy = async () => remote.copy(await address.get());
 
   return (
     <div>
-      <button type="button" class={classes.addApp} aria-expanded={isOpen} onClick={toggle}>
+      <button type="button" aria-expanded={isOpen} class={classes.addApp} onClick={toggle}>
         {If(knownClient(target.name), (name) => (
           <ClientIcon name={name} class={classes.appIcon} />
         ))}
         <span class={classes.addAppName}>{target.name}</span>
-        <Icon name="caret" class={classes.addCaret} aria-hidden="true" />
+        <Icon name="caret" aria-hidden="true" class={classes.addCaret} />
       </button>
       {If(isOpen, () => (
         <>
@@ -106,11 +106,11 @@ export function AddApp(props: AddAppProps) {
                   <p>
                     Open{" "}
                     <a
-                      class={classes.stepLink}
                       href={entry.url}
                       target="_blank"
                       rel="noopener noreferrer"
                       aria-label={`${entry.label} (opens in a new tab)`}
+                      class={classes.stepLink}
                     >
                       {entry.label}
                     </a>
@@ -139,14 +139,14 @@ export function AddApp(props: AddAppProps) {
             </li>
             <li>
               <span class={classes.stepNumber}>4</span>
-              <p>Sign in to Squire, choose this computer, and approve access.</p>
+              <p>Sign in to Squire, choose this device, and approve access.</p>
             </li>
           </ol>
           {If(target.note, (note) => (
             <p class={classes.appNote}>{note}</p>
           ))}
           {If(target.docs, (href) => (
-            <a class={classes.appDocs} href={href} target="_blank" rel="noopener noreferrer">
+            <a href={href} target="_blank" rel="noopener noreferrer" class={classes.appDocs}>
               Setup help
             </a>
           ))}

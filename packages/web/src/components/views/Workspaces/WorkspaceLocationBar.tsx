@@ -22,15 +22,15 @@ export function WorkspaceLocationBar(props: WorkspaceLocationBarProps) {
     <>
       <div class={classes.toolbar}>
         {If(modal.hasDrives, () => (
-          <div class={classes.drives} role="group" aria-label="Drives">
+          <div role="group" aria-label="Drives" class={classes.drives}>
             {For(modal.drives, (drive) => (
               <button
-                class={classes.driveButton}
                 type="button"
                 title={drive.path}
                 aria-label={`Open drive ${drive.name}`}
                 aria-pressed={String(drive.current)}
                 disabled={modal.controlsBusy}
+                class={classes.driveButton}
                 onClick={() => {
                   modal.openDirectory(drive.path);
                 }}
@@ -41,37 +41,37 @@ export function WorkspaceLocationBar(props: WorkspaceLocationBarProps) {
           </div>
         ))}
         <SearchInput
-          class={classes.pathField}
           model={modal.query}
           placeholder="Filter folders, or type a full path and press Enter"
           label="Filter folders or open a path"
+          class={classes.pathField}
           onSearch={modal.submitQuery}
         />
       </div>
       {If(modal.pathError, (message) => (
-        <p class={classes.pathError} role="alert" title={message}>
+        <p role="alert" title={message} class={classes.pathError}>
           {message}
         </p>
       ))}
 
-      <nav class={classes.breadcrumbs} aria-label="Current folder">
+      <nav aria-label="Current folder" class={classes.breadcrumbs}>
         <button
-          class={classes.rootButton}
           type="button"
           title="Home"
           aria-label="Go to home folder"
           disabled={modal.controlsBusy}
+          class={classes.rootButton}
           onClick={goHome}
         >
           <Icon name="home" aria-hidden="true" />
         </button>
         {If(modal.parentPath, (parent) => (
           <button
-            class={[classes.rootButton, classes.upButton]}
             type="button"
             title={parent}
             aria-label="Go up one folder"
             disabled={modal.controlsBusy}
+            class={[classes.rootButton, classes.upButton]}
             onClick={() => {
               modal.openDirectory(parent);
             }}
@@ -81,12 +81,12 @@ export function WorkspaceLocationBar(props: WorkspaceLocationBarProps) {
         ))}
         {For(modal.breadcrumbs, (breadcrumb) => (
           <>
-            <Icon class={classes.breadcrumbSeparator} name="caret" aria-hidden="true" />
+            <Icon name="caret" aria-hidden="true" class={classes.breadcrumbSeparator} />
             <button
-              class={classes.breadcrumbButton}
               type="button"
               title={breadcrumb.path}
               disabled={modal.controlsBusy}
+              class={classes.breadcrumbButton}
               onClick={() => {
                 modal.openDirectory(breadcrumb.path);
               }}

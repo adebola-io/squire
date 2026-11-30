@@ -1,10 +1,12 @@
-import { AsyncCell, Cell, If } from "retend";
+import { AsyncCell, Cell } from "retend";
 import { Icon } from "squire-ui";
 
+import { ErrorToast } from "@/components/ui/ErrorToast";
 import { updateProvider } from "@/platform/desktopClient";
 import type { DesktopProviderProfile } from "@/platform/desktopClient";
-import { useChat } from "@/scopes/ChatScope";
 import { useLiveValue } from "@/utils/fieldValue";
+
+import { useSettings } from "./SettingsScope";
 
 import classes from "./Providers.module.css";
 
@@ -21,7 +23,7 @@ interface ProviderTitleProps {
  */
 export function ProviderTitle(props: ProviderTitleProps) {
   const { initial, profile } = props;
-  const { refreshProviders } = useChat();
+  const { device, refreshProviders } = useSettings();
   // Latest name reported by the server: the display fallback and the rename baseline.
   const savedName = Cell.source(initial.displayName);
   // Null while the field follows the saved name, a string while it holds unsaved typing.
@@ -29,7 +31,7 @@ export function ProviderTitle(props: ProviderTitleProps) {
   const rename = Cell.task(async (name: string) => {
     const current = (await profile.get()) ?? initial;
     // Update only the name; omitted credential fields preserve saved values.
-    await updateProvider(current.id, {
+    await updateProvider(device.get(), current.id, {
       displayName: name,
       kind: current.kind,
       baseUrl: current.baseUrl,
@@ -77,28 +79,22 @@ export function ProviderTitle(props: ProviderTitleProps) {
 
   return (
     <div class={classes.titleBlock}>
-      <label class={classes.titleField} title="Rename provider">
+      <label title="Rename provider" class={classes.titleField}>
         <input
           ref={inputRef}
-          class={classes.titleInput}
           value={value}
           aria-label="Provider name"
           aria-busy={rename.pending}
+          class={classes.titleInput}
           onInput={(event) => {
             draft.set((event.currentTarget as HTMLInputElement).value);
           }}
           onKeyDown={onKeyDown}
           onBlur={onBlur}
         />
-        <Icon name="edit" class={classes.titleEditIcon} aria-hidden="true" />
+        <Icon name="edit" aria-hidden="true" class={classes.titleEditIcon} />
       </label>
-      {If(rename.error, (error) => {
-        return (
-          <p class={classes.error} role="alert">
-            {error.message}
-          </p>
-        );
-      })}
+      <ErrorToast error={rename.error} />
     </div>
   );
 }

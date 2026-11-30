@@ -1,16 +1,17 @@
 import { Button, Input } from "innate-ui";
-import { Cell, For, If, onConnected } from "retend";
+import { Cell, For, If } from "retend";
 import { Icon } from "squire-ui";
 
 import { LoadingState } from "@/components/ui/LoadingState";
 import type { DesktopProviderProfile, ModelInfo } from "@/platform/desktopClient";
-import { useChat } from "@/scopes/ChatScope";
 import { useLiveValue } from "@/utils/fieldValue";
+import { useAutoFocus } from "@/utils/hooks";
 import { toError } from "@/utils/misc";
 
 import { modelIcon } from "./modelIcon";
 import { ModelPickerList } from "./ModelPickerList";
 import { ModelPickerReasoning } from "./ModelPickerReasoning";
+import { useChatModelSource, type ModelSource } from "./modelSource";
 
 import classes from "./Chat.module.css";
 
@@ -43,25 +44,14 @@ function matches(model: ModelInfo, term: string) {
 }
 
 /** List models from all providers. Apply a selection only to subsequent requests. */
-function useModelPicker() {
-  const {
-    providers,
-    selectedModel,
-    modelIntent,
-    nativeOptions,
-    snapshot,
-    busy,
-    refreshProviders,
-    modelDiscovery,
-  } = useChat();
+function useModelPicker(source: ModelSource) {
+  const { providers, selectedModel, selectModel, refreshProviders, modelDiscovery, blocked } =
+    source;
   const search = Cell.source("");
   const searchRef = useLiveValue(search);
-  onConnected(searchRef, (input) => {
-    // Focus after the opening event, because the native popover restores trigger focus during
-    // that event.
-    const timeout = window.setTimeout(() => input.focus(), 0);
-    return () => window.clearTimeout(timeout);
-  });
+  // Focus after the opening event, because the native popover restores trigger focus during
+  // that event.
+  useAutoFocus(searchRef, { defer: "timeout" });
   const limit = Cell.source(PAGE_SIZE);
   // Exclude built-in providers without configured credentials.
   const profiles = Cell.derivedAsync(async (get) => {
@@ -157,20 +147,18 @@ function useModelPicker() {
       label: single ? "Use model ID" : `Use with ${entry.profile.displayName}`,
     }));
   });
-  const blocked = Cell.derived(() => {
-    return busy.get() || snapshot.get()?.conversation.executionStatus === "running";
-  });
   const loading = Cell.derived(() => providers.pending.get() || listed.pending.get());
   const ready = Cell.derived(() => !loading.get() && providers.error.get() === null);
   const chooseModel = (profile: string, id: string) => {
     if (blocked.get() || profile === "" || id === "") return;
-    modelIntent.set({ profileId: profile, modelId: id });
-    nativeOptions.set(null);
+    selectModel({ profileId: profile, modelId: id });
   };
   const retry = (profileId: string) => modelDiscovery.refresh(profileId);
   const updateSearch = (value: string) => {
-    search.set(value);
-    limit.set(PAGE_SIZE);
+    Cell.batch(() => {
+      search.set(value);
+      limit.set(PAGE_SIZE);
+    });
   };
   const showMore = () => limit.set(limit.get() + PAGE_SIZE);
   return {
@@ -196,13 +184,24 @@ function useModelPicker() {
 
 export type ModelPickerState = ReturnType<typeof useModelPicker>;
 
+/** The composer's reasoning-effort menu, shown under the list. */
+interface ModelPickerEffort {
+  /** Open while the reasoning-effort menu, portalled outside the picker, is showing. */
+  open: Cell<boolean>;
+  onOpenChange: (open: boolean) => void;
+}
+
 interface ModelPickerProps {
   onSelect?: () => void;
+  /** Defaults to the open conversation. */
+  source?: ModelSource;
+  /** Omit where no reasoning effort is chosen, such as for a routine. */
+  effort?: ModelPickerEffort;
 }
 
 export function ModelPicker(props: ModelPickerProps) {
-  const { onSelect } = props;
-  const picker = useModelPicker();
+  const { onSelect, effort, source } = props;
+  const picker = useModelPicker(source ?? useChatModelSource());
   const { search, searchRef, blocked } = picker;
   // Select models from result rows; Enter in the search field only submits the search.
   const ignoreSubmit = () => undefined;
@@ -216,18 +215,18 @@ export function ModelPicker(props: ModelPickerProps) {
             type="search"
             aria-label="Search models or enter a model ID"
             value={search}
-            onChange={picker.updateSearch}
             placeholder="Search models or enter an ID"
+            onChange={picker.updateSearch}
             {...{ autocomplete: "off", autofocus: true }}
           />
         </label>
       </form>
-      <div class={classes.modelPickerResults} aria-busy={picker.loading}>
+      <div aria-busy={picker.loading} class={classes.modelPickerResults}>
         {If(picker.loading, () => (
           <LoadingState region label="Fetching available models…" />
         ))}
         {If(picker.providers.error, (error) => (
-          <div class={classes.modelPickerError} role="alert">
+          <div role="alert" class={classes.modelPickerError}>
             <p>{error.message}</p>
             <Button type="button" variant="ghost" onClick={picker.refreshProviders}>
               Retry
@@ -235,7 +234,7 @@ export function ModelPicker(props: ModelPickerProps) {
           </div>
         ))}
         {If(picker.emptyMessage, (message) => (
-          <p class={classes.modelHint} role="status">
+          <p role="status" class={classes.modelHint}>
             {message}
           </p>
         ))}
@@ -248,10 +247,10 @@ export function ModelPicker(props: ModelPickerProps) {
             <Button
               type="button"
               variant="ghost"
-              class={classes.modelPickerCustom}
               disabled={blocked}
-              onClick={() => picker.chooseModel(target.profileId, picker.customId.get())}
               title={picker.customId}
+              class={classes.modelPickerCustom}
+              onClick={() => picker.chooseModel(target.profileId, picker.customId.get())}
             >
               <span>
                 {target.label} <strong>{picker.customId}</strong>
@@ -268,7 +267,13 @@ export function ModelPicker(props: ModelPickerProps) {
         {If(blocked, () => (
           <p class={classes.modelHint}>Stop or wait to change models.</p>
         ))}
-        <ModelPickerReasoning onSelect={onSelect} />
+        {If(effort, (menu) => (
+          <ModelPickerReasoning
+            open={menu.open}
+            onSelect={onSelect}
+            onOpenChange={menu.onOpenChange}
+          />
+        ))}
       </div>
     </div>
   );

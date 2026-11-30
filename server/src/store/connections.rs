@@ -27,10 +27,6 @@ pub struct ThreadHeader {
     pub running_count: i64,
     pub error_count: i64,
     pub rev: i64,
-    pub foreground_count: i64,
-    pub last_foreground_started_at: Option<i64>,
-    pub last_foreground_end_at: Option<i64>,
-    pub foreground_grace_ms: i64,
 }
 
 #[derive(Serialize)]
@@ -82,10 +78,6 @@ fn row_thread(r: &rusqlite::Row<'_>) -> rusqlite::Result<ThreadHeader> {
         running_count: r.get(7)?,
         error_count: r.get(8)?,
         rev: r.get(9)?,
-        foreground_count: r.get(10)?,
-        last_foreground_started_at: r.get(11)?,
-        last_foreground_end_at: r.get(12)?,
-        foreground_grace_ms: r.get(13)?,
     })
 }
 fn row_call(r: &rusqlite::Row<'_>) -> rusqlite::Result<CallHeader> {
@@ -104,13 +96,30 @@ fn row_call(r: &rusqlite::Row<'_>) -> rusqlite::Result<CallHeader> {
         command: r.get(11)?,
         cwd: r.get(12)?,
         metadata: r.get(13)?,
-        error: r.get(14)?,
+        error: r.get::<_, Option<String>>(14)?.or_else(|| {
+            (r.get::<_, String>(7).ok().as_deref() == Some("interrupted"))
+                .then(|| crate::conversations::OUTCOME_UNKNOWN.into())
+        }),
         payload_available: r.get::<_, Option<i64>>(15)?.is_some(),
     })
 }
-const THREAD_COLS: &str = "id, public_id, connection_id, title, started_at,
-    last_activity_at, call_count, running_count, error_count, rev,
-    foreground_count, last_foreground_started_at, last_foreground_end_at, foreground_grace_ms";
+/// Listed calls: top-level calls, and parallel children once promoted.
+const LISTED: &str = "(parent_public_id IS NULL OR detached_at IS NOT NULL)";
+
+/// A thread's columns for one table alias. Only the running count is derived; a
+/// restart can make a stored one stale. Every thread read selects these and maps
+/// them with `row_thread`, so a page and a single row cannot drift apart.
+fn thread_cols(table: &str) -> String {
+    format!(
+        "{table}.id, {table}.public_id, {table}.connection_id, {table}.title,
+         {table}.started_at, {table}.last_activity_at, {table}.call_count,
+         (SELECT COUNT(*) FROM calls x WHERE x.thread_id = {table}.id
+          AND x.status = 'running'
+          AND x.boot_id = (SELECT value FROM meta WHERE key = 'current_boot')
+          AND (x.parent_public_id IS NULL OR x.detached_at IS NOT NULL)),
+         {table}.error_count, {table}.rev"
+    )
+}
 
 /// A case-insensitive substring search over thread titles. A client whose
 /// name matches keeps all of its threads; any other client keeps only the
@@ -161,8 +170,12 @@ pub fn count_threads(db: &Connection, connection_id: i64, pattern: &str) -> Resu
         |r| r.get(0),
     )?)
 }
-const CALL_COLS: &str = "id, thread_id, source, tool, description, plugin_id, action,
-    status, started_at, finished_at, duration_ms, command, cwd, metadata, error, payload_id";
+const CALL_COLS: &str =
+    "CAST(public_id AS INTEGER), thread_id, source, tool, label, plugin_id, action,
+    CASE WHEN status='running' AND boot_id IS NOT
+    (SELECT value FROM meta WHERE key='current_boot')
+    THEN 'interrupted' ELSE status END,
+    started_at, finished_at, duration_ms, command, cwd, metadata, error, payload_id";
 
 /// Every client with its newest threads. Clients are ranked by how many
 /// threads they have, most first, and only that: activity reorders the
@@ -219,25 +232,43 @@ pub fn all_threads(
         |row| row.get(0),
     )?;
     let (at, id) = before.unwrap_or((i64::MAX, i64::MAX));
-    let mut stmt = tx.prepare(
-        "SELECT t.id, t.public_id, t.connection_id, t.title, t.started_at,
-                t.last_activity_at, t.call_count, t.running_count, t.error_count,
-                t.rev, t.foreground_count, t.last_foreground_started_at,
-                t.last_foreground_end_at, t.foreground_grace_ms, c.display_name
+    let mut stmt = tx.prepare(&format!(
+        "SELECT {}, c.display_name
          FROM threads t JOIN connections c ON c.id = t.connection_id
          WHERE (t.last_activity_at, t.id) < (?1, ?2)
            AND (?4 IS NULL OR c.display_name LIKE ?4 ESCAPE '\\'
                 OR t.title LIKE ?4 ESCAPE '\\')
          ORDER BY t.last_activity_at DESC, t.id DESC LIMIT ?3",
-    )?;
+        thread_cols("t")
+    ))?;
     let threads = stmt
         .query_map(params![at, id, limit.clamp(1, 1000), pattern], |row| {
-            Ok((row_thread(row)?, row.get(14)?))
+            Ok((row_thread(row)?, row.get(10)?))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     drop(stmt);
     tx.commit()?;
     Ok((threads, total))
+}
+
+/// One thread with the display name of the client that owns it, read exactly as
+/// `all_threads` reads a page of them. `None` means the thread is gone.
+pub fn thread_by_public_id(
+    db: &Connection,
+    public_id: &str,
+) -> Result<Option<(ThreadHeader, String)>> {
+    Ok(db
+        .query_row(
+            &format!(
+                "SELECT {}, c.display_name
+                 FROM threads t JOIN connections c ON c.id = t.connection_id
+                 WHERE t.public_id = ?1",
+                thread_cols("t")
+            ),
+            [public_id],
+            |row| Ok((row_thread(row)?, row.get(10)?)),
+        )
+        .optional()?)
 }
 
 pub fn threads(
@@ -249,10 +280,11 @@ pub fn threads(
 ) -> Result<Vec<ThreadHeader>> {
     let (at, id) = before.unwrap_or((i64::MAX, i64::MAX));
     let mut stmt = db.prepare(&format!(
-        "SELECT {THREAD_COLS} FROM threads WHERE connection_id = ?1
-         AND (last_activity_at,id) < (?2,?3)
-         AND (?5 IS NULL OR title LIKE ?5 ESCAPE '\\')
-         ORDER BY last_activity_at DESC,id DESC LIMIT ?4"
+        "SELECT {} FROM threads t WHERE t.connection_id = ?1
+         AND (t.last_activity_at,t.id) < (?2,?3)
+         AND (?5 IS NULL OR t.title LIKE ?5 ESCAPE '\\')
+         ORDER BY t.last_activity_at DESC,t.id DESC LIMIT ?4",
+        thread_cols("t")
     ))?;
     let rows = stmt
         .query_map(
@@ -271,8 +303,8 @@ pub fn calls(
 ) -> Result<Vec<CallHeader>> {
     let (at, id) = before.unwrap_or((i64::MAX, i64::MAX));
     let mut stmt = db.prepare(&format!(
-        "SELECT {CALL_COLS} FROM thread_calls WHERE thread_id = ?1
-         AND (started_at,id) < (?2,?3) ORDER BY started_at DESC,id DESC LIMIT ?4"
+        "SELECT {CALL_COLS} FROM calls WHERE thread_id = ?1 AND {LISTED}
+         AND (started_at,CAST(public_id AS INTEGER)) < (?2,?3) ORDER BY started_at DESC,CAST(public_id AS INTEGER) DESC LIMIT ?4"
     ))?;
     let rows = stmt
         .query_map(params![thread_id, at, id, limit.clamp(1, 201)], row_call)?
@@ -287,8 +319,8 @@ pub fn call_payload(
 ) -> Result<Option<(String, Option<String>)>> {
     Ok(db
         .query_row(
-            "SELECT p.args_json, p.result_json FROM thread_calls c
-         JOIN payloads p ON p.id = c.payload_id WHERE c.thread_id = ?1 AND c.id = ?2",
+            "SELECT p.args_json, p.result_json FROM calls c
+         JOIN payloads p ON p.id = c.payload_id WHERE c.thread_id = ?1 AND c.public_id = CAST(?2 AS TEXT)",
             params![thread_id, call_id],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
@@ -305,8 +337,11 @@ pub fn prune_payloads(
     let cutoff = now - retention_days.max(1) * 86_400_000;
     let ids: Vec<i64> = {
         let mut stmt = tx.prepare(
-            "SELECT payload_id FROM thread_calls INDEXED BY thread_calls_by_time
-             WHERE started_at < ?1 AND payload_id IS NOT NULL AND status <> 'running' LIMIT 500",
+            "SELECT payload_id FROM calls INDEXED BY calls_by_time
+             WHERE started_at < ?1 AND thread_id IS NOT NULL AND payload_id IS NOT NULL
+               AND (status <> 'running' OR boot_id IS NOT
+                    (SELECT value FROM meta WHERE key='current_boot'))
+             LIMIT 500",
         )?;
         let rows = stmt.query_map([cutoff], |r| r.get(0))?;
         rows.collect::<rusqlite::Result<_>>()?

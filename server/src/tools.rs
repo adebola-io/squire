@@ -3,12 +3,13 @@ mod filesystem;
 mod gitignore;
 pub(crate) mod recorder;
 pub mod registry;
+mod routines;
 mod search;
 mod web;
 
-use crate::{connections, plugins, roots, skills, state::AppState, util};
+use crate::{connections, personalization, plugins, roots, skills, state::AppState, util};
 use anyhow::{bail, Context, Result};
-use recorder::{ThreadRecorder, ToolCallRecorder};
+use recorder::CallRecorder;
 use serde_json::{json, Value};
 use std::{fmt::Write as _, future::Future, path::PathBuf, pin::Pin};
 use tokio_util::sync::CancellationToken;
@@ -41,8 +42,6 @@ pub(crate) struct AttachmentSlot {
 pub(crate) struct ProducedResult {
     pub result: Value,
     pub attachments: Vec<AttachmentSlot>,
-    /// The action worker owns this activity row, including while it is running.
-    pub recorded: bool,
 }
 
 impl ProducedResult {
@@ -56,7 +55,6 @@ impl ProducedResult {
                     bytes: None,
                 })
                 .collect(),
-            recorded: false,
         }
     }
     pub fn success(value: Value) -> Self {
@@ -74,8 +72,12 @@ impl ProducedResult {
 pub(crate) struct CallContext {
     pub source: String,
     pub activity_id: Option<String>,
+    /// The `multi_tool_use_parallel` call a child runs under, if any.
+    pub parent_id: Option<String>,
     pub owner: crate::jobs::JobOwner,
     pub cancellation: CancellationToken,
+    /// Routine run that owns this tool call, if any (§1.4).
+    pub run: Option<crate::routines::types::RunContext>,
 }
 
 /// The thread a tool call is recorded under.
@@ -161,7 +163,7 @@ pub async fn run_with_source_and_client_cancellable(
         ),
     };
     // Serialize on this thread and hand owned rows to one blocking hop.
-    let pending = connections::prepare_start(source, name, &args);
+    let pending = connections::prepare_start(state, source, name, &args);
     let (thread_id, id) = blocking(state, move |state| {
         let thread_id = match target {
             ThreadTarget::Existing(thread_id) => thread_id,
@@ -180,7 +182,7 @@ pub async fn run_with_source_and_client_cancellable(
             }
         };
         // The insert's foreign key is the thread check.
-        ThreadRecorder {
+        CallRecorder::Thread {
             id: &pending.id,
             thread: &thread_id,
             pending: Some(&pending),
@@ -191,23 +193,10 @@ pub async fn run_with_source_and_client_cancellable(
     .await?;
     state.emit_thread_activity(&thread_id);
     let result = if let Some((title, description)) = &start_thread_args {
-        let task = format!("{title}\n{description}");
-        let (action_sets, ranked_actions) = plugins::thread_action_context(state, &task)?;
-        let recommended = plugins::initial_actions_text(&ranked_actions);
-        let action_summary = action_sets_summary_text(&action_sets);
-        let actions = if recommended.is_empty() {
-            action_summary
-        } else {
-            format!("{recommended}\n\n{action_summary}")
-        };
-        Ok(success(json!({
-            "skills": compact_skills()?,
-            "roots": roots::visible_paths_text(state)?,
-            "thread_id": thread_id,
-            "thread_guidance": "To avoid clutter, start_thread should not be called again. This thread_id can be reused for all subsequent Squire tool calls, even if the task or context changes. _One thread is enough_.",
-            "actions": actions,
-            "background_jobs": "Long-running Plugin Actions started with use_action are automatically promoted to background jobs after the foreground wait. Calling check_job waits briefly and may return running again. Calling cancel_job with that ID terminates the job. Long-running actions rely on Squire's background job management rather than rerunning the action, Python scripts, subprocesses, or polling loops.",
-        })))
+        let mut bootstrap = bootstrap_context(state, &format!("{title}\n{description}"))?;
+        bootstrap["thread_id"] = json!(thread_id);
+        bootstrap["thread_guidance"] = json!("To avoid clutter, start_thread should not be called again. This thread_id can be reused for all subsequent Squire tool calls, even if the task or context changes. _One thread is enough_.");
+        Ok(success(bootstrap))
     } else {
         run_inner(
             state,
@@ -216,14 +205,21 @@ pub async fn run_with_source_and_client_cancellable(
             CallContext {
                 source: source.into(),
                 activity_id: Some(id.clone()),
+                parent_id: None,
                 owner: crate::jobs::JobOwner::Thread(thread_id.clone()),
                 cancellation,
+                run: None,
             },
         )
         .await
     };
+    // Calls routed through the jobs worker are finished by that worker, which
+    // owns the row for as long as the command runs. A routing failure returns
+    // Err before the worker exists, so the row is finished here instead.
+    let routed_to_jobs = name == "shell";
+    let worker_finished = routed_to_jobs && result.is_ok();
     let produced = result.unwrap_or_else(error);
-    if produced.recorded {
+    if worker_finished {
         let mimes = produced
             .result
             .get("attachments")
@@ -260,7 +256,7 @@ pub async fn run_with_source_and_client_cancellable(
     // all blocking work; keep them off the async workers.
     let finish_id = id.clone();
     let finished = blocking(state, move |state| {
-        let recorder = ThreadRecorder {
+        let recorder = CallRecorder::Thread {
             id: &finish_id,
             thread: "",
             pending: None,
@@ -289,67 +285,70 @@ fn run_inner<'a>(
     args: Value,
     context: CallContext,
 ) -> Pin<Box<dyn Future<Output = Result<ProducedResult>> + Send + 'a>> {
+    let cancellation = context.cancellation.clone();
     Box::pin(async move {
-        let value = match name {
-            "multi_tool_use_parallel" => return multi_tool(state, args, context).await,
-            "use_action" => return crate::jobs::run(state, args, context).await,
-            "check_job" => {
-                return crate::jobs::check(
-                    state,
-                    util::arg_str(&args, "job")?,
-                    &context.owner,
-                    &context.cancellation,
-                )
-                .await
-            }
-            "cancel_job" => {
-                return crate::jobs::cancel(state, util::arg_str(&args, "job")?, &context.owner)
-                    .await
-            }
-            "ping" => Ok(json!("pong")),
-            "read_files" => run_blocking(state, args, filesystem::read_files).await,
-            "edit_files" => run_blocking(state, args, filesystem::edit_files).await,
-            "write_files" => run_blocking(state, args, filesystem::write_files).await,
-            "delete" => run_blocking(state, args, filesystem::delete).await,
-            "mkdir" => run_blocking(state, args, filesystem::mkdir).await,
-            "get_file_tree" => run_blocking(state, args, filesystem::file_tree).await,
-            "search_files" => run_blocking(state, args, search::search_files).await,
-            "search_file_contents" => search::search_file_contents(state, args).await,
-            // A cold catalog reads and parses the plugin catalog, so stay off the
-            // async workers.
-            "search_actions" => run_blocking(state, args, search_actions).await,
-            "use_skills" => {
-                run_blocking(state, args, |_state, args| skills::use_skills(args)).await
-            }
-            "read_skill_resources" => {
-                run_blocking(state, args, |_state, args| skills::read_resources(args)).await
-            }
-            "web_search" => web::search(state, args).await,
-            "web_search_images" => return web::search_images(state, args).await,
-            "fetch_page" => web::fetch_page(state, args).await,
-            _ if plugins::action_exists(state, name) => {
-                // Accept installed Action IDs directly, including parallel children.
-                // Keep execution, validation and permissions on the use_action path.
-                let mut action_args = args;
-                if context.activity_id.is_some()
-                    && matches!(&context.owner, crate::jobs::JobOwner::Thread(_))
-                {
-                    // Top-level Remote Access calls carry the routing thread_id,
-                    // which is not an Action argument.
-                    if let Some(args) = action_args.as_object_mut() {
-                        args.remove("thread_id");
+        cancellation
+            .run_until_cancelled(async move {
+                if let Some(run) = &context.run {
+                    if let Some(refusal) =
+                        crate::routines::guard::refusal_for_native_tool(run, name)
+                    {
+                        return Ok(error(refusal));
                     }
                 }
-                return crate::jobs::run(
-                    state,
-                    json!({ "action": name, "args": action_args }),
-                    context,
-                )
-                .await;
-            }
-            _ => bail!("Unknown tool: {name}"),
-        }?;
-        Ok(success(value))
+                let value = match name {
+                    "multi_tool_use_parallel" => return multi_tool(state, args, context).await,
+                    "shell" => return crate::jobs::run_shell(state, args, context).await,
+                    "check_job" => {
+                        return crate::jobs::check(
+                            state,
+                            util::arg_str(&args, "job")?,
+                            &context.owner,
+                            &context.cancellation,
+                        )
+                        .await
+                    }
+                    "cancel_job" => {
+                        return crate::jobs::cancel(
+                            state,
+                            util::arg_str(&args, "job")?,
+                            &context.owner,
+                        )
+                        .await
+                    }
+                    "ping" => Ok(json!("pong")),
+                    "read_files" => run_blocking(state, args, filesystem::read_files).await,
+                    "edit_files" => run_blocking(state, args, filesystem::edit_files).await,
+                    "write_files" => run_blocking(state, args, filesystem::write_files).await,
+                    "delete" => run_blocking(state, args, filesystem::delete).await,
+                    "get_file_tree" => run_blocking(state, args, filesystem::file_tree).await,
+                    "search_files" => run_blocking(state, args, search::search_files).await,
+                    "search_file_contents" => search::search_file_contents(state, args).await,
+                    "use_skills" => {
+                        run_blocking(state, args, |_state, args| skills::use_skills(args)).await
+                    }
+                    "read_skill_resources" => {
+                        run_blocking(state, args, |_state, args| skills::read_resources(args)).await
+                    }
+                    "web_search" => web::search(state, args).await,
+                    "web_search_images" => return web::search_images(state, args).await,
+                    "fetch_page" => web::fetch_page(state, args).await,
+                    "list_routine_events" => routines::list_routine_events(state).await,
+                    "create_routine" => {
+                        routines::create_routine(state, args, &context.owner, context.run.as_ref())
+                            .await
+                    }
+                    "update_routine" => {
+                        routines::update_routine(state, args, &context.owner, context.run.as_ref())
+                            .await
+                    }
+                    "get_routines" => routines::get_routines(state, args, &context.owner).await,
+                    _ => bail!("Unknown tool: {name}"),
+                }?;
+                Ok(success(value))
+            })
+            .await
+            .context("The call was cancelled")?
     })
 }
 
@@ -373,23 +372,25 @@ async fn blocking<T: Send + 'static>(
 /// The native tools Squire's own agent calls, without an activity thread.
 /// Discovery and dispatch use the same live catalog as external clients.
 pub const AGENT_NATIVE_TOOLS: &[&str] = &[
+    "shell",
     "read_files",
     "edit_files",
     "write_files",
     "delete",
-    "mkdir",
     "get_file_tree",
     "search_files",
     "search_file_contents",
     "use_skills",
     "read_skill_resources",
-    "search_actions",
-    "use_action",
     "check_job",
     "cancel_job",
     "web_search",
     "web_search_images",
     "fetch_page",
+    "list_routine_events",
+    "create_routine",
+    "update_routine",
+    "get_routines",
 ];
 
 /// Runs one native tool without recording it anywhere; the caller owns the
@@ -401,29 +402,52 @@ pub(crate) async fn execute(
     name: &str,
     args: Value,
     cancellation: CancellationToken,
+    run: Option<crate::routines::types::RunContext>,
 ) -> ProducedResult {
-    if !AGENT_NATIVE_TOOLS.contains(&name) && !plugins::action_exists(state, name) {
+    if !AGENT_NATIVE_TOOLS.contains(&name) && name != "multi_tool_use_parallel" {
         return error(format!("Unknown tool: {name}"));
     }
     let context = CallContext {
         source: "conversation".into(),
         activity_id: Some(call_id.to_string()),
+        parent_id: None,
         owner,
         cancellation,
+        run,
     };
     run_inner(state, name, args, context)
         .await
         .unwrap_or_else(error)
 }
 
-fn search_actions(state: &AppState, args: Value) -> Result<Value> {
-    let (keywords, limit) = args::SearchActionsArgs::parse(&args)?;
-    let keywords_ref: Vec<&str> = keywords.iter().map(String::as_str).collect();
-    Ok(serde_json::to_value(plugins::search_actions(
-        state,
-        &keywords_ref,
-        limit,
-    )?)?)
+/// What an agent should know before its first Squire tool call: visible
+/// roots, installed skills, Plugin Actions ranked for `task`, background job
+/// guidance and the user's preferences. Thread startup and ACP agents share it.
+pub(crate) fn bootstrap_context(state: &AppState, task: &str) -> Result<Value> {
+    let (action_sets, ranked_actions) = plugins::thread_action_context(state, task)?;
+    let recommended = plugins::initial_actions_text(&ranked_actions);
+    let action_summary = action_sets_summary_text(&action_sets);
+    let actions = if recommended.is_empty() {
+        action_summary
+    } else {
+        format!("{recommended}\n\n{action_summary}")
+    };
+    let mut bootstrap = json!({
+        "skills": compact_skills()?,
+        "roots": roots::visible_paths_text(state)?,
+        "actions": actions,
+        "background_jobs": "Long-running `shell` commands (including `squire action` pipelines) are automatically promoted to background jobs after the foreground wait. Calling `check_job` waits briefly and may return running again. Calling `cancel_job` with that ID terminates the job. Rely on Squire's background job management rather than rerunning the command or writing polling loops.",
+    });
+    add_thread_personalization(&mut bootstrap, &state.store);
+    Ok(bootstrap)
+}
+
+/// Supply the selected computer's preferences once, as part of thread startup.
+/// Omit the field for the default preset and empty notes to keep the bootstrap compact.
+fn add_thread_personalization(bootstrap: &mut Value, store: &crate::store::Store) {
+    if let Some(section) = personalization::prompt_section_from_store(store) {
+        bootstrap["personalization"] = json!(section);
+    }
 }
 
 fn start_thread_arg(args: &Value, name: &str, max_length: usize) -> Result<String> {
@@ -457,9 +481,7 @@ fn action_sets_summary_text(action_sets: &[String]) -> String {
         return "No Plugin Actions are installed.".to_string();
     }
     let names = action_sets.join(", ");
-    format!(
-        "Action sets available: {names}. If none of these match what you need, call search_actions with a few keywords."
-    )
+    format!("Action sets available: {names}. Run or discover them via `squire action` in `shell`.")
 }
 
 async fn multi_tool(
@@ -487,6 +509,7 @@ async fn multi_tool(
         let state = state.clone();
         let context = CallContext {
             activity_id: None,
+            parent_id: context.activity_id.clone(),
             ..context.clone()
         };
         let task = tokio::spawn(async move {
@@ -538,6 +561,5 @@ async fn multi_tool(
     Ok(ProducedResult {
         result,
         attachments: slots,
-        recorded: false,
     })
 }

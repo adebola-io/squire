@@ -1,8 +1,8 @@
 import {
-  escapeHtml,
-  highlightLines,
+  highlightLineTokens,
   languageForPath,
   toLines,
+  type CodeLineTokens,
   type LineChange,
 } from "@squire/markdown/highlight";
 import { diffWordsWithSpace, structuredPatch, type Change, type StructuredPatchHunk } from "diff";
@@ -20,8 +20,8 @@ export interface PreviewLine {
    * numbers.
    */
   label: string;
-  /** Escaped syntax markup for one source line. */
-  html: string;
+  /** Structured syntax tokens for one source line. */
+  tokens: CodeLineTokens;
 }
 
 export interface FilePreviewModel {
@@ -145,16 +145,20 @@ async function diffLines(before: string, after: string, language: string): Promi
 
   // Show the full file when an edit produces no diff.
   if (hunks.length === 0) {
-    const whole = await highlightLines(after, language);
-    const rows: PreviewLine[] = whole.lines.map((html) => ({ kind: "context", label: "", html }));
+    const whole = await highlightLineTokens(after, language);
+    const rows: PreviewLine[] = whole.lines.map((tokens) => ({
+      kind: "context",
+      label: "",
+      tokens,
+    }));
     return { lines: rows, plain: whole.plain, truncated: false };
   }
 
   for (const hunk of hunks) {
-    if (lines.length > 0) lines.push({ kind: "gap", label: "", html: "" });
+    if (lines.length > 0) lines.push({ kind: "gap", label: "", tokens: [] });
     const emphasis = emphasisFor(hunk);
-    const oldSide = await highlightLines(sideText(hunk.lines, "+"), language, emphasis.old);
-    const newSide = await highlightLines(sideText(hunk.lines, "-"), language, emphasis.next);
+    const oldSide = await highlightLineTokens(sideText(hunk.lines, "+"), language, emphasis.old);
+    const newSide = await highlightLineTokens(sideText(hunk.lines, "-"), language, emphasis.next);
     plain ||= oldSide.plain || newSide.plain;
 
     let old = 0;
@@ -163,11 +167,11 @@ async function diffLines(before: string, after: string, language: string): Promi
       if (!isContent(line)) continue;
       const text = lineText(line);
       if (line.startsWith("-")) {
-        lines.push({ kind: "remove", label: "", html: oldSide.lines[old++] ?? escapeHtml(text) });
+        lines.push({ kind: "remove", label: "", tokens: oldSide.lines[old++] ?? [{ text }] });
       } else if (line.startsWith("+")) {
-        lines.push({ kind: "add", label: "", html: newSide.lines[next++] ?? escapeHtml(text) });
+        lines.push({ kind: "add", label: "", tokens: newSide.lines[next++] ?? [{ text }] });
       } else {
-        lines.push({ kind: "context", label: "", html: newSide.lines[next++] ?? escapeHtml(text) });
+        lines.push({ kind: "context", label: "", tokens: newSide.lines[next++] ?? [{ text }] });
         old += 1;
       }
     }
@@ -184,12 +188,12 @@ async function numberedLines(
   // Only the rows a preview shows are highlighted.
   const all = toLines(content);
   const shown = all.slice(0, MAX_ROWS);
-  const { lines, plain } = await highlightLines(shown.join("\n"), language);
+  const { lines, plain } = await highlightLineTokens(shown.join("\n"), language);
   const first = Number.isInteger(startLine) && startLine > 0 ? startLine : 1;
-  const rows: PreviewLine[] = lines.map((html, index) => ({
+  const rows: PreviewLine[] = lines.map((tokens, index) => ({
     kind: "context",
     label: String(first + index),
-    html,
+    tokens,
   }));
   return { lines: rows, plain, truncated: all.length > shown.length };
 }

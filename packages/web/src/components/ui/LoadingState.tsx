@@ -19,10 +19,10 @@ export function LoadingState(props: LoadingStateProps) {
   const failure = Cell.derived(() => error?.get() ?? null);
   const busy = Cell.derived(() => failure.get() === null);
   return (
-    <div class={classes.loading} data-screen={screen} data-region={region} aria-busy={busy}>
+    <div data-screen={screen} data-region={region} aria-busy={busy} class={classes.loading}>
       {If(failure, {
         true: (message) => (
-          <div class={classes.failure} role="alert">
+          <div role="alert" class={classes.failure}>
             <p title={message}>{message}</p>
             {If(onRetry, () => (
               <Button variant="outline" onClick={onRetry}>
@@ -32,8 +32,8 @@ export function LoadingState(props: LoadingStateProps) {
           </div>
         ),
         false: () => (
-          <div class={classes.waiting} role="status" aria-label={label}>
-            <Icon name="loading" class={classes.spinner} aria-hidden="true" />
+          <div role="status" aria-label={label} class={classes.waiting}>
+            <Icon name="loading" aria-hidden="true" class={classes.spinner} />
             <span>{label}</span>
           </div>
         ),

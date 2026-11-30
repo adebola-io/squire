@@ -1,0 +1,106 @@
+/*
+ * The account menu's look, for every menu of options. Innate's own padding contains each item's
+ * touch-target overhang, so it is kept.
+ *
+ * Each rule is wrapped in :where(), so it weighs nothing: unlayered, it still overrides Innate's
+ * layered defaults, and a menu's own class always overrides it, whatever order the sheets load in.
+ */
+:where(.content) {
+  min-inline-size: calc(var(--squire-space-4) * 5);
+  max-inline-size: var(--squire-popup-width-large);
+  font: var(--text-small);
+}
+
+/* The same surface as Innate's menu, for a menu that is not Innate's. */
+:where(.surface) {
+  display: flex;
+  flex-direction: column;
+  gap: var(--innate-border-width);
+  min-inline-size: calc(var(--squire-space-4) * 5);
+  max-inline-size: var(--squire-popup-width-large);
+  margin: 0;
+  padding: var(--innate-space-1-5);
+  border: 0;
+  border-radius: var(--innate-radius-md);
+  outline: 0;
+  background: var(--innate-color-control);
+  box-shadow: var(--innate-shadow-popover);
+  color: var(--base);
+  font: var(--text-small);
+}
+
+:where(.item) {
+  display: flex;
+  align-items: center;
+  gap: var(--squire-space-1);
+  inline-size: 100%;
+  min-block-size: var(--squire-space-4);
+  padding: 0 var(--squire-space-1);
+  border-radius: var(--squire-round-sm);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  text-decoration: none;
+
+  svg {
+    flex: none;
+    inline-size: var(--squire-space-2);
+    block-size: var(--squire-space-2);
+  }
+
+  &:hover:not(:disabled),
+  &[data-highlighted="true"],
+  &:focus-visible {
+    background: var(--hover-state-lighter);
+  }
+
+  &:active:not(:disabled) {
+    background: var(--hover-state);
+  }
+
+  &:focus-visible {
+    outline: var(--squire-focus-ring);
+    outline-offset: var(--squire-space-quarter);
+  }
+
+  /* Shown but not choosable, such as a paired computer that is offline. */
+  &:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  &[data-tone="danger"] {
+    color: var(--error);
+  }
+}
+
+:where(.label) {
+  padding: var(--squire-space-half) var(--squire-space-1);
+  color: var(--faint);
+  font: var(--text-small);
+}
+
+:where(.separator) {
+  margin: var(--squire-space-half) var(--squire-space-1);
+}
+
+/* An item with a second line: the name, and its state under it. */
+.text {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-inline-size: 0;
+  padding-block: var(--squire-space-half);
+}
+
+.name,
+.detail {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.detail {
+  color: var(--faint);
+}

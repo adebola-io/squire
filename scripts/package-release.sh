@@ -69,7 +69,31 @@ case "$target" in
     fi
     asset="$out_dir/squire-$target.zip"
     rm -f "$asset"
-    (cd "$staging" && 7z a -tzip -bso0 -bsp0 "$asset" "squire$exe" README.md)
+    win_files="squire$exe README.md"
+    if [ -n "${SQUIRE_BUSYBOX_EXE:-}" ]; then
+      if [ ! -f "$SQUIRE_BUSYBOX_EXE" ]; then
+        echo "error: SQUIRE_BUSYBOX_EXE does not exist: $SQUIRE_BUSYBOX_EXE" >&2
+        exit 1
+      fi
+      cp "$SQUIRE_BUSYBOX_EXE" "$staging/busybox.exe"
+      cat > "$staging/BUSYBOX-LICENSE.txt" <<EOF
+busybox-w32 is distributed alongside Squire as an independent standalone
+executable under the GNU General Public License, version 2 (GPLv2).
+
+Source archive: ${SQUIRE_BUSYBOX_SOURCE_URL:-https://frippery.org/files/busybox/busybox-w32-FRP-6354-g5f09fb446.tgz}
+Upstream project: https://frippery.org/busybox/
+License text: https://www.gnu.org/licenses/old-licenses/gpl-2.0.txt
+EOF
+      win_files="$win_files busybox.exe BUSYBOX-LICENSE.txt"
+    elif [ "${SQUIRE_ALLOW_MISSING_BUSYBOX:-0}" != "1" ]; then
+      echo "error: SQUIRE_BUSYBOX_EXE must be set when packaging Windows target $target (set SQUIRE_ALLOW_MISSING_BUSYBOX=1 for local dev)" >&2
+      exit 1
+    fi
+    asset_for_7z="$asset"
+    if command -v cygpath >/dev/null 2>&1; then
+      asset_for_7z="$(cygpath -w "$asset")"
+    fi
+    (cd "$staging" && 7z a -tzip -bso0 -bsp0 "$asset_for_7z" $win_files)
     ;;
   *)
     asset="$out_dir/squire-$target.tar.gz"

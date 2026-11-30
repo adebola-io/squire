@@ -1,6 +1,8 @@
 import { Await, Cell, If } from "retend";
 import { Button } from "squire-ui";
 
+import { getLocale } from "@/platform/host";
+
 import { AccountBlock } from "./AccountBlock";
 import { ManageAccountRow } from "./ManageAccountRow";
 import type { AccountStateProps } from "./useAccount";
@@ -8,7 +10,7 @@ import type { AccountStateProps } from "./useAccount";
 import classes from "./Account.module.css";
 
 function formatDay(seconds: number) {
-  return new Date(seconds * 1000).toLocaleDateString(navigator.languages[0], {
+  return new Date(seconds * 1000).toLocaleDateString(getLocale(), {
     dateStyle: "medium",
   });
 }
@@ -35,13 +37,13 @@ function ConnectedDetail(props: AccountStateProps) {
     true: (line) => (
       <>
         <span>Connected</span>
-        <span class={classes.separator} aria-hidden="true">
+        <span aria-hidden="true" class={classes.separator}>
           ·
         </span>
-        <span class={classes.device} title={line.deviceName}>
+        <span title={line.deviceName} class={classes.device}>
           {line.deviceName}
         </span>
-        <span class={classes.separator} aria-hidden="true">
+        <span aria-hidden="true" class={classes.separator}>
           ·
         </span>
         <span>
@@ -52,7 +54,7 @@ function ConnectedDetail(props: AccountStateProps) {
     false: () =>
       If(profileError, {
         true: (message) => (
-          <span class={classes.errorText} role="alert">
+          <span role="alert" class={classes.errorText}>
             Connected, but account details could not be loaded. {message}
           </span>
         ),
@@ -100,7 +102,7 @@ export function ConnectedState(props: AccountStateProps) {
       {/* Retain account details when refreshing fails. */}
       {If(hasProfile, () =>
         If(profileError, (message) => (
-          <p class={classes.notice} data-tone="error" role="alert">
+          <p data-tone="error" role="alert" class={classes.notice}>
             Couldn't refresh account details. {message}
           </p>
         )),

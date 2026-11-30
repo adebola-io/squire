@@ -1,72 +1,123 @@
-import { Cell, For, If, onSetup } from "retend";
+import { Cell, For, If } from "retend";
 import { useCurrentRoute } from "retend/router";
 import { Button, FadeScroll, Icon } from "squire-ui";
 
 import { AppLink } from "@/components/ui/AppLink";
+import { ErrorToast } from "@/components/ui/ErrorToast";
 import { LoadMore } from "@/components/ui/LoadMore";
 import { AccountMenu } from "@/components/ui/Sidebar/AccountMenu";
 import { SidebarItem } from "@/components/ui/Sidebar/SidebarItem";
-import { useBrowserPresence } from "@/scopes/BrowserPresenceScope";
+import type { BrowserPresence } from "@/platform/browserViewer";
+import { refKey, type DeviceId } from "@/platform/deviceScope";
+import { useDevicePresence } from "@/scopes/BrowserPresenceScope";
 import { chatPath, useChat } from "@/scopes/ChatScope";
+import { compareConversations } from "@/scopes/conversationSync";
 
-import { groupConversations, type HistorySection } from "./chatModel";
-import { ChatSearch } from "./ChatSearchModal";
-import { HistoryRow } from "./HistoryRow";
+import type { ChatDragController } from "./chatDrag";
+import { ChatDragPreview } from "./ChatDragPreview";
+import { groupSidebarEntries, type SidebarEntry, type SidebarSection } from "./chatModel";
+import { SidebarEntryRow } from "./SidebarEntryRow";
 
 import classes from "./Chat.module.css";
 import sidebarClasses from "@/components/ui/Sidebar/Sidebar.module.css";
 
 function useChatSidebar() {
-  const { conversations, selectedId, clock, listError, refreshConversationSummaries } = useChat();
-  const searchOpen = Cell.source(false);
-  const presence = useBrowserPresence();
-  const browserConversations = Cell.derived(() => new Set(presence.get().conversations));
+  const {
+    conversations,
+    splitGroups,
+    routeSelected,
+    activeSplitId,
+    clock,
+    listError,
+    offlineDevices,
+    refreshConversationSummaries,
+    drag,
+  } = useChat();
+  const { presence } = useDevicePresence();
   const route = useCurrentRoute();
   const isNew = Cell.derived(() => {
-    return selectedId.get() === null && (route.get().path === "/" || route.get().path === "/chat");
+    return (
+      routeSelected.get() === null &&
+      activeSplitId.get() === null &&
+      (route.get().path === "/" || route.get().path === "/chat")
+    );
   });
-  const groups = Cell.derived((): HistorySection[] => {
-    return groupConversations(conversations.get(), clock.get());
-  });
-  const setSearchOpen = (next: boolean) => {
-    searchOpen.set(next);
-  };
+  // Hold a running chat's sort timestamp steady until its run finishes. Tool events still
+  // update the row itself, but cannot repeatedly move it through the history.
+  const runningDates = new Map<string, string>();
+  const groups = Cell.derived((): SidebarSection[] => {
+    const current = conversations.get();
+    const present = new Set(current.map((row) => row.key));
+    for (const key of runningDates.keys()) if (!present.has(key)) runningDates.delete(key);
 
-  onSetup(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      const isShortcut = (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k";
-      if (!isShortcut) {
-        return;
+    const entries: SidebarEntry[] = current.map((row) => {
+      const conversation = row.conversation;
+      if (conversation.executionStatus !== "running") {
+        runningDates.delete(row.key);
+        return {
+          kind: "conversation",
+          key: row.key,
+          row,
+          pinnedAt: conversation.pinnedAt,
+          updatedAt: conversation.updatedAt,
+        };
       }
-      // Cmd/Ctrl+K would otherwise focus the browser's address or search bar.
-      event.preventDefault();
-      searchOpen.set(!searchOpen.get());
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+      const updatedAt = runningDates.get(row.key) ?? conversation.updatedAt;
+      runningDates.set(row.key, updatedAt);
+      return {
+        kind: "conversation",
+        key: row.key,
+        row: { ...row, conversation: { ...conversation, updatedAt } },
+        pinnedAt: conversation.pinnedAt,
+        updatedAt,
+      };
+    });
+
+    // A split is as recent as its latest chat, so one with work going on inside it keeps its place
+    // near the top rather than sinking to when the split was last rearranged.
+    const updatedAtByKey = new Map(entries.map((entry) => [entry.key, entry.updatedAt]));
+    for (const split of splitGroups.get()) {
+      let updatedAt = split.updatedAt;
+      for (const ref of split.refs) {
+        const member = updatedAtByKey.get(refKey(ref));
+        if (member !== undefined && Date.parse(member) > Date.parse(updatedAt)) updatedAt = member;
+      }
+      entries.push({
+        kind: "split",
+        key: `split:${split.id}`,
+        group: split,
+        pinnedAt: split.pinnedAt,
+        updatedAt,
+      });
+    }
+
+    entries.sort(compareConversations);
+    return groupSidebarEntries(entries, clock.get());
   });
 
   return {
     groups,
+    drag,
     isNew,
-    searchOpen,
-    setSearchOpen,
     listError,
     refreshConversationSummaries,
-    browserConversations,
+    presence,
+    offlineDevices,
   };
 }
 
 interface HistoryGroupProps {
-  group: HistorySection;
-  groups: Cell<HistorySection[]>;
-  browserConversations: Cell<Set<string>>;
+  group: SidebarSection;
+  groups: Cell<SidebarSection[]>;
+  presence: Cell<Map<DeviceId, BrowserPresence>>;
+  offlineDevices: Cell<Set<DeviceId>>;
+  drag: ChatDragController;
 }
 
-/** Render a dated section of chat links. */
+/** Render a pinned or dated section of chat and split-group links. */
 function HistoryGroup(props: HistoryGroupProps) {
-  const { group, groups, browserConversations } = props;
-  const { conversations } = useChat();
+  const { group, groups, presence, offlineDevices, drag } = props;
+  const isPinnedGroup = group.key === "pinned";
   // Key on the oldest row so a section keeps its identity as newer chats arrive above it.
   const headingId = `chat-group-${group.key.replace(/\W+/g, "-")}`;
   // Read current group data because keyed rows persist across list updates.
@@ -75,99 +126,137 @@ function HistoryGroup(props: HistoryGroupProps) {
       return candidate.key === group.key;
     });
   });
-  const rows = Cell.derived(() => {
-    return current.get()?.conversations ?? [];
+  // The rows read live conversation data separately. Only publish a new list when its
+  // membership or order changes, so streaming updates do not restart list animations.
+  let previousEntries = group.entries;
+  const entries = Cell.derived(() => {
+    const next = current.get()?.entries ?? [];
+    if (
+      next.length === previousEntries.length &&
+      next.every((entry, i) => entry.key === previousEntries[i].key)
+    ) {
+      return previousEntries;
+    }
+    previousEntries = next;
+    return next;
   });
   // Labels age with the clock, so read the current one rather than the one this row was made with.
   const label = Cell.derived(() => {
     return current.get()?.label ?? group.label;
   });
 
+  const groupRef = isPinnedGroup ? drag.pinnedRef : undefined;
+  const dropTarget = isPinnedGroup ? drag.showPinnedGroupTarget : false;
+  const dropOver = isPinnedGroup ? drag.isOverPin : false;
+
   return (
-    <li class={classes.historyGroup}>
-      <h3 id={headingId} class={classes.historyHeading} title={label}>
-        {label}
-      </h3>
-      <ul class={classes.historyGroupList} aria-labelledby={headingId}>
+    <li
+      ref={groupRef}
+      data-drop-target={dropTarget}
+      data-drop-over={dropOver}
+      class={classes.historyGroup}
+    >
+      <div class={classes.historyHeadingRow}>
+        <h3 id={headingId} title={label} class={classes.historyHeading}>
+          {label}
+        </h3>
+        {If(isPinnedGroup && drag.showPinnedGroupTarget, () => (
+          <span class={classes.historyDropHint}>Drop to pin</span>
+        ))}
+      </div>
+      <ul aria-labelledby={headingId} class={classes.historyGroupList}>
         {For(
-          rows,
-          (conversation) => {
-            return (
-              <HistoryRow
-                initial={conversation}
-                conversations={conversations}
-                browserConversations={browserConversations}
+          entries,
+          (entry) => (
+            <li class={classes.historyGroupRow}>
+              <SidebarEntryRow
+                entry={entry}
+                presence={presence}
+                offlineDevices={offlineDevices}
+                drag={drag}
               />
-            );
-          },
-          { key: "id" },
+            </li>
+          ),
+          { key: "key" },
         )}
       </ul>
+      {If(isPinnedGroup && drag.showUnpinBanner, () => (
+        <div ref={drag.unpinBannerRef} data-over={drag.isOverUnpin} class={classes.pinDropZone}>
+          <Icon name="pinOff" aria-hidden="true" />
+          <span>Drop here to unpin</span>
+        </div>
+      ))}
     </li>
   );
 }
 
 export function ChatSidebar() {
-  const {
-    groups,
-    isNew,
-    searchOpen,
-    setSearchOpen,
-    listError,
-    refreshConversationSummaries,
-    browserConversations,
-  } = useChatSidebar();
+  const { groups, drag, isNew, listError, refreshConversationSummaries, presence, offlineDevices } =
+    useChatSidebar();
   const { hasMoreChats, loadingMoreChats, loadMoreChats } = useChat();
 
   return (
-    <div class={classes.sidebar}>
-      <AppLink
-        href={chatPath(null)}
-        class={sidebarClasses.sidebarItem}
-        data-selected={isNew}
-        title="New chat"
-      >
-        <Icon name="plus" class={sidebarClasses.sidebarItemIcon} aria-hidden="true" />
-        <span>New</span>
-      </AppLink>
-      <ChatSearch open={searchOpen} onOpenChange={setSearchOpen} />
-      <SidebarItem name="Plugins" icon="plugin" path="/plugins" />
-      <SidebarItem name="Connections" icon="activity" path="/connections" />
-      <FadeScroll class={classes.historyScroll}>
-        {If(listError, (message) => {
-          return (
-            <div class={classes.historyError} role="alert">
-              <p title={message}>{message}</p>
-              <Button variant="outline" onClick={refreshConversationSummaries}>
-                Retry
-              </Button>
-            </div>
-          );
-        })}
-        <ul class={classes.history} aria-label="Chats">
+    <div ref={drag.sidebarRef} data-dragging-chat={drag.isDraggingAny} class={classes.sidebar}>
+      <ErrorToast error={drag.pinError} />
+      <div class={classes.sidebarNav}>
+        <AppLink
+          href={chatPath(null)}
+          data-selected={isNew}
+          title="New chat"
+          class={sidebarClasses.sidebarItem}
+        >
+          <Icon name="plus" aria-hidden="true" class={sidebarClasses.sidebarItemIcon} />
+          <span>New</span>
+        </AppLink>
+        <SidebarItem name="Routines" icon="routine" path="/routines" />
+        <SidebarItem name="Plugins" icon="plugin" path="/plugins" />
+        <SidebarItem name="Connections" icon="link" path="/connections" />
+        {If(drag.showPinBanner, () => (
+          <div
+            ref={drag.pinBannerRef}
+            data-over={drag.isOverPin}
+            class={[classes.pinDropZone, classes.pinDropZoneOverlay]}
+          >
+            <Icon name="pin" aria-hidden="true" />
+            <span>Drop here to pin</span>
+          </div>
+        ))}
+      </div>
+      <FadeScroll ref={drag.scrollRef} class={classes.historyScroll}>
+        {If(listError, (message) => (
+          <div role="alert" class={classes.historyError}>
+            <p title={message}>{message}</p>
+            <Button variant="outline" onClick={refreshConversationSummaries}>
+              Retry
+            </Button>
+          </div>
+        ))}
+        <ul aria-label="Chats" class={classes.history}>
           {For(
             groups,
-            (group) => {
-              return (
-                <HistoryGroup
-                  group={group}
-                  groups={groups}
-                  browserConversations={browserConversations}
-                />
-              );
-            },
+            (group) => (
+              <HistoryGroup
+                group={group}
+                groups={groups}
+                presence={presence}
+                offlineDevices={offlineDevices}
+                drag={drag}
+              />
+            ),
             { key: "key" },
           )}
         </ul>
+
         <LoadMore
           hasMore={hasMoreChats}
           loading={loadingMoreChats}
-          onLoad={loadMoreChats}
           label="Load older chats"
           loadingLabel="Fetching older chats…"
+          onLoad={loadMoreChats}
         />
       </FadeScroll>
       <AccountMenu />
+      <ChatDragPreview drag={drag} />
     </div>
   );
 }

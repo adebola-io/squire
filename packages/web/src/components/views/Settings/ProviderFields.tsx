@@ -1,6 +1,5 @@
 import { Cell, For, If, type SourceCell } from "retend";
-
-import { Select } from "@/components/ui/Select";
+import { Field, Select } from "squire-ui";
 
 import { ProviderCredentials } from "./ProviderCredentials";
 import { BuiltinHint, CheckedField } from "./ProviderFieldParts";
@@ -44,27 +43,20 @@ export const PROVIDER_KINDS = [
   { id: "meta", label: "Meta", url: "https://api.meta.ai/v1" },
   { id: "openrouter", label: "OpenRouter", url: "https://openrouter.ai/api/v1" },
   { id: "opencode-zen", label: "OpenCode Zen", url: "https://opencode.ai/zen/v1" },
-  { id: "opencode", label: "OpenCode Go", url: "https://opencode.ai/zen/go/v1" },
+  { id: "opencode", label: "OpenCode Go", url: "https://opencode.ai/inference/go/v1" },
   { id: "chatCompletions", label: "Chat Completions", url: "" },
 ];
 
 export function ProviderFields(props: ProviderFieldsProps) {
   const { fields, errors, existing } = props;
   const { displayName, kind, baseUrl } = fields;
-  const kinds = PROVIDER_KINDS.map((item) => {
-    const selected = Cell.derived(() => {
-      return kind.get() === item.id;
-    });
-    return { ...item, selected };
-  });
 
   // Autofill the default URL and new-provider name on service changes unless manually edited.
   // Existing names are edited separately.
-  const chooseKind = (event: Event) => {
+  const chooseKind = (value: string) => {
     const previous = PROVIDER_KINDS.find((item) => {
       return item.id === kind.get();
     });
-    const value = (event.currentTarget as HTMLSelectElement).value;
     const next = PROVIDER_KINDS.find((item) => {
       return item.id === value;
     });
@@ -83,22 +75,18 @@ export function ProviderFields(props: ProviderFieldsProps) {
   return (
     <>
       <div class={classes.fieldGrid}>
-        <label class={classes.field}>
-          <span class={classes.fieldLabel}>Service</span>
-          <Select class={classes.input} onChange={chooseKind}>
+        <Field id="provider-service" class={classes.field}>
+          <Field.Label class={classes.fieldLabel}>Service</Field.Label>
+          <Select id="provider-service-select" value={kind} onChange={chooseKind}>
             {For(
-              kinds,
-              (item) => {
-                return (
-                  <option value={item.id} selected={item.selected}>
-                    {item.label}
-                  </option>
-                );
-              },
+              PROVIDER_KINDS,
+              (item) => (
+                <Select.Option value={item.id}>{item.label}</Select.Option>
+              ),
               { key: "id" },
             )}
           </Select>
-        </label>
+        </Field>
         {If(!existing, () => {
           return (
             <CheckedField
@@ -106,8 +94,9 @@ export function ProviderFields(props: ProviderFieldsProps) {
               label="Name"
               value={displayName}
               error={errors.name}
-              onCheck={errors.checkName}
               placeholder="e.g. Personal OpenAI"
+              onValueChange={(next) => displayName.set(next)}
+              onCheck={errors.checkName}
             />
           );
         })}
@@ -121,8 +110,9 @@ export function ProviderFields(props: ProviderFieldsProps) {
         type="url"
         value={baseUrl}
         error={errors.url}
-        onCheck={errors.checkUrl}
         placeholder="https://api.example.com/v1"
+        onValueChange={(next) => baseUrl.set(next)}
+        onCheck={errors.checkUrl}
       />
       <ProviderCredentials fields={fields} existing={existing} />
     </>

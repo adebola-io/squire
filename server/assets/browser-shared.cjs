@@ -6,6 +6,40 @@ const { BrowserViewer } = require("./browser-viewer.cjs");
 const { TabRegistry } = require("./browser-tabs.cjs");
 const { NO_WINDOW_MESSAGE } = require("./browser-window.cjs");
 
+const ERROR_CODES = {
+  page_capacity_exceeded: "browser_capacity_reached",
+  profile_capacity_exceeded: "browser_capacity_reached",
+  owner_running_limit_exceeded: "browser_capacity_reached",
+  daemon_busy: "browser_capacity_reached",
+  profile_not_running: "runtime_lost",
+  browser_launch_failed: "browser_unavailable",
+  browser_not_found: "browser_unavailable",
+  browser_install_required: "browser_install_required",
+  screenshot_not_found: "artifact_not_found",
+  download_not_found: "artifact_not_found",
+};
+const ERROR_MESSAGES = {
+  browser_install_required: "No compatible browser is installed.",
+  browser_unavailable:
+    "Browser unavailable; Squire logged the cause in logs/browser-supervisor.log. List tabs or create a new tab explicitly.",
+  runtime_lost: "Browser unavailable; list tabs or create a new tab explicitly.",
+};
+const PROFILE_ONLY_ACTIONS = new Set([
+  "create_profile",
+  "start_profile",
+  "stop_profile",
+  "delete_profile",
+  "list_profiles",
+  "export_cookies",
+]);
+const ARTIFACT_ACTIONS = new Set([
+  "list_downloads",
+  "list_screenshots",
+  "move_download",
+  "export_screenshot",
+  "delete_screenshot",
+]);
+
 // Translation only. The existing host/supervisor still owns filesystem policy,
 // process identities, bounded storage, operation watchdogs and Playwright actions.
 class SharedBrowser {
@@ -28,6 +62,10 @@ class SharedBrowser {
         });
       },
       hasViewer: (tab) => this.viewer?.isViewing(tab) ?? false,
+      agent: {
+        enter: (record) => this.viewer?.agentEnter(record.tab),
+        leave: (record) => this.viewer?.agentLeave(record.tab),
+      },
       onEmpty: (context) => {
         const task = this.dispose(context);
         this.cleanup.add(task);
@@ -80,19 +118,7 @@ class SharedBrowser {
     return task;
   }
   normalize(error) {
-    const codes = {
-      page_capacity_exceeded: "browser_capacity_reached",
-      profile_capacity_exceeded: "browser_capacity_reached",
-      owner_running_limit_exceeded: "browser_capacity_reached",
-      daemon_busy: "browser_capacity_reached",
-      profile_not_running: "runtime_lost",
-      browser_launch_failed: "browser_unavailable",
-      browser_not_found: "browser_unavailable",
-      browser_install_required: "browser_install_required",
-      screenshot_not_found: "artifact_not_found",
-      download_not_found: "artifact_not_found",
-    };
-    const code = codes[error.code] ?? error.code ?? "browser_unavailable";
+    const code = ERROR_CODES[error.code] ?? error.code ?? "browser_unavailable";
     // Keep page diagnostics, never profile directories or raw launch stderr.
     // The cause still goes to the supervisor's stderr, logs/browser-supervisor.log,
     // because a launch failure cannot be diagnosed from anywhere else.
@@ -101,15 +127,20 @@ class SharedBrowser {
         `${new Date().toISOString()} browser_unavailable (${error.code ?? error.name ?? "Error"}): ${error.stack ?? error.message}`,
       );
     }
-    const message =
-      code === "browser_install_required"
-        ? "No compatible browser is installed."
-        : code === "browser_unavailable"
-          ? "Browser unavailable; Squire logged the cause in logs/browser-supervisor.log. List tabs or create a new tab explicitly."
-          : code === "runtime_lost"
-            ? "Browser unavailable; list tabs or create a new tab explicitly."
-            : error.message;
-    return this.api.error(code, message);
+    return this.api.error(code, ERROR_MESSAGES[code] ?? error.message);
+  }
+  bindContext(context, onClose) {
+    context.source = (page) => this.tabs.pages.get(page)?.tab;
+    context.withCaptureSuspended = (page, operation) => this.suspendCapture(page, operation);
+    context.download = (page, run) => {
+      const tab = context.source(page);
+      return tab ? this.tabs.protect(tab, run) : run();
+    };
+    context.closed = () => {
+      this.tabs.invalidateContext(context);
+      onClose?.();
+    };
+    return context;
   }
   async session(request, privateSession, headless) {
     const profile = privateSession
@@ -123,16 +154,19 @@ class SharedBrowser {
     const current = this.sessions.get(key);
     if (current?.runtime.isOpen()) return current;
     if (this.starting.has(key)) return this.starting.get(key);
-    const context = {
-      profile,
-      root: key,
-      private: privateSession,
-      headless,
-      request,
-      ready: false,
-      keepOpen: false,
-      executable: this.selectedExecutable(request.ownerDir),
-    };
+    const context = this.bindContext(
+      {
+        profile,
+        root: key,
+        private: privateSession,
+        headless,
+        request,
+        ready: false,
+        keepOpen: false,
+        executable: this.selectedExecutable(request.ownerDir),
+      },
+      () => this.sessions.delete(key),
+    );
     context.observe = (page, opener, origin) => {
       if (!context.ready || page.isClosed()) return;
       try {
@@ -140,15 +174,6 @@ class SharedBrowser {
       } catch (error) {
         if (error.code !== "browser_capacity_reached") throw error;
       }
-    };
-    context.source = (page) => this.tabs.pages.get(page)?.tab;
-    context.download = (page, run) => {
-      const tab = context.source(page);
-      return tab ? this.tabs.protect(tab, run) : run();
-    };
-    context.closed = () => {
-      this.tabs.invalidateContext(context);
-      this.sessions.delete(key);
     };
     const task = (async () => {
       context.runtime = await this.api.open(request, context);
@@ -166,6 +191,11 @@ class SharedBrowser {
       this.starting.delete(key);
     }
   }
+  /** Capture suspension for any route that screenshots or resizes a page. */
+  suspendCapture(page, operation) {
+    const tab = this.tabs.pages.get(page)?.tab;
+    return tab && this.viewer ? this.viewer.withCaptureSuspended(tab, operation) : operation();
+  }
   async dispose(context) {
     if (!context.private) return;
     await context.runtime.close();
@@ -174,52 +204,34 @@ class SharedBrowser {
   }
   // Profile-based plugins share the viewer, but never the Browser action API.
   profileView(request, runtime) {
-    const context = {
+    const context = this.bindContext({
       profile: request.profile,
       root: request.profileDir,
       headless: false,
       private: false,
       viewOnly: true,
       runtime,
-    };
+    });
     context.observe = (page, opener, origin, scope) => {
       if (page.isClosed()) return;
-      const tab = this.tabs.register(page, {
-        context,
-        opener,
-        origin,
-        viewOnly: true,
-      });
+      const tab = this.tabs.register(page, { context, opener, origin, viewOnly: true });
       // An explicit invoking scope is required for top-level tabs. Popups
       // inherit only their registered opener's audience.
       if (!opener && scope) this.tabs.attachScope(this.tabs.resolve(tab), scope);
     };
-    context.source = (page) => this.tabs.pages.get(page)?.tab;
+    // Capture recovery after a profile resize happens in withCaptureSuspended;
+    // refresh only republishes tab metadata.
     context.refresh = async (page) => {
       const record = this.tabs.pages.get(page);
-      if (!record) return;
-      this.tabs.refreshMetadata(record);
-      await this.viewer.resume(record).catch(() => {});
+      if (record) this.tabs.refreshMetadata(record);
     };
-    context.download = (page, run) => {
-      const tab = context.source(page);
-      return tab ? this.tabs.protect(tab, run) : run();
-    };
-    context.closed = () => this.tabs.invalidateContext(context);
     return context;
   }
   async execute(request) {
     const { action, args } = request;
     if (request.kind === "settings") return this.settings(request);
     if (
-      [
-        "create_profile",
-        "start_profile",
-        "stop_profile",
-        "delete_profile",
-        "list_profiles",
-        "export_cookies",
-      ].includes(action) ||
+      PROFILE_ONLY_ACTIONS.has(action) ||
       ["owner", "profile", "page"].some((key) => key in args)
     ) {
       throw this.api.error("invalid_argument", "Use tab handles for Browser actions.");
@@ -238,35 +250,21 @@ class SharedBrowser {
       return this.output(this.api.collection("tabs", tabs, args));
     }
     if (action === "new_tab") return this.newTab(request);
-    if (
-      [
-        "list_downloads",
-        "list_screenshots",
-        "move_download",
-        "export_screenshot",
-        "delete_screenshot",
-      ].includes(action)
-    ) {
-      return this.artifacts(request);
-    }
+    if (ARTIFACT_ACTIONS.has(action)) return this.artifacts(request);
     return this.tabs.runForAgent(args.tab, async (record) => {
       this.tabs.attachScope(record, request.scope);
       const context = record.context;
       const screenshot = action.startsWith("screenshot_");
-      let result;
-      try {
-        result = await context.runtime.execute(
-          request,
-          action,
-          { ...args, tab: undefined },
-          record.page,
-        );
-      } finally {
-        // Screenshots can suspend screencast updates, and agent-side resize
-        // changes the compositor geometry independently of the human viewer.
-        if (screenshot || action === "resize") await this.viewer.resume(record).catch(() => {});
-        if (action === "resize" && result) this.tabs.refreshMetadata(record);
-      }
+      const run = () =>
+        context.runtime.execute(request, action, { ...args, tab: undefined }, record.page);
+      // Screenshots can suppress screencast updates, and agent-side resize
+      // changes the compositor geometry independently of the human viewer.
+      // Both run with capture suspended; the coordinator recovers in finally.
+      const result =
+        screenshot || action === "resize"
+          ? await this.viewer.withCaptureSuspended(record.tab, run)
+          : await run();
+      if (action === "resize" && result) this.tabs.refreshMetadata(record);
       // Low-level serialization includes attachment staging. Keep the tab's
       // operation lease until that completes, even if the page closes itself.
       if (screenshot) this.attribute(context, "screenshots", result.screenshotId, record.tab);
@@ -309,8 +307,11 @@ class SharedBrowser {
       });
     const privateSession = args.private === true;
     const graphical = this.api.graphical();
-    const headless = privateSession ? (args.headless ?? true) : (args.headless ?? !graphical);
-    if (!headless && !graphical) throw this.api.error("window_unavailable", NO_WINDOW_MESSAGE);
+    // Without a display a window cannot open, but the tab is still useful: it
+    // runs headless, and the person can watch and drive it in the browser view.
+    const windowless = args.headless === false && !graphical;
+    const headless =
+      !graphical || (privateSession ? (args.headless ?? true) : (args.headless ?? false));
     const context = await this.session(request, privateSession, headless);
     // Display mode is fixed for the lifetime of the shared browser. Resolve
     // the actual session first, including a concurrent launch, before deciding.
@@ -321,7 +322,12 @@ class SharedBrowser {
         "The shared authenticated browser is already running headed, so this tab was created in an isolated private headless session. Saved website logins and site state are unavailable. If you need the shared authentication, create a tab without headless:true to use the existing browser; otherwise you can continue with this private tab.";
       return result;
     }
-    return create(context);
+    const result = await create(context);
+    if (windowless) {
+      result.structuredContent.notice =
+        "This device has no display, so the tab opened headless instead of in a window. It works the same for you, and the person can watch and control it live from the browser view in Squire.";
+    }
+    return result;
   }
   output(structuredContent) {
     return { structuredContent };

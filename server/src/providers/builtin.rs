@@ -8,10 +8,6 @@
 //! OpenCode Go serves it on (see `opencode`), and the rest use Chat
 //! Completions.
 
-/// Bumped when a built-in definition changes, so existing installs pick up
-/// the new base URL, name or kind. Secrets are never migrated.
-pub const DIRECTORY_VERSION: u32 = 3;
-
 pub struct BuiltinProvider {
     pub id: &'static str,
     pub display_name: &'static str,
@@ -85,6 +81,17 @@ pub const BUILTINS: &[BuiltinProvider] = &[
         icon: "google",
     },
     BuiltinProvider {
+        id: crate::acp::types::ANTIGRAVITY,
+        display_name: "Google Antigravity",
+        kind: "acp",
+        base_url: "acp://antigravity",
+        session_header: None,
+        key_label: "Antigravity account",
+        key_placeholder: "",
+        doc_url: "https://antigravity.google/docs/cli/acp",
+        icon: "google",
+    },
+    BuiltinProvider {
         id: "xai",
         display_name: "xAI",
         kind: "xai",
@@ -154,7 +161,7 @@ pub const BUILTINS: &[BuiltinProvider] = &[
         id: "opencode-go",
         display_name: "OpenCode Go",
         kind: "opencode",
-        base_url: "https://opencode.ai/zen/go/v1",
+        base_url: "https://opencode.ai/inference/go/v1",
         session_header: Some("x-opencode-session"),
         key_label: "API key",
         key_placeholder: "oc_sk_…",

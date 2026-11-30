@@ -1,34 +1,53 @@
-import { Cell, onSetup, type SourceCell } from "retend";
+import { Cell, onSetup } from "retend";
 import { useDocumentVisibility, useResizeObserver } from "retend-utils/hooks";
 
 import {
-  browserSocketUrl,
   closeBrowserTab,
+  type BrowserControl,
+  type BrowserInputEvent,
   type BrowserScopeKind,
   type BrowserTab,
+  type InputOwner,
+  type PointerButton,
 } from "@/platform/browserViewer";
+import type { DeviceId } from "@/platform/deviceScope";
+import { getDevicePixelRatio } from "@/platform/host";
+import { useLayout } from "@/scopes/LayoutScope";
+
+import {
+  BrowserSession,
+  type DisplayInfo,
+  type PresentedGeometry,
+  type TransportState,
+} from "./browserSession";
+
+import classes from "./Browser.module.css";
 
 export interface BrowserViewerProps {
   kind: BrowserScopeKind;
   id: string;
-  tabs: SourceCell<BrowserTab[]>;
+  /** The computer whose tab is being watched. */
+  device: Cell<DeviceId>;
+  tabs: Cell<BrowserTab[]>;
   error: Cell<string | null>;
+  onTabsChange: (tabs: BrowserTab[]) => void;
   onRefresh: () => Promise<void>;
   onClose: () => void;
   onViewportChange?: (size: Size) => void;
 }
 
-const TAB_CLOSED_CODE = 4404;
 // The hidden text field always holds this one invisible character. Soft keyboards
 // (Gboard reports Backspace as keyCode 229) then still produce a deletion to forward.
-const SENTINEL = "\u200b";
-// Keys forwarded as key presses. Everything that types a character arrives as
-// text instead, so IMEs, dead keys and AltGr compose before anything is sent.
+const SENTINEL = "​";
+// Keys forwarded as key presses with full modifier state. Printable characters
+// without primary/ctrl/alt modifiers arrive via input/text so IMEs, dead keys,
+// and AltGr compose before anything is sent.
 const FORWARDED_KEYS = new Set([
   "Enter",
   "Tab",
   "Backspace",
   "Delete",
+  "Escape",
   "ArrowLeft",
   "ArrowRight",
   "ArrowUp",
@@ -37,39 +56,122 @@ const FORWARDED_KEYS = new Set([
   "End",
   "PageUp",
   "PageDown",
+  "Insert",
+  ...Array.from({ length: 11 }, (_, i) => `F${i + 1}`),
 ]);
+// Host-browser shortcuts we must not steal from Squire's window.
+const HOST_RESERVED_PRIMARY = new Set(["q", "w", "t", "n", "tab", "+", "-", "=", "0"]);
+interface UAData {
+  platform?: string;
+}
+interface UADataNavigator extends Navigator {
+  userAgentData?: UAData;
+}
+interface UnknownSize {
+  width: unknown;
+  height: unknown;
+}
+const IS_MAC_CLIENT =
+  typeof navigator !== "undefined" &&
+  /mac|iphone|ipad|ipod/i.test(
+    (navigator as UADataNavigator).userAgentData?.platform ??
+      navigator.platform ??
+      navigator.userAgent,
+  );
+const BUTTON_NAMES: PointerButton[] = ["left", "middle", "right", "back", "forward"];
+const CLEAR_CONTROL_TYPES = new Set(["back", "forward", "reload", "resize"]);
+const PRIMARY_SHORTCUTS: Record<string, Record<string, unknown>> = {
+  c: { type: "clipboard", op: "copy" },
+  x: { type: "clipboard", op: "cut" },
+  r: { type: "reload" },
+};
+const BARE_MODIFIERS = new Set(["Shift", "Control", "Alt", "Meta"]);
 
-type ViewState = "connecting" | "live" | "reconnecting" | "offline";
 type Size = { width: number; height: number };
-interface PendingFrame {
-  jpeg: Blob;
-  size: Size;
-  generation: number;
+type Point = { x: number; y: number };
+interface QueuedMove extends Point {
+  buttons: number;
+  modifiers: number;
 }
-interface PointerPacket extends Size {
-  x: number;
-  y: number;
-}
-interface WheelPacket extends PointerPacket {
+interface WheelDelta extends Point {
   dx: number;
   dy: number;
 }
 
 const sameSize = (a: Size | null, b: Size) =>
   a !== null && a.width === b.width && a.height === b.height;
-const isSize = (value: unknown): value is Size =>
-  typeof value === "object" &&
-  value !== null &&
-  "width" in value &&
-  "height" in value &&
-  typeof value.width === "number" &&
-  typeof value.height === "number" &&
-  Number.isInteger(value.width) &&
-  Number.isInteger(value.height) &&
-  value.width > 0 &&
-  value.height > 0 &&
-  value.width <= 3840 &&
-  value.height <= 3840;
+const isSize = (value: unknown): value is Size => {
+  if (typeof value !== "object" || value === null || !("width" in value) || !("height" in value))
+    return false;
+  const { width, height } = value as UnknownSize;
+  return (
+    typeof width === "number" &&
+    typeof height === "number" &&
+    Number.isInteger(width) &&
+    Number.isInteger(height) &&
+    width > 0 &&
+    height > 0 &&
+    width <= 3840 &&
+    height <= 3840
+  );
+};
+const modifiers = (event: MouseEvent | KeyboardEvent) =>
+  (event.altKey ? 1 : 0) |
+  (event.ctrlKey ? 2 : 0) |
+  (event.metaKey ? 4 : 0) |
+  (event.shiftKey ? 8 : 0);
+
+function chunkUtf16(text: string, maxLen = 4096): string[] {
+  const chunks: string[] = [];
+  for (let pos = 0; pos < text.length; ) {
+    let end = Math.min(text.length, pos + maxLen);
+    if (end < text.length && end > pos) {
+      const code = text.charCodeAt(end - 1);
+      if (code >= 0xd800 && code <= 0xdbff) end -= 1;
+    }
+    chunks.push(text.slice(pos, end));
+    pos = end;
+  }
+  return chunks;
+}
+
+/** Leading-edge 120Hz (8ms) coalescer for continuous pointer/wheel streams. */
+function createCoalescer<T>(emit: (value: T) => void, merge: (prev: T, next: T) => T) {
+  let pending: T | null = null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const flush = () => {
+    timer = undefined;
+    const item = pending;
+    pending = null;
+    if (item !== null) {
+      emit(item);
+      timer = setTimeout(flush, 8);
+    }
+  };
+  return {
+    push(value: T) {
+      if (timer === undefined) {
+        emit(value);
+        timer = setTimeout(flush, 8);
+      } else {
+        pending = pending === null ? value : merge(pending, value);
+      }
+    },
+    flushNow() {
+      if (timer === undefined) return;
+      clearTimeout(timer);
+      timer = undefined;
+      const item = pending;
+      pending = null;
+      if (item !== null) emit(item);
+    },
+    clear() {
+      clearTimeout(timer);
+      timer = undefined;
+      pending = null;
+    },
+  };
+}
 
 const PRESETS: Record<string, Size> = {
   desktop: { width: 1280, height: 720 },
@@ -79,18 +181,27 @@ const PRESETS: Record<string, Size> = {
 };
 
 export function useBrowserViewer(props: BrowserViewerProps) {
+  const { isCoarsePointer } = useLayout();
   const visible = useDocumentVisibility();
   const stage = Cell.source<HTMLDivElement | null>(null);
-  const picture = Cell.source<HTMLCanvasElement | null>(null);
+  // One image surface; the worker session owns the canvas inside it.
+  const surface = Cell.source<HTMLDivElement | null>(null);
   const keyboard = Cell.source<HTMLTextAreaElement | null>(null);
   const selected = Cell.source(props.tabs.get()[0]?.tab ?? "");
-  const state = Cell.source<ViewState>("connecting");
+  const state = Cell.source<TransportState>("connecting");
   // Avoid flashing a full-screen loading scrim during fast local tab changes.
   const connectionStatusVisible = Cell.source(false);
   const status = Cell.source<string | null>(null);
   const overview = Cell.source(false);
   const zoom = Cell.source(false);
+  const actualSize = Cell.source(false);
+  const exactDetail = Cell.source(false);
   const hasFrame = Cell.source(false);
+  const paused = Cell.source(false);
+  const inputOwner = Cell.source<InputOwner>("none");
+  const reducedDetail = Cell.source(false);
+  const activeControl = Cell.source<BrowserControl | null>(null);
+  const pixelWidth = Cell.source(0);
   const viewport = Cell.source<Size>(props.tabs.get()[0]?.viewport ?? PRESETS.laptop);
   // Tab metadata is available before any stream starts. Retain the latest
   // reported dimensions independently for each tab, including after resizing.
@@ -102,22 +213,15 @@ export function useBrowserViewer(props: BrowserViewerProps) {
   );
   const availableWidth = Cell.source(0);
   const availableHeight = Cell.source(0);
-  // Decode outside the visible canvas; never blank the last painted frame.
-  let pendingFrame: PendingFrame | null = null;
-  let paintedViewport: Size | null = null;
-  let requiredFrameSize: Size | null = null;
-  let painting = false;
-  let socket: WebSocket | null = null;
-  let retry: number | undefined;
-  let connectionStatusTimer: number | undefined;
-  let firstFrameTimer: number | undefined;
-  let generation = 0;
+
+  let presented: PresentedGeometry | null = null;
+  let connectionStatusTimer: ReturnType<typeof setTimeout> | undefined;
+  let viewportTimer: ReturnType<typeof setTimeout> | undefined;
   let disposed = false;
   let touchY = 0;
   let touchX = 0;
-  let connectingAttempts = 0;
-  let bufferedWheel: WheelPacket | null = null;
-  let wheelTimer: number | undefined;
+  let lastPointerType = "mouse";
+  let dragging: PointerButton | null = null;
   let composing = false;
 
   const tab = Cell.derived(
@@ -138,6 +242,11 @@ export function useBrowserViewer(props: BrowserViewerProps) {
   });
   const viewScale = Cell.derived(() => {
     const size = viewport.get();
+    if (actualSize.get()) {
+      // One source pixel per device pixel, when the source declared its size.
+      const pixels = pixelWidth.get();
+      return pixels > 0 ? pixels / getDevicePixelRatio() / size.width : 1;
+    }
     const width = availableWidth.get();
     const height = availableHeight.get();
     if (width <= 0 || height <= 0) return 0;
@@ -146,8 +255,9 @@ export function useBrowserViewer(props: BrowserViewerProps) {
   });
   const surfaceWidth = Cell.derived(() => `${viewport.get().width * viewScale.get()}px`);
   const surfaceHeight = Cell.derived(() => `${viewport.get().height * viewScale.get()}px`);
-  const canInput = Cell.derived(() => state.get() === "live" && hasFrame.get());
+  const canInput = Cell.derived(() => state.get() === "live" && hasFrame.get() && !paused.get());
   const cannotInput = Cell.derived(() => !canInput.get());
+  const otherController = Cell.derived(() => inputOwner.get() === "other");
   const viewportFor = (id: string) =>
     knownViewports.get(id) ??
     props.tabs.get().find((item) => item.tab === id)?.viewport ??
@@ -155,98 +265,135 @@ export function useBrowserViewer(props: BrowserViewerProps) {
   const updateViewport = (size: Size, id = selected.get()) => {
     if (size.width < 1 || size.height < 1) return;
     knownViewports.set(id, size);
-    if (selected.get() !== id) return;
-    const previous = viewport.get();
-    if (sameSize(previous, size)) return;
-    // A metadata/resize update must not stretch an old JPEG to new geometry.
-    if (hasFrame.get() && !sameSize(paintedViewport, size)) {
-      requiredFrameSize = size;
-      hasFrame.set(false);
-    }
+    if (selected.get() !== id || sameSize(viewport.get(), size)) return;
     viewport.set(size);
     props.onViewportChange?.(size);
   };
 
-  const paintFrames = async () => {
-    if (painting) return;
-    painting = true;
-    try {
-      while (pendingFrame && !disposed) {
-        const next = pendingFrame;
-        pendingFrame = null;
-        let bitmap: ImageBitmap;
-        try {
-          bitmap = await createImageBitmap(next.jpeg);
-        } catch {
-          // An incomplete or invalid JPEG must not clear the last good frame.
-          continue;
-        }
-        try {
-          // A newer JPEG supersedes this one, including across tab changes.
-          if (
-            next.generation !== generation ||
-            pendingFrame ||
-            (requiredFrameSize && !sameSize(requiredFrameSize, next.size))
-          )
-            continue;
-          const canvas = picture.get();
-          if (!canvas) {
-            pendingFrame = next;
-            break;
-          }
-          const context = canvas.getContext("2d", { alpha: false });
-          if (!context) continue;
-          if (canvas.width !== bitmap.width) canvas.width = bitmap.width;
-          if (canvas.height !== bitmap.height) canvas.height = bitmap.height;
-          context.drawImage(bitmap, 0, 0);
-          paintedViewport = next.size;
-          requiredFrameSize = null;
-          updateViewport(next.size);
-          hasFrame.set(true);
-          window.clearTimeout(connectionStatusTimer);
-          window.clearTimeout(firstFrameTimer);
-          connectionStatusTimer = undefined;
-          firstFrameTimer = undefined;
-          connectionStatusVisible.set(false);
-          state.set("live");
-          connectingAttempts = 0;
-        } finally {
-          bitmap.close();
+  const display = (): DisplayInfo => {
+    const scale = zoom.get() ? 1.8 : 1;
+    return {
+      displayWidth: Math.round(availableWidth.get() * scale),
+      displayHeight: Math.round(availableHeight.get() * scale),
+      dpr: Math.min(8, Math.max(0.25, getDevicePixelRatio())),
+    };
+  };
+
+  const session = new BrowserSession(classes.frame, {
+    presented: (geometry) => {
+      if (disposed) return;
+      presented = geometry;
+      pixelWidth.set(geometry.pixelWidth);
+      updateViewport({ width: geometry.cssWidth, height: geometry.cssHeight });
+      hasFrame.set(true);
+      clearTimeout(connectionStatusTimer);
+      connectionStatusTimer = undefined;
+      connectionStatusVisible.set(false);
+    },
+    state: (next) => {
+      if (disposed) return;
+      state.set(next);
+      if (next === "offline") connectionStatusVisible.set(true);
+    },
+    input: (outcome) => {
+      if (disposed) return;
+      if (!outcome.ok) {
+        status.set(
+          outcome.code === "input_owned"
+            ? "Another viewer is controlling this tab."
+            : (outcome.message ?? "Browser input was rejected."),
+        );
+        return;
+      }
+      status.set(null);
+      if (typeof outcome.clipboardText === "string" && outcome.clipboardText.length > 0) {
+        if (navigator.clipboard?.writeText) {
+          void navigator.clipboard.writeText(outcome.clipboardText).catch(() => {
+            if (!disposed) {
+              status.set("Copied on the remote page; browser blocked local clipboard access.");
+            }
+          });
         }
       }
-    } finally {
-      painting = false;
-    }
-  };
-  picture.listen((canvas) => {
-    if (canvas && pendingFrame) void paintFrames();
+      if (isSize(outcome.viewport)) {
+        knownViewports.set(selected.get(), outcome.viewport);
+        void props.onRefresh();
+      }
+    },
+    focus: () => {
+      // Native mobile keyboard entry, without changing the remote viewport.
+      if (!disposed && isCoarsePointer.peek()) keyboard.get()?.focus();
+    },
+    control: (control) => {
+      if (!disposed) activeControl.set(control);
+    },
+    owner: (owner) => {
+      if (!disposed) {
+        inputOwner.set(owner);
+        if (owner === "other") activeControl.set(null);
+      }
+    },
+    detail: (reduced) => {
+      if (!disposed) reducedDetail.set(reduced);
+    },
+    paused: (value) => {
+      if (!disposed) paused.set(value);
+    },
+    terminal: () => {
+      // The membership update can race this close, so refresh immediately.
+      if (!disposed) void props.onRefresh();
+    },
   });
 
-  const clearTransport = () => {
-    window.clearTimeout(retry);
-    window.clearTimeout(connectionStatusTimer);
-    window.clearTimeout(firstFrameTimer);
-    retry = undefined;
+  surface.listen((element) => {
+    if (element) session.attach(element);
+  });
+
+  const scheduleViewportSync = () => {
+    clearTimeout(viewportTimer);
+    viewportTimer = setTimeout(() => {
+      viewportTimer = undefined;
+      if (!disposed) session.viewport(display());
+    }, 150);
+  };
+
+  const closeTransport = () => {
+    clearTimeout(connectionStatusTimer);
     connectionStatusTimer = undefined;
-    firstFrameTimer = undefined;
-    if (socket !== null) {
-      socket.onclose = null;
-      socket.onmessage = null;
-      socket.close();
-      socket = null;
+    activeControl.set(null);
+    session.disconnect();
+  };
+
+  const connect = (tabId: string) => {
+    closeTransport();
+    if (visible.get() !== "visible") {
+      state.set("reconnecting");
+      return;
     }
+    if (tabId === "") {
+      props.onClose();
+      return;
+    }
+    Cell.batch(() => {
+      state.set("connecting");
+      connectionStatusVisible.set(false);
+    });
+    connectionStatusTimer = setTimeout(() => {
+      if (!disposed && state.get() !== "live") connectionStatusVisible.set(true);
+    }, 300);
+    session.connect(props.device.get(), props.kind, props.id, tabId, display(), exactDetail.get());
   };
 
   const send = (input: Record<string, unknown>) => {
-    if (socket?.readyState !== WebSocket.OPEN || state.get() !== "live") return;
-    socket.send(JSON.stringify(input));
+    if (!canInput.get()) return;
+    if (CLEAR_CONTROL_TYPES.has(String(input.type))) activeControl.set(null);
+    session.send(input as unknown as BrowserInputEvent);
   };
   // Line breaks become Enter presses; the server accepts at most 4096 characters per text event.
-  const sendText = (text: string) => {
+  const sendText = (text: string, type: "text" | "composition" = "text") => {
     text.split(/\r\n|\r|\n/).forEach((line, index) => {
       if (index > 0) send({ type: "key", key: "Enter" });
-      for (let start = 0; start < line.length; start += 4096)
-        send({ type: "text", text: line.slice(start, start + 4096) });
+      for (const chunk of chunkUtf16(line)) send({ type, text: chunk });
     });
   };
   const resetField = (field: HTMLTextAreaElement) => {
@@ -258,163 +405,126 @@ export function useBrowserViewer(props: BrowserViewerProps) {
     if (field) resetField(field);
   });
 
-  const connect = (tabId: string) => {
-    if (!visible.get()) {
-      state.set("reconnecting");
-      return;
-    }
-    generation += 1;
-    const turn = generation;
-    clearTransport();
-    if (tabId === "") {
-      props.onClose();
-      return;
-    }
-    state.set(connectingAttempts === 0 ? "connecting" : "reconnecting");
-    connectionStatusVisible.set(false);
-    connectionStatusTimer = window.setTimeout(() => {
-      if (!disposed && turn === generation && state.get() !== "live")
-        connectionStatusVisible.set(true);
-    }, 300);
-    const ws = new WebSocket(browserSocketUrl(props.kind, props.id, tabId));
-    ws.binaryType = "arraybuffer";
-    socket = ws;
-    // A successful handshake is not proof that Chromium is sending frames.
-    // Retry instead of leaving the connecting overlay visible indefinitely.
-    firstFrameTimer = window.setTimeout(() => {
-      if (!disposed && turn === generation && state.get() !== "live") ws.close();
-    }, 8000);
-    ws.onmessage = (event) => {
-      if (disposed || turn !== generation) return;
-      if (typeof event.data === "string") {
-        try {
-          const message = JSON.parse(event.data);
-          if (message.event === "input_error") {
-            status.set(message.message ?? "Browser input was rejected.");
-          } else if (message.event === "input_result") {
-            status.set(null);
-            if (isSize(message.result?.viewport)) {
-              // Resize acknowledgement and frame delivery are independent.
-              // Do not blank a new frame if it has already arrived.
-              const next = message.result.viewport;
-              if (!sameSize(paintedViewport, next)) {
-                requiredFrameSize = next;
-                hasFrame.set(false);
-                if (pendingFrame && !sameSize(pendingFrame.size, next)) pendingFrame = null;
-              }
-              updateViewport(next);
-              void props.onRefresh();
-            }
-            // Native mobile keyboard entry, without changing the remote viewport.
-            if (message.result?.focus && window.matchMedia("(pointer: coarse)").matches)
-              keyboard.get()?.focus();
-          }
-        } catch {
-          /* Only the server's structured events are accepted. */
-        }
-        return;
-      }
-      const bytes = event.data;
-      if (!(bytes instanceof ArrayBuffer) || bytes.byteLength <= 8) return;
-      const view = new DataView(bytes);
-      const size = { width: view.getUint32(0), height: view.getUint32(4) };
-      if (!isSize(size) || (requiredFrameSize && !sameSize(requiredFrameSize, size))) return;
-      pendingFrame = {
-        jpeg: new Blob([bytes.slice(8)], { type: "image/jpeg" }),
-        size,
-        generation: turn,
-      };
-      void paintFrames();
-    };
-    const disconnected = (event: CloseEvent) => {
-      if (disposed || turn !== generation) return;
-      // An intentionally closed tab is not a lost network connection. The
-      // membership update can race this close frame, so refresh immediately.
-      if (event.code === TAB_CLOSED_CODE) {
-        void props.onRefresh();
-        return;
-      }
-      if (props.tabs.get().every((entry) => entry.tab !== tabId)) {
-        void props.onRefresh();
-        return;
-      }
-      connectingAttempts += 1;
-      if (connectingAttempts > 5) {
-        connectionStatusVisible.set(true);
-        state.set("offline");
-        return;
-      }
-      state.set("reconnecting");
-      retry = window.setTimeout(() => connect(tabId), 1200 * Math.min(connectingAttempts, 4));
-    };
-    ws.onclose = disconnected;
-    ws.onerror = () => ws.close();
-  };
-
   const changeTab = (id: string) => {
-    if (selected.get() === id) return;
-    selected.set(id);
-    connectingAttempts = 0;
-    zoom.set(false);
-    overview.set(false);
-    status.set(null);
-    pendingFrame = null;
-    paintedViewport = null;
-    requiredFrameSize = null;
-    hasFrame.set(false);
+    if (selected.get() === id) {
+      overview.set(false);
+      return;
+    }
+    Cell.batch(() => {
+      selected.set(id);
+      zoom.set(false);
+      actualSize.set(false);
+      overview.set(false);
+      status.set(null);
+      activeControl.set(null);
+    });
+    presented = null;
+    session.reset();
+    Cell.batch(() => {
+      hasFrame.set(false);
+      paused.set(false);
+      inputOwner.set("none");
+    });
     updateViewport(viewportFor(id), id);
     connect(id);
   };
 
-  const coordinate = (clientX: number, clientY: number) => {
-    const image = picture.get();
-    if (!image) return null;
-    const r = image.getBoundingClientRect();
+  /** css = (pointer - surfaceOrigin) / displayedScale; points outside the
+   * actual image rectangle are rejected unless clamped for a drag. */
+  const coordinate = (clientX: number, clientY: number, clamp = false): Point | null => {
+    const element = surface.get();
+    const geometry = presented;
+    if (!element || !geometry) return null;
+    const r = element.getBoundingClientRect();
     if (r.width < 1 || r.height < 1) return null;
-    const size = viewport.get();
-    const x = ((clientX - r.left) * size.width) / r.width;
-    const y = ((clientY - r.top) * size.height) / r.height;
-    if (x < 0 || y < 0 || x >= size.width || y >= size.height) return null;
-    return { x, y, width: size.width, height: size.height };
+    let x = ((clientX - r.left) * geometry.cssWidth) / r.width;
+    let y = ((clientY - r.top) * geometry.cssHeight) / r.height;
+    if (clamp) {
+      x = Math.max(0, Math.min(geometry.cssWidth - 0.01, x));
+      y = Math.max(0, Math.min(geometry.cssHeight - 0.01, y));
+    }
+    if (x < 0 || y < 0 || x >= geometry.cssWidth || y >= geometry.cssHeight) return null;
+    return { x, y };
   };
+  const pointerDown = (event: PointerEvent) => {
+    lastPointerType = event.pointerType;
+    if (event.pointerType === "touch" || zoom.get() || !canInput.get()) return;
+    const button = BUTTON_NAMES[event.button];
+    const point = coordinate(event.clientX, event.clientY);
+    if (!button || !point) return;
+    event.preventDefault();
+    (event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId);
+    dragging = button;
+    send({
+      type: "pointerDown",
+      ...point,
+      button,
+      buttons: event.buttons,
+      modifiers: modifiers(event),
+      clickCount: Math.max(1, Math.min(3, event.detail || 1)),
+    });
+    // Desktop typing goes through the hidden field, where IMEs and dead keys compose.
+    if (!isCoarsePointer.peek()) keyboard.get()?.focus({ preventScroll: true });
+  };
+  const clampDelta = (n: number) => Math.max(-3000, Math.min(3000, n));
+  const moveCoalescer = createCoalescer<QueuedMove>(
+    (sample) => send({ type: "pointerMove", ...sample }),
+    (_prev, next) => next,
+  );
+  const wheelCoalescer = createCoalescer<WheelDelta>(
+    (delta) => send({ type: "wheel", ...delta }),
+    (prev, next) => ({
+      x: next.x,
+      y: next.y,
+      dx: clampDelta(prev.dx + next.dx),
+      dy: clampDelta(prev.dy + next.dy),
+    }),
+  );
+  const pointerMove = (event: PointerEvent) => {
+    if (event.pointerType === "touch" || !canInput.get()) return;
+    const point = coordinate(event.clientX, event.clientY, dragging !== null);
+    if (!point) return;
+    moveCoalescer.push({ ...point, buttons: event.buttons, modifiers: modifiers(event) });
+  };
+  const pointerUp = (event: PointerEvent) => {
+    if (!dragging) return;
+    const button = dragging;
+    dragging = null;
+    moveCoalescer.flushNow();
+    const point = coordinate(event.clientX, event.clientY, true);
+    if (!point) return;
+    send({
+      type: "pointerUp",
+      ...point,
+      button,
+      buttons: event.buttons,
+      modifiers: modifiers(event),
+      clickCount: Math.max(1, Math.min(3, event.detail || 1)),
+    });
+  };
+  const contextMenu = (event: MouseEvent) => {
+    if (canInput.get()) event.preventDefault();
+  };
+  // Touch taps use balanced click compatibility.
   const click = (event: MouseEvent) => {
+    if (lastPointerType !== "touch") return;
     const point = coordinate(event.clientX, event.clientY);
     if (!point) return;
     send({ type: "click", ...point });
-    // Desktop typing also goes through the hidden field, where IMEs and dead keys compose.
-    if (!window.matchMedia("(pointer: coarse)").matches)
-      keyboard.get()?.focus({ preventScroll: true });
+    if (!isCoarsePointer.peek()) keyboard.get()?.focus({ preventScroll: true });
   };
-  const flushWheel = () => {
-    wheelTimer = undefined;
-    const latest = bufferedWheel;
-    bufferedWheel = null;
-    if (latest) send({ type: "wheel", ...latest });
-  };
-  const queueWheel = (coords: PointerPacket, dx: number, dy: number) => {
-    const compatible =
-      bufferedWheel?.width === coords.width && bufferedWheel?.height === coords.height;
-    const limit = (n: number) => Math.max(-3000, Math.min(3000, n));
-    bufferedWheel = {
-      ...coords,
-      dx: limit((compatible ? bufferedWheel!.dx : 0) + dx),
-      dy: limit((compatible ? bufferedWheel!.dy : 0) + dy),
-    };
-    if (wheelTimer === undefined) wheelTimer = window.setTimeout(flushWheel, 16);
-  };
+  const queueWheel = (point: Point, dx: number, dy: number) =>
+    wheelCoalescer.push({ ...point, dx: clampDelta(dx), dy: clampDelta(dy) });
   const wheel = (event: WheelEvent) => {
-    if (zoom.get() || !canInput.get()) return;
-    const rect = picture.get()?.getBoundingClientRect();
-    if (!rect) return;
-    const point = coordinate(
-      Math.max(rect.left, Math.min(event.clientX, rect.right - 1)),
-      Math.max(rect.top, Math.min(event.clientY, rect.bottom - 1)),
-    );
+    if (zoom.get() || actualSize.get() || !canInput.get()) return;
+    if (activeControl.get() !== null) activeControl.set(null);
+    const point = coordinate(event.clientX, event.clientY, true);
     if (!point) return;
     event.preventDefault();
     queueWheel(point, event.deltaX, event.deltaY);
   };
   const touchStart = (event: TouchEvent) => {
+    if (activeControl.get() !== null) return;
     const touch = event.touches[0];
     if (touch) {
       touchX = touch.clientX;
@@ -422,6 +532,7 @@ export function useBrowserViewer(props: BrowserViewerProps) {
     }
   };
   const touchMove = (event: TouchEvent) => {
+    if (activeControl.get() !== null) return;
     const count = event.touches.length;
     if ((zoom.get() && count !== 2) || (!zoom.get() && count !== 1)) return;
     const point = event.touches[0];
@@ -432,36 +543,134 @@ export function useBrowserViewer(props: BrowserViewerProps) {
       dy = (touchY - y) * 1.7;
     touchX = x;
     touchY = y;
-    const rect = picture.get()?.getBoundingClientRect();
-    if (!rect) return;
-    const coords = coordinate(
-      Math.max(rect.left, Math.min(x, rect.right - 1)),
-      Math.max(rect.top, Math.min(y, rect.bottom - 1)),
-    );
+    const coords = coordinate(x, y, true);
     if (!coords || !canInput.get()) return;
     event.preventDefault();
     queueWheel(coords, dx, dy);
   };
-  // Windows reports AltGr as Ctrl+Alt, but AltGr keys type characters (@, €, { on many layouts).
-  const isShortcut = (event: KeyboardEvent) =>
-    event.metaKey || (event.ctrlKey && !event.getModifierState("AltGraph"));
-  // Used only while the stage itself has focus, e.g. after keyboard navigation.
-  const keyDown = (event: KeyboardEvent) => {
-    if (!canInput.get() || event.isComposing || isShortcut(event)) return;
-    if (event.key.length === 1) {
+  const restoreFocus = () => {
+    if (!isCoarsePointer.peek()) keyboard.get()?.focus({ preventScroll: true });
+    else stage.get()?.focus({ preventScroll: true });
+  };
+  const dismissControl = () => {
+    activeControl.set(null);
+    restoreFocus();
+  };
+  const selectControlOption = (selectedIndex: number) => {
+    const ctl = activeControl.get();
+    if (!ctl || ctl.kind !== "select") return;
+    activeControl.set(null);
+    send({
+      type: "control",
+      controlId: ctl.controlId,
+      kind: "select",
+      selectedIndex,
+    });
+    restoreFocus();
+  };
+  const updateControlValue = (value: string) => {
+    const ctl = activeControl.get();
+    if (!ctl || ctl.kind === "select") return;
+    send({
+      type: "control",
+      controlId: ctl.controlId,
+      kind: ctl.kind,
+      value,
+    });
+  };
+  const isPrimaryShortcut = (event: KeyboardEvent) => {
+    if (event.getModifierState("AltGraph")) return false;
+    return IS_MAC_CLIENT ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+  };
+  const forwardKeyEvent = (event: KeyboardEvent, fromField: boolean) => {
+    if (
+      !canInput.get() ||
+      event.isComposing ||
+      (fromField && event.keyCode === 229) ||
+      activeControl.get() !== null ||
+      BARE_MODIFIERS.has(event.key)
+    )
+      return;
+    const mods = modifiers(event);
+    const primary = isPrimaryShortcut(event);
+    const lower = event.key.toLowerCase();
+    const isSingleChar = [...event.key].length === 1;
+    const dispatchKey = (stopProp: boolean, withPrimary = false) => {
+      event.preventDefault();
+      if (stopProp) event.stopPropagation();
+      send({
+        type: "key",
+        key: event.key,
+        code: event.code || undefined,
+        modifiers: mods,
+        ...(withPrimary ? { primary: true } : {}),
+        mac: IS_MAC_CLIENT,
+      });
+    };
+
+    if (primary) {
+      // Leave host-window / DevTools shortcuts untouched.
+      if (HOST_RESERVED_PRIMARY.has(lower)) return;
+      if ((lower === "i" || lower === "j" || lower === "c") && (event.altKey || event.shiftKey))
+        return;
+      if (lower === "r" && event.shiftKey) return;
+      // Let Cmd/Ctrl+V trigger the native paste event (handled by `paste`).
+      if (lower === "v" && !event.shiftKey && !event.altKey) return;
+      const shortcut = !event.shiftKey && !event.altKey ? PRIMARY_SHORTCUTS[lower] : undefined;
+      if (shortcut) {
+        event.preventDefault();
+        event.stopPropagation();
+        send(shortcut);
+        return;
+      }
+      if (FORWARDED_KEYS.has(event.key) || isSingleChar) dispatchKey(true, true);
+      return;
+    }
+
+    // Non-primary shortcuts (e.g., Ctrl+... on Mac, Alt+Arrow, Shift+Arrow, Escape, Tab, etc.).
+    const hasNonShiftMod = (mods & (1 | 2 | 4)) !== 0 && !event.getModifierState("AltGraph");
+    if (FORWARDED_KEYS.has(event.key)) {
+      dispatchKey(event.key === "Escape");
+      return;
+    }
+    if (hasNonShiftMod && isSingleChar) {
+      // On macOS, Option+printable keys produce accented characters via the hidden textarea
+      // (handled by `fieldInput`). Only intercept Ctrl/Meta combos here.
+      const isMacAltChar = IS_MAC_CLIENT && event.altKey && !event.ctrlKey && !event.metaKey;
+      if (!isMacAltChar) {
+        dispatchKey(true);
+        return;
+      }
+    }
+    // Plain character typed while the stage itself has focus (desktop fallback).
+    if (!fromField && isSingleChar) {
       event.preventDefault();
       send({ type: "text", text: event.key });
-    } else if (FORWARDED_KEYS.has(event.key)) {
-      event.preventDefault();
-      send({ type: "key", key: event.key });
     }
   };
-  const fieldKeyDown = (event: KeyboardEvent) => {
-    // keyCode 229: an IME or soft keyboard owns this key; its result arrives as input.
-    if (!canInput.get() || event.isComposing || event.keyCode === 229 || isShortcut(event)) return;
-    if (!FORWARDED_KEYS.has(event.key)) return;
+  const keyDown = (event: KeyboardEvent) => forwardKeyEvent(event, false);
+  const fieldKeyDown = (event: KeyboardEvent) => forwardKeyEvent(event, true);
+  let pasteTimer: ReturnType<typeof setTimeout> | undefined;
+  const paste = (event: ClipboardEvent) => {
+    if (!canInput.get() || activeControl.get() !== null) return;
+    const text = event.clipboardData?.getData("text/plain");
+    if (!text) return;
     event.preventDefault();
-    send({ type: "key", key: event.key });
+    event.stopPropagation();
+    const chunks = chunkUtf16(text.replace(/\r\n?/g, "\n").slice(0, 256 * 1024));
+    // Pace large multi-chunk pastes so they never overflow MAX_DISCRETE_QUEUE (64).
+    for (const chunk of chunks.splice(0, 16)) send({ type: "text", text: chunk });
+    if (chunks.length > 0) {
+      clearTimeout(pasteTimer);
+      const pump = () => {
+        if (disposed || !canInput.get()) return;
+        for (const chunk of chunks.splice(0, 8)) send({ type: "text", text: chunk });
+        if (chunks.length > 0) pasteTimer = setTimeout(pump, 50);
+      };
+      pasteTimer = setTimeout(pump, 50);
+    }
+    const field = keyboard.get();
+    if (field) resetField(field);
   };
   const fieldInput = (event: Event) => {
     const field = event.currentTarget as HTMLTextAreaElement;
@@ -484,12 +693,22 @@ export function useBrowserViewer(props: BrowserViewerProps) {
     const field = event.currentTarget as HTMLTextAreaElement;
     // Reading the field (not event.data) keeps this idempotent with Firefox's
     // trailing input event, which then finds only the sentinel.
-    sendText(fieldText(field));
+    sendText(fieldText(field), "composition");
     resetField(field);
   };
   const chooseSize = (value: string) => {
-    if (value === "fit" || value === "zoom") {
-      zoom.set(value === "zoom");
+    if (value === "fit" || value === "zoom" || value === "actual") {
+      Cell.batch(() => {
+        zoom.set(value === "zoom");
+        actualSize.set(value === "actual");
+      });
+      session.viewport(display());
+      return;
+    }
+    if (value === "exact") {
+      const next = !exactDetail.get();
+      exactDetail.set(next);
+      session.exactDetail(next);
       return;
     }
     if (value === "reset") {
@@ -507,28 +726,29 @@ export function useBrowserViewer(props: BrowserViewerProps) {
       send({ type: "resize", ...PRESETS[value] });
     }
   };
+  const claimControl = () => {
+    session.claim();
+    status.set(null);
+  };
   const closing = Cell.task(async (id: string) => {
-    await closeBrowserTab(props.kind, props.id, id);
+    await closeBrowserTab(props.device.get(), props.kind, props.id, id);
     // Update the tab strip immediately; a subsequent refresh reconciles popups.
-    props.tabs.set(props.tabs.get().filter((entry) => entry.tab !== id));
+    props.onTabsChange(props.tabs.get().filter((entry) => entry.tab !== id));
     await props.onRefresh();
   });
   const remove = (id: string) => closing.runWith(id);
   const detachError = Cell.derived(() => closing.error.get()?.message ?? null);
 
-  const refresh = () => {
-    connectingAttempts = 0;
-    connect(selected.get());
-  };
-  const showKeyboard = () => keyboard.get()?.focus();
+  const refresh = () => connect(selected.get());
 
   visible.listen((isVisible) => {
-    if (!isVisible) {
-      generation += 1;
-      clearTransport();
+    if (isVisible !== "visible") {
+      // A hidden document releases its socket and input lease.
+      closeTransport();
       state.set("reconnecting");
     } else if (selected.get() !== "") {
-      // Background/foreground never activates a native headed browser window.
+      // Background/foreground never activates a native headed browser window;
+      // a visible document creates a fresh connection.
       connect(selected.get());
     }
   });
@@ -537,18 +757,26 @@ export function useBrowserViewer(props: BrowserViewerProps) {
     const ids = new Set(latest.map((item) => item.tab));
     for (const id of knownViewports.keys()) if (!ids.has(id)) knownViewports.delete(id);
     for (const item of latest) {
-      if (item.viewport) {
-        knownViewports.set(item.tab, item.viewport);
-        if (item.tab === selected.get()) updateViewport(item.viewport);
-      }
+      if (!item.viewport) continue;
+      knownViewports.set(item.tab, item.viewport);
+      // Before the first image, metadata sizes the surface; afterwards only
+      // presented images do, so old pixels keep their old geometry.
+      if (item.tab === selected.get() && !hasFrame.get()) updateViewport(item.viewport);
     }
     if (latest.length && !ids.has(selected.get())) {
       changeTab(latest[0].tab);
     } else if (!latest.length) {
-      clearTransport();
+      closeTransport();
       selected.set("");
       props.onClose();
     }
+  });
+  overview.listen((open) => {
+    if (open) activeControl.set(null);
+  });
+  zoom.listen(() => {
+    activeControl.set(null);
+    session.viewport(display());
   });
   onSetup(() => {
     // Viewing a stream never activates the separate native browser window.
@@ -556,28 +784,30 @@ export function useBrowserViewer(props: BrowserViewerProps) {
 
     return () => {
       disposed = true;
-      generation += 1;
-      clearTransport();
-      window.clearTimeout(wheelTimer);
-      wheelTimer = undefined;
-      bufferedWheel = null;
-      pendingFrame = null;
-      paintedViewport = null;
-      requiredFrameSize = null;
+      clearTimeout(connectionStatusTimer);
+      clearTimeout(viewportTimer);
+      clearTimeout(pasteTimer);
+      wheelCoalescer.clear();
+      moveCoalescer.clear();
+      session.dispose();
+      presented = null;
     };
   });
 
   useResizeObserver([stage], () => {
     const element = stage.get();
     if (element !== null) {
-      availableWidth.set(element.clientWidth);
-      availableHeight.set(element.clientHeight);
+      Cell.batch(() => {
+        availableWidth.set(element.clientWidth);
+        availableHeight.set(element.clientHeight);
+      });
+      scheduleViewportSync();
     }
   });
 
   return {
     stage,
-    picture,
+    surface,
     keyboard,
     selected,
     state,
@@ -585,18 +815,27 @@ export function useBrowserViewer(props: BrowserViewerProps) {
     status,
     overview,
     zoom,
+    exactDetail,
     hasFrame,
+    paused,
+    inputOwner,
+    otherController,
+    reducedDetail,
+    activeControl,
     viewport,
     tab,
     currentSize,
     viewportChanged,
     surfaceWidth,
     surfaceHeight,
-    canInput,
     cannotInput,
     connect,
     changeTab,
     click,
+    pointerDown,
+    pointerMove,
+    pointerUp,
+    contextMenu,
     wheel,
     touchStart,
     touchMove,
@@ -605,11 +844,15 @@ export function useBrowserViewer(props: BrowserViewerProps) {
     fieldInput,
     fieldCompositionStart,
     fieldCompositionEnd,
+    paste,
+    dismissControl,
+    selectControlOption,
+    updateControlValue,
     chooseSize,
+    claimControl,
     remove,
     refresh,
     send,
     detachError,
-    showKeyboard,
   };
 }

@@ -3,9 +3,10 @@
   flex-direction: row;
   min-inline-size: 0;
   align-items: center;
-  min-height: var(--squire-space-6);
-  min-block-size: var(--squire-space-6);
-  padding: var(--squire-space-1) var(--squire-space-3);
+  /* Innate pins its button to 48px; the click pad sets our height from the label instead. */
+  min-height: 0;
+  min-block-size: 0;
+  padding: var(--squire-click-pad-block) var(--squire-click-pad-inline);
   border: 0;
   border-radius: var(--squire-round-md);
   background: none;
@@ -63,7 +64,7 @@
 }
 
 .button:focus-visible {
-  outline: var(--squire-focus-width) solid var(--accent);
+  outline: var(--squire-focus-ring);
   outline-offset: var(--squire-space-quarter);
   box-shadow: none;
 }

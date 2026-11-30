@@ -184,7 +184,6 @@ pub async fn search_images(state: &AppState, args: Value) -> Result<ProducedResu
     Ok(ProducedResult {
         result: output,
         attachments: slots,
-        recorded: false,
     })
 }
 

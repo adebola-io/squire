@@ -72,6 +72,10 @@ pub fn browser_driver_path(squire_home: &Path) -> Result<PathBuf> {
             include_bytes!("../assets/browser-viewer.cjs").as_slice(),
         ),
         (
+            "browser-media.cjs",
+            include_bytes!("../assets/browser-media.cjs").as_slice(),
+        ),
+        (
             "browser-sign-in.cjs",
             include_bytes!("../assets/browser-sign-in.cjs").as_slice(),
         ),
@@ -81,13 +85,10 @@ pub fn browser_driver_path(squire_home: &Path) -> Result<PathBuf> {
         ),
         (
             "geist-sans.woff2",
-            include_bytes!("../../packages/ui/src/assets/fonts/geist-sans/GeistSans-Variable.woff2")
-                .as_slice(),
-        ),
-        (
-            "source-serif-4.woff2",
-            include_bytes!("../../packages/ui/src/assets/fonts/source-serif-4/source-serif-4-normal-latin.woff2")
-                .as_slice(),
+            include_bytes!(
+                "../../packages/ui/src/assets/fonts/geist-sans/GeistSans-Variable.woff2"
+            )
+            .as_slice(),
         ),
         ("package.json", BROWSER_PACKAGE),
     ] {

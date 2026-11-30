@@ -28,7 +28,7 @@ export function AddApps(props: AppsSectionProps) {
               remote={props.remote}
               target={target}
               openTarget={openTarget}
-              expanded={expanded}
+              onExpandedChange={(next) => expanded.set(next)}
             />
           ),
           { key: "name" },

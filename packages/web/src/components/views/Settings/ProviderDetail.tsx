@@ -6,8 +6,8 @@ import type { TabOption } from "squire-ui";
 
 import { AppLink } from "@/components/ui/AppLink";
 import type { DesktopProviderProfile } from "@/platform/desktopClient";
-import { useChat } from "@/scopes/ChatScope";
 
+import { AcpConnection } from "./AcpConnection";
 import { ChatGPTConnection } from "./ChatGPTConnection";
 import { ProfileForm } from "./ProfileForm";
 import { ProviderKeyForm } from "./ProviderKeyForm";
@@ -15,6 +15,8 @@ import { ProviderMark } from "./ProviderMark";
 import { ProviderModels } from "./ProviderModels";
 import { ProviderTitle } from "./ProviderTitle";
 import { RemoveProvider } from "./RemoveProvider";
+import { settingsPath } from "./settingsDevice";
+import { useSettings } from "./SettingsScope";
 
 import classes from "./Providers.module.css";
 
@@ -32,7 +34,7 @@ interface ProviderDetailProps {
 /** Provider details with Models and Connection tabs. */
 export function ProviderDetail(props: ProviderDetailProps) {
   const { providerId } = props;
-  const { providers } = useChat();
+  const { device, providers } = useSettings();
   const profile = Cell.derivedAsync(async (get) => {
     const result = await get(providers);
     return (
@@ -41,22 +43,27 @@ export function ProviderDetail(props: ProviderDetailProps) {
       }) ?? null
     );
   });
-  // Key by provider ID to preserve the page, tab and draft during connection updates.
+  // Key by provider and computer to preserve the page, tab and draft during connection updates,
+  // while another computer's values start the page again.
   const slots = Cell.derivedAsync(async (get) => {
     const current = await get(profile);
-    return current === null ? [] : [{ key: providerId, initial: current }];
+    if (current === null) return [];
+    const target = get(device);
+    return [
+      {
+        key: `${target}:${providerId}`,
+        initial: current,
+        back: settingsPath("/settings/providers", target),
+      },
+    ];
   });
   const missing = Cell.derivedAsync(async (get) => {
     return (await get(profile)) === null;
   });
 
   return (
-    <section class={classes.page} aria-busy={providers.pending}>
+    <section aria-busy={providers.pending} class={classes.page}>
       <div class={classes.content}>
-        <AppLink href="/settings/providers" class={classes.backLink} title="All providers">
-          <Icon name="caret" aria-hidden="true" />
-          Providers
-        </AppLink>
         {If(missing, () => {
           return (
             <div class={classes.empty}>
@@ -67,8 +74,16 @@ export function ProviderDetail(props: ProviderDetailProps) {
         })}
         {For(
           slots,
-          ({ initial }) => {
-            return <ProviderPage initial={initial} profile={profile} />;
+          ({ initial, back }) => {
+            return (
+              <>
+                <AppLink href={back} title="All providers" class={classes.backLink}>
+                  <Icon name="caret" aria-hidden="true" />
+                  Providers
+                </AppLink>
+                <ProviderPage initial={initial} profile={profile} />
+              </>
+            );
           },
           { key: "key" },
         )}
@@ -104,7 +119,9 @@ function ProviderPage(props: ProviderPageProps) {
   });
   const needsKey = Cell.derivedAsync(async (get) => {
     const current = (await get(profile)) ?? initial;
-    return current.builtin && current.kind !== "chatgpt" && !current.configured;
+    return (
+      current.builtin && current.kind !== "chatgpt" && current.kind !== "acp" && !current.configured
+    );
   });
   let keyNotice = null;
   if (initial.docUrl !== "") {
@@ -128,7 +145,10 @@ function ProviderPage(props: ProviderPageProps) {
           <ProviderTitle initial={initial} profile={profile} />
         </div>
         {If(
-          Cell.derivedAsync(async (get) => initial.kind === "chatgpt" || (await get(needsKey))),
+          Cell.derivedAsync(
+            async (get) =>
+              initial.kind === "chatgpt" || initial.kind === "acp" || (await get(needsKey)),
+          ),
           {
             true: () => null,
             false: () => <RemoveProvider profile={initial} name={name} />,
@@ -144,13 +164,12 @@ function ProviderPage(props: ProviderPageProps) {
         );
       })}
       <Tabs
-        class={classes.tabs}
         value={tab}
+        tabs={PROVIDER_TABS}
+        label="Provider"
         onChange={(value) => {
           void query.set("tab", value);
         }}
-        tabs={PROVIDER_TABS}
-        label="Provider"
       />
       {Switch(tab, {
         models: () => {
@@ -159,6 +178,9 @@ function ProviderPage(props: ProviderPageProps) {
         connection: () => {
           if (initial.kind === "chatgpt") {
             return <ChatGPTConnection />;
+          }
+          if (initial.kind === "acp") {
+            return <AcpConnection profile={initial} />;
           }
           if (initial.builtin) {
             return <ProviderKeyForm profile={initial} />;

@@ -1,7 +1,9 @@
 import { Cell, onSetup } from "retend";
 
 import { listActivityForThread } from "@/platform/desktopClient";
-import { onDesktopEvent } from "@/scopes/DesktopEventsScope";
+import type { DesktopMessageOf } from "@/platform/desktopEvents";
+import { LOCAL_DEVICE, type DeviceId } from "@/platform/deviceScope";
+import { onDesktopEvent, onDeviceEvent } from "@/scopes/DesktopEventsScope";
 
 import type { ToolCallType } from "./ToolCalls";
 
@@ -13,9 +15,11 @@ interface ToolCallPage {
 const PAGE_SIZE = 10;
 const REFRESH_DEBOUNCE_MS = 100;
 
-/** Merge older pages with the latest first page. */
-export function useThreadCalls(open: Cell<boolean>, threadId: string) {
-  let refreshTimer: number | undefined;
+/** Merge older pages with the latest first page. `device` answers for the thread's calls, and its
+ * socket for the thread's live activity.
+ */
+export function useThreadCalls(open: Cell<boolean>, threadId: string, device: DeviceId) {
+  let refreshTimer: ReturnType<typeof setTimeout> | undefined;
   let stale = false;
   const older = Cell.source<ToolCallPage | null>(null);
   const revealFrom = Cell.source<number | null>(null);
@@ -23,6 +27,7 @@ export function useThreadCalls(open: Cell<boolean>, threadId: string) {
     const current = await view.get();
     if (current.nextBefore === null || signal.aborted) return;
     const page = await listActivityForThread<ToolCallPage>(
+      device,
       threadId,
       PAGE_SIZE,
       current.nextBefore,
@@ -33,14 +38,16 @@ export function useThreadCalls(open: Cell<boolean>, threadId: string) {
     if (signal.aborted) return;
     const ids = new Set(latest.entries.map((call) => call.id));
     const fresh = page.entries.filter((call) => !ids.has(call.id));
-    revealFrom.set(latest.entries.length);
-    older.set({
-      entries: [...(older.get()?.entries ?? []), ...fresh],
-      nextBefore: page.nextBefore,
+    Cell.batch(() => {
+      revealFrom.set(latest.entries.length);
+      older.set({
+        entries: [...(older.get()?.entries ?? []), ...fresh],
+        nextBefore: page.nextBefore,
+      });
     });
   });
   const firstPage = Cell.derivedAsync((_get, signal) => {
-    return listActivityForThread<ToolCallPage>(threadId, PAGE_SIZE, null, signal);
+    return listActivityForThread<ToolCallPage>(device, threadId, PAGE_SIZE, null, signal);
   });
   const view = Cell.derivedAsync(async (get): Promise<ToolCallPage> => {
     const page = await get(firstPage);
@@ -80,16 +87,26 @@ export function useThreadCalls(open: Cell<boolean>, threadId: string) {
       firstPage.revalidate();
     }
   });
-  onDesktopEvent("activity", (event) => {
+  const refreshActivity = (event: DesktopMessageOf<"activity">) => {
     if (event.threadId !== undefined && event.threadId !== threadId) return;
     if (!open.get()) {
       stale = true;
       return;
     }
-    window.clearTimeout(refreshTimer);
-    refreshTimer = window.setTimeout(() => firstPage.revalidate(), REFRESH_DEBOUNCE_MS);
+    clearTimeout(refreshTimer);
+    refreshTimer = setTimeout(() => firstPage.revalidate(), REFRESH_DEBOUNCE_MS);
+  };
+  onDesktopEvent("activity", (event) => {
+    // Another computer announces its own work on its own socket.
+    if (device !== LOCAL_DEVICE) return;
+    refreshActivity(event);
   });
-  onSetup(() => () => window.clearTimeout(refreshTimer));
+  onDeviceEvent(
+    Cell.derived(() => device),
+    "activity",
+    refreshActivity,
+  );
+  onSetup(() => () => clearTimeout(refreshTimer));
 
   return {
     toolCalls,

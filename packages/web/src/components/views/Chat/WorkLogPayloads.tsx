@@ -1,5 +1,6 @@
 import { useImageZoom, ZoomImage, zoomImageId } from "@/components/ui/ImageZoom/ImageZoom";
 import { blobAttachmentUrl } from "@/platform/desktopClient";
+import type { DeviceId } from "@/platform/deviceScope";
 
 import type { ResultAttachment } from "./chatModel";
 
@@ -7,14 +8,16 @@ import classes from "./WorkLog.module.css";
 
 interface ToolAttachmentsProps {
   attachments: ResultAttachment[];
+  /** The computer that ran the call, which stores its attachments. */
+  device: DeviceId;
 }
 
 /** Render image results inline, zooming on a plain click, and other attachments as links. */
 export function ToolAttachments(props: ToolAttachmentsProps) {
-  const { attachments } = props;
+  const { attachments, device } = props;
   const openZoom = useImageZoom();
   const items = attachments.map((attachment) => {
-    const url = blobAttachmentUrl(attachment.hash);
+    const url = blobAttachmentUrl(device, attachment.hash);
     const name = `Attachment ${attachment.index + 1}`;
     if (attachment.mimeType.startsWith("image/")) {
       const id = zoomImageId();
@@ -25,11 +28,11 @@ export function ToolAttachments(props: ToolAttachmentsProps) {
       };
       return (
         <a
-          class={classes.attachment}
           href={url}
           target="_blank"
           rel="noreferrer"
           title={name}
+          class={classes.attachment}
           onClick={onClick}
         >
           <ZoomImage id={id} src={url} alt={name} />
@@ -37,7 +40,7 @@ export function ToolAttachments(props: ToolAttachmentsProps) {
       );
     }
     return (
-      <a class={classes.attachmentFile} href={url} target="_blank" rel="noreferrer">
+      <a href={url} target="_blank" rel="noreferrer" class={classes.attachmentFile}>
         {name} · {attachment.mimeType}
       </a>
     );

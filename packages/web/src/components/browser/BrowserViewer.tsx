@@ -10,7 +10,7 @@ import { useBrowserViewer, type BrowserViewerProps } from "./useBrowserViewer";
 import classes from "./Browser.module.css";
 
 export function BrowserViewer(props: BrowserViewerProps) {
-  const { kind, id, tabs, onClose, error } = props;
+  const { kind, id, device, tabs, onClose, error } = props;
   const view = useBrowserViewer(props);
   const {
     selected,
@@ -20,6 +20,7 @@ export function BrowserViewer(props: BrowserViewerProps) {
     fieldKeyDown,
     fieldCompositionStart,
     fieldCompositionEnd,
+    paste,
     changeTab,
     remove,
   } = view;
@@ -29,6 +30,7 @@ export function BrowserViewer(props: BrowserViewerProps) {
       <BrowserTabs
         tabs={tabs}
         selected={selected}
+        overview={overview}
         onSelect={changeTab}
         onRemove={remove}
         onOverview={() => overview.set(!overview.get())}
@@ -36,16 +38,17 @@ export function BrowserViewer(props: BrowserViewerProps) {
       />
       <BrowserToolbar view={view} />
       <BrowserViewportNotice view={view} />
-      <BrowserStage view={view} kind={kind} id={id} tabs={tabs} onClose={onClose} />
+      <BrowserStage view={view} kind={kind} id={id} device={device} tabs={tabs} onClose={onClose} />
       <BrowserFooter view={view} error={error} />
       <Textarea
         ref={keyboard}
-        class={classes.mobileKeyboard}
         aria-label="Type into browser page"
         autoCapitalize="off"
         autoCorrect="off"
+        class={classes.mobileKeyboard}
         onInput={fieldInput}
         onKeyDown={fieldKeyDown}
+        onPaste={paste}
         onCompositionStart={fieldCompositionStart}
         onCompositionEnd={fieldCompositionEnd}
       />

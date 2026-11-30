@@ -50,6 +50,8 @@ const NODE_ARCHIVES: &[(&str, &str, &str, &str)] = &[
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    let target = env::var("TARGET").expect("TARGET must be set");
+    println!("cargo:rustc-env=SQUIRE_TARGET={target}");
     ensure_web_dist();
     embed_node();
 }

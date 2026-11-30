@@ -8,7 +8,7 @@
 use crate::{
     providers::types::ToolSpec,
     state::AppState,
-    tools::{definition, registry::SUMMARY_MAX_LENGTH, AGENT_NATIVE_TOOLS},
+    tools::{definition, AGENT_NATIVE_TOOLS},
 };
 use serde_json::Value;
 use std::{path::Path, sync::OnceLock};
@@ -25,42 +25,95 @@ fn build_specs() -> Vec<ToolSpec> {
         .filter_map(|name| definition(name))
         .map(|tool| ToolSpec {
             name: tool.name.to_string(),
-            description: tool.description.to_string(),
+            description: tool.description().into_owned(),
             input_schema: Value::Object(tool.agent_schema()),
         })
         .collect()
 }
 
 pub fn specs() -> Vec<ToolSpec> {
-    CACHED_SPECS.get_or_init(build_specs).clone()
+    if crate::shell::resolved_shell().is_ok() {
+        return CACHED_SPECS.get_or_init(build_specs).clone();
+    }
+    build_specs()
 }
 
-/// Rough token size of the cached tool specs, computed once.
+/// Rough token size of the cached tool specs, computed once the platform shell
+/// is resolved.
 pub fn specs_estimated_tokens() -> usize {
-    *CACHED_SPECS_TOKENS.get_or_init(|| {
-        let specs = CACHED_SPECS.get_or_init(build_specs);
-        serde_json::to_vec(specs)
-            .map(|bytes| bytes.len().div_ceil(3))
-            .unwrap_or(0)
-    })
+    if crate::shell::resolved_shell().is_ok() {
+        return *CACHED_SPECS_TOKENS.get_or_init(|| {
+            let specs = CACHED_SPECS.get_or_init(build_specs);
+            serde_json::to_vec(specs)
+                .map(|bytes| bytes.len().div_ceil(3))
+                .unwrap_or(0)
+        });
+    }
+    serde_json::to_vec(&build_specs())
+        .map(|bytes| bytes.len().div_ceil(3))
+        .unwrap_or(0)
 }
 
-/// A call's status label and whether it writes. Mutation affects ordering
-/// and audit, never authorization.
-pub fn metadata(state: &AppState, name: &str, args: &Value) -> (String, bool) {
-    let action = if name == "use_action" {
-        args.get("action").and_then(Value::as_str)
-    } else {
-        definition(name).is_none().then_some(name)
-    };
-    let mutative = if let Some(action) = action {
-        // Unavailable Actions fail at dispatch; until then treat them as writes
-        // so they never cross a write boundary.
-        crate::plugins::action_is_mutative(state, action).unwrap_or(true)
-    } else {
-        definition(name).is_some_and(|tool| tool.mutative)
-    };
-    (label(name, args), mutative)
+/// Resolved metadata for a tool call, computed before `store_write!` so
+/// catalog lookups never occur inside a write transaction.
+#[derive(Debug, Clone)]
+pub struct CallMetadata {
+    pub label: String,
+    pub mutative: bool,
+    pub plugin_id: Option<String>,
+    pub action: Option<String>,
+}
+
+/// A call's status label, mutative flag, and optional Plugin Action identity.
+/// Mutation affects ordering and audit; read-only task runs refuse write
+/// Plugin Actions at dispatch (see `shell::http::read_only_refusal`).
+pub fn metadata(state: &AppState, name: &str, args: &Value) -> CallMetadata {
+    if name == "shell" {
+        let summary = shell_summary_text(args);
+        if let Some(command) = args.get("command").and_then(Value::as_str) {
+            if let Ok(catalog) = crate::plugins::catalog(state) {
+                if let Some(target) = crate::shell::command::plugin_target(&catalog, command) {
+                    return CallMetadata {
+                        label: summary.unwrap_or_else(|| action_label(&target.action_name)),
+                        mutative: target.mutative,
+                        plugin_id: Some(target.plugin_id),
+                        action: Some(target.action_id),
+                    };
+                }
+            }
+        }
+        return CallMetadata {
+            label: summary.unwrap_or_else(|| "Running shell command".into()),
+            mutative: true,
+            plugin_id: None,
+            action: None,
+        };
+    }
+    CallMetadata {
+        label: label(name, args),
+        mutative: definition(name).is_some_and(|tool| tool.mutative),
+        plugin_id: None,
+        action: None,
+    }
+}
+
+fn shell_summary_text(args: &Value) -> Option<String> {
+    let text = args.get("summary")?.as_str()?;
+    let collapsed = crate::util::collapse_whitespace(text);
+    if collapsed.is_empty() {
+        return None;
+    }
+    let limit = crate::shell::SUMMARY_MAX_CHARS;
+    if collapsed.chars().count() <= limit {
+        return Some(collapsed);
+    }
+    let mut short: String = collapsed.chars().take(limit - 1).collect();
+    short.push('…');
+    Some(short)
+}
+
+fn action_label(action_name: &str) -> String {
+    humanize_identifier(action_name)
 }
 
 /// `fetch_pull_request_context` → `Fetch pull request context`. Action names
@@ -143,7 +196,6 @@ pub fn label(name: &str, args: &Value) -> String {
         "edit_files" => items_label(args, "edits", Some("path"), "Editing", "file"),
         "write_files" => items_label(args, "files", Some("path"), "Writing", "file"),
         "delete" => items_label(args, "paths", None, "Deleting", "item"),
-        "mkdir" => items_label(args, "paths", None, "Creating", "folder"),
         "get_file_tree" => match args.get("path").and_then(Value::as_str) {
             Some(path) => format!("Listing {}", file_name(path)),
             None => "Listing files".into(),
@@ -152,41 +204,33 @@ pub fn label(name: &str, args: &Value) -> String {
         "search_file_contents" => format!("Searching files{}", quoted(args, "regex")),
         "use_skills" => items_label(args, "skills", Some("skill"), "Using", "skill"),
         "read_skill_resources" => "Reading skill resources".into(),
-        "search_actions" => "Searching Plugin Actions".into(),
-        "use_action" => summary_text(args).unwrap_or_else(|| {
-            args.get("action")
-                .and_then(Value::as_str)
-                .map(|action| {
-                    humanize_identifier(action.split_once('.').map_or(action, |(_, name)| name))
-                })
-                .filter(|label| !label.is_empty())
-                .unwrap_or_else(|| "Running Plugin Action".into())
-        }),
         "check_job" => "Checking background job".into(),
         "cancel_job" => "Cancelling background job".into(),
         "web_search" => format!("Searching the web{}", quoted(args, "query")),
         "web_search_images" => format!("Searching images{}", quoted(args, "query")),
         "fetch_page" => "Fetching page".into(),
-        other if other.contains('.') => humanize_identifier(other.split_once('.').unwrap().1),
+        "list_routine_events" => "Checking routine events".into(),
+        "get_routines" => match args.get("routine_id").and_then(Value::as_str) {
+            Some(id) if !id.trim().is_empty() => "Inspecting routine".into(),
+            _ => "Listing routines".into(),
+        },
+        "create_routine" => match args.get("name").and_then(Value::as_str) {
+            Some(name) if !name.trim().is_empty() => {
+                let short: String = name.trim().chars().take(40).collect();
+                format!("Creating routine “{short}”")
+            }
+            _ => "Creating routine".into(),
+        },
+        "update_routine" => match args.get("action").and_then(Value::as_str) {
+            Some("pause") => "Pausing routine".into(),
+            Some("resume") => "Resuming routine".into(),
+            Some("archive") => "Archiving routine".into(),
+            Some("unarchive") => "Unarchiving routine".into(),
+            Some("run_now") => "Running routine".into(),
+            _ => "Updating routine".into(),
+        },
         other => format!("Using {other}"),
     }
-}
-
-/// The model's own annotation of what a call does, if it provided one.
-/// Empty, missing and non-string values fall back to the derived label at
-/// the call site; overlong text is cut with an ellipsis.
-fn summary_text(args: &Value) -> Option<String> {
-    let text = args.get("summary")?.as_str()?;
-    let collapsed: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if collapsed.is_empty() {
-        return None;
-    }
-    if collapsed.chars().count() <= SUMMARY_MAX_LENGTH {
-        return Some(collapsed);
-    }
-    let mut short: String = collapsed.chars().take(SUMMARY_MAX_LENGTH - 1).collect();
-    short.push('…');
-    Some(short)
 }
 
 /// Turns a canonical tool result into the text the model sees.

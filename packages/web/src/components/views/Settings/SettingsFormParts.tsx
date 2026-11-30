@@ -1,4 +1,4 @@
-import { For, If, type Cell, type SourceCell } from "retend";
+import { For, If, type Cell } from "retend";
 import { Button } from "squire-ui";
 
 import type { DraftValues, SettingsPageDefinition } from "./SettingsDefinitions";
@@ -8,27 +8,36 @@ import classes from "./SettingsEditor.module.css";
 
 interface SettingsGroupsProps {
   definition: SettingsPageDefinition;
-  draft: SourceCell<DraftValues>;
-  errors: SourceCell<Record<string, string>>;
+  draft: Cell<DraftValues>;
+  errors: Cell<Record<string, string>>;
   busy: Cell<boolean>;
+  onDraftChange: (next: DraftValues) => void;
+  onErrorsChange: (next: Record<string, string>) => void;
 }
 
 export function SettingsGroups(props: SettingsGroupsProps) {
-  const { definition, draft, errors, busy } = props;
+  const { definition, draft, errors, busy, onDraftChange, onErrorsChange } = props;
   return (
     <>
       {For(
         [...definition.groups],
         (group) => (
-          <section class={classes.group} aria-label={group.heading}>
-            <h2 class={classes.groupHeading} title={group.heading}>
+          <section aria-label={group.heading} class={classes.group}>
+            <h2 title={group.heading} class={classes.groupHeading}>
               {group.heading}
             </h2>
             <div class={classes.groupFields}>
               {For(
                 [...group.fields],
                 (field) => (
-                  <FieldInput field={field} draft={draft} errors={errors} busy={busy} />
+                  <FieldInput
+                    field={field}
+                    draft={draft}
+                    errors={errors}
+                    busy={busy}
+                    onDraftChange={onDraftChange}
+                    onErrorsChange={onErrorsChange}
+                  />
                 ),
                 { key: "key" },
               )}
@@ -58,18 +67,18 @@ export function SettingsFooter(props: SettingsFooterProps) {
         <div class={classes.footer}>
           <div class={classes.feedback}>
             {If(error, (message) => (
-              <p class={classes.error} role="alert" title={message}>
+              <p role="alert" title={message} class={classes.error}>
                 {message}
               </p>
             ))}
             {If(showSuccess, () => (
-              <p class={classes.success} role="status">
+              <p role="status" class={classes.success}>
                 Changes saved.
               </p>
             ))}
           </div>
           {If(showSave, () => (
-            <Button class={classes.saveButton} type="submit" disabled={disabled}>
+            <Button type="submit" disabled={disabled} class={classes.saveButton}>
               {buttonLabel}
             </Button>
           ))}

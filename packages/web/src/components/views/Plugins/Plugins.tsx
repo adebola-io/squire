@@ -1,13 +1,15 @@
 import { Cell, If, Switch } from "retend";
 
+import { ErrorToast } from "@/components/ui/ErrorToast";
 import { LoadingState } from "@/components/ui/LoadingState";
 import { PendingPage } from "@/components/ui/PendingPage";
 import type { DesktopPluginSecretsResponse } from "@/platform/desktopClient";
-import { PluginStateProvider, usePluginState } from "@/scopes/PluginScope";
+import { usePluginState } from "@/scopes/PluginScope";
 import { usePageSwitch } from "@/utils/pageSwitch";
 
 import { MarketplaceDetail } from "./MarketplaceDetail";
 import { MarketplaceMcpDialogHost } from "./MarketplaceMcpConnect";
+import { PluginConnectionModalHost } from "./PluginConnectionModal";
 import { PluginDetail } from "./PluginDetail";
 import { PluginsHome } from "./PluginsHome";
 
@@ -20,6 +22,7 @@ const NO_SECRETS: DesktopPluginSecretsResponse = { secrets: [] };
  */
 function PluginsContent() {
   const {
+    selectedDevice,
     selectedPlugin,
     selectedPluginId,
     selectedMarketplaceEntry,
@@ -29,9 +32,10 @@ function PluginsContent() {
     refreshSecrets,
   } = usePluginState();
   const page = Cell.composite({ plugins, plugin: selectedPlugin, secrets: selectedSecrets });
+  // A plugin page is per computer, so moving to another one is a new page.
   const key = Cell.derived(() => {
     const id = selectedPluginId.get();
-    return id === null ? LIST : `plugin:${id}`;
+    return id === null ? LIST : `plugin:${selectedDevice.get()}:${id}`;
   });
   const { pageKey, switching } = usePageSwitch(key, async (get) => {
     // Await the selected inputs directly. Composite values may resolve unchanged, allowing the
@@ -83,10 +87,13 @@ function PluginsContent() {
 }
 
 export function Plugins() {
+  const { oauthConnectError } = usePluginState();
   return (
-    <PluginStateProvider>
+    <>
       <PluginsContent />
       <MarketplaceMcpDialogHost />
-    </PluginStateProvider>
+      <PluginConnectionModalHost />
+      <ErrorToast error={oauthConnectError} />
+    </>
   );
 }

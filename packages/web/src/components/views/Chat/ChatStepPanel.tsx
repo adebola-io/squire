@@ -1,9 +1,9 @@
 import { Cell, For, If } from "retend";
-import { useRouteQuery } from "retend/router";
 
 import { type PanelContent, preparedPanel } from "@/components/ui/RightPanel/RightPanel";
 import { getConversationCall, type ToolCallPayload } from "@/platform/desktopClient";
 import type { ToolCallStatus } from "@/platform/desktopEvents";
+import { refKey, type ConversationRef } from "@/platform/deviceScope";
 import { useChat } from "@/scopes/ChatScope";
 
 import { type LogStep, toTurns, workSteps } from "./chatModel";
@@ -14,20 +14,18 @@ import { ToolPayload } from "./WorkLogParts";
 import activityClasses from "../Activity/Activity.module.css";
 import classes from "./WorkLog.module.css";
 
-/** Select execution steps through the URL so links and history restore the selection. */
+/** Select execution steps via the pane's step state (URL-synced in single mode, pane-local in split mode). */
 export function useWorkStepPanel() {
-  const { selectedId, snapshot } = useChat();
-  const query = useRouteQuery();
-  const selected = query.get("step");
+  const { selected, snapshot, selectedStep, setSelectedStep } = useChat();
   const content = Cell.derived((): PanelContent | null => {
-    const conversationId = selectedId.get();
-    const stepId = selected.get();
-    if (conversationId === null || stepId === null) return null;
+    const ref = selected.get();
+    const stepId = selectedStep.get();
+    if (ref === null || stepId === null) return null;
     return preparedPanel(
-      `${conversationId}:${stepId}`,
+      `${refKey(ref)}:${stepId}`,
       async (signal): Promise<PreparedStep | null> => {
         const current = snapshot.peek();
-        if (current?.conversation.id !== conversationId) return null;
+        if (current?.conversation.id !== ref.id) return null;
         const turns = toTurns(current.messages);
         const step = turns
           .flatMap((turn, index) =>
@@ -39,16 +37,14 @@ export function useWorkStepPanel() {
           .find((entry) => matches(entry, stepId));
         if (step?.kind !== "tool") return null;
         return {
-          payload: await getConversationCall(conversationId, step.call.id, signal),
+          payload: await getConversationCall(ref.device, ref.id, step.call.id, signal),
           status: step.call.status,
         };
       },
-      (prepared) => (
-        <ChatStepPanel conversationId={conversationId} stepId={stepId} prepared={prepared} />
-      ),
+      (prepared) => <ChatStepPanel conversation={ref} stepId={stepId} prepared={prepared} />,
     );
   });
-  const close = () => void query.delete("step");
+  const close = () => setSelectedStep(null);
   return { content, close };
 }
 
@@ -62,18 +58,20 @@ interface PreparedStep {
 }
 
 interface ChatStepPanelProps {
-  conversationId: string;
+  conversation: ConversationRef;
   stepId: string;
   prepared: PreparedStep | null;
 }
 
 /** Reuse the connection tool-call layout without loading a separate activity session. */
 function ChatStepPanel(props: ChatStepPanelProps) {
-  const { conversationId, stepId, prepared } = props;
-  const { snapshot } = useChat();
-  const selected = Cell.derived(() => {
+  const { conversation, stepId, prepared } = props;
+  const { snapshot, selected, switching } = useChat();
+  const steps = Cell.derived(() => {
     const current = snapshot.get();
-    if (current === null || current.conversation.id !== conversationId) return [];
+    // While another conversation loads, the snapshot still belongs to the previous one.
+    if (current === null || switching.get()) return [];
+    if (selected.get() === null) return [];
     const turns = toTurns(current.messages);
     for (const [index, turn] of turns.entries()) {
       const complete =
@@ -87,13 +85,13 @@ function ChatStepPanel(props: ChatStepPanelProps) {
     }
     return [];
   });
-  const missing = Cell.derived(() => selected.get().length === 0);
+  const missing = Cell.derived(() => steps.get().length === 0);
   return (
     <div class={activityClasses.toolCallPanel}>
       {For(
-        selected,
+        steps,
         ({ step }) => (
-          <StepDetail step={step} conversationId={conversationId} prepared={prepared} />
+          <StepDetail step={step} conversation={conversation} prepared={prepared} />
         ),
         { key: "key" },
       )}
@@ -109,12 +107,12 @@ function ChatStepPanel(props: ChatStepPanelProps) {
 
 interface StepDetailProps {
   step: LogStep;
-  conversationId: string;
+  conversation: ConversationRef;
   prepared: PreparedStep | null;
 }
 
 function StepDetail(props: StepDetailProps) {
-  const { step, conversationId, prepared } = props;
+  const { step, conversation, prepared } = props;
   if (step.kind === "tool") {
     const { call } = step;
     const duration = call.durationMs === null ? "In progress" : `${call.durationMs}ms`;
@@ -124,8 +122,8 @@ function StepDetail(props: StepDetailProps) {
         <header class={activityClasses.toolCallPanelHeader}>
           <h2 class={activityClasses.toolCallPanelTitle}>{call.label}</h2>
           <span
-            class={[activityClasses.toolCallStatus, activityClasses.toolCallPanelStatus]}
             data-status={call.status}
+            class={[activityClasses.toolCallStatus, activityClasses.toolCallPanelStatus]}
           >
             {call.status}
           </span>
@@ -135,7 +133,7 @@ function StepDetail(props: StepDetailProps) {
             {duration}
           </p>
         </header>
-        <ToolPayload call={call} conversationId={conversationId} initial={initial} />
+        <ToolPayload call={call} conversation={conversation} initial={initial} />
       </>
     );
   }
@@ -146,7 +144,7 @@ function StepDetail(props: StepDetailProps) {
   const body =
     step.kind === "message" ? (
       <div class={classes.inspectorMessage}>
-        <Markdown text={step.text} />
+        <Markdown text={step.text} device={conversation.device} />
       </div>
     ) : (
       <p class={classes.inspectorMissing}>{description}</p>

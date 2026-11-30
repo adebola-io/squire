@@ -17,7 +17,7 @@ export function ValueTable(props: ValueTableProps) {
   return (
     <div class={classes.tableGroup}>
       <div class={classes.tableScroll}>
-        <table class={classes.table} aria-label="Tool data">
+        <table aria-label="Tool data" class={classes.table}>
           <tbody>
             {For(
               visible,

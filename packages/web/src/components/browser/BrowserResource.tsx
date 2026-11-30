@@ -3,11 +3,13 @@ import { Button, Dialog, Icon } from "squire-ui";
 
 import {
   getBrowserTabs,
+  tabKey,
   type BrowserScopeKind,
   type BrowserTab,
   type BrowserViewport,
 } from "@/platform/browserViewer";
-import { onDesktopEvent } from "@/scopes/DesktopEventsScope";
+import { LOCAL_DEVICE, type DeviceId } from "@/platform/deviceScope";
+import { onEventFrom } from "@/scopes/DesktopEventsScope";
 
 import { BrowserFavicon } from "./BrowserFavicon";
 import { BrowserViewer } from "./BrowserViewer";
@@ -18,11 +20,14 @@ interface BrowserResourceProps {
   kind: BrowserScopeKind;
   id: string;
   variant?: "chat" | "thread";
+  /** The computer whose tabs these are; this one unless the conversation lives elsewhere. */
+  device?: Cell<DeviceId>;
 }
 
 /** Resource state belongs to the scope, not to the modal's short-lived stream. */
 export function BrowserResource(props: BrowserResourceProps) {
   const { kind, id, variant } = props;
+  const device = props.device ?? Cell.source<DeviceId>(LOCAL_DEVICE);
   const isThread = variant === "thread";
   const tabs = Cell.source<BrowserTab[]>([]);
   const opened = Cell.source(false);
@@ -30,7 +35,7 @@ export function BrowserResource(props: BrowserResourceProps) {
   const threadMode = Cell.source(isThread);
   const chatMode = Cell.source(!isThread);
   const load = Cell.task(async () => {
-    const result = await getBrowserTabs(kind, id);
+    const result = await getBrowserTabs(device.get(), kind, id);
     tabs.set(result);
     if (opened.get() && result.length === 0) opened.set(false);
     if (!opened.get() && result[0]?.viewport) shellViewport.set(result[0].viewport);
@@ -75,10 +80,11 @@ export function BrowserResource(props: BrowserResourceProps) {
   onSetup(() => {
     void refresh();
   });
-  onDesktopEvent("browser.tabs.changed", (event) => {
+  // The tabs live on `device`, which announces their changes on its own socket.
+  onEventFrom(device, "browser.tabs.changed", (event) => {
     if (!event.scope || event.scope === scope) void refresh();
   });
-  onDesktopEvent("connection.opened", () => void refresh());
+  onEventFrom(device, "connection.opened", () => void refresh());
 
   return If(hasTabs, () => (
     <Dialog
@@ -88,25 +94,25 @@ export function BrowserResource(props: BrowserResourceProps) {
     >
       <div class={rootClass}>
         <Dialog.Trigger>
-          <Button variant="outline" type="button" class={classes.resourcePill} aria-label={label}>
-            <Icon name="browser" class={classes.resourceIcon} aria-hidden="true" />
+          <Button variant="outline" type="button" aria-label={label} class={classes.resourcePill}>
+            <Icon name="browser" aria-hidden="true" class={classes.resourceIcon} />
             <span class={classes.resourceLabel}>Browser</span>
             {If(threadMode, () => (
-              <span class={classes.threadLiveDot} title="Browser active" />
+              <span title="Browser active" class={classes.threadLiveDot} />
             ))}
             {If(threadMode, () => (
               <span class={classes.threadTabCount}>{threadTabText}</span>
             ))}
             {If(chatMode, () => (
-              <span class={classes.resourceFavicons} aria-hidden="true">
+              <span aria-hidden="true" class={classes.resourceFavicons}>
                 {For(
                   previewTabs,
                   (tab) => (
                     <span class={classes.resourceFavicon}>
-                      <BrowserFavicon url={tab.url} />
+                      <BrowserFavicon url={tab.url} icon={tab.favicon} />
                     </span>
                   ),
-                  { key: "tab" },
+                  { key: tabKey },
                 )}
               </span>
             ))}
@@ -118,9 +124,9 @@ export function BrowserResource(props: BrowserResourceProps) {
       </div>
       <Dialog.Content
         size="larger"
-        class={classes.dialog}
         ariaLabel="Browser viewer"
         data-color-scheme="dark"
+        class={classes.dialog}
         style={{
           "--browser-content-width": shellWidth,
           "--browser-content-aspect": shellAspect,
@@ -128,7 +134,7 @@ export function BrowserResource(props: BrowserResourceProps) {
         }}
       >
         {If(viewerLoading, () => (
-          <div class={classes.viewerLoading} role="status">
+          <div role="status" class={classes.viewerLoading}>
             {If(waitingWithoutError, () => (
               <span>Opening browser…</span>
             ))}
@@ -146,11 +152,13 @@ export function BrowserResource(props: BrowserResourceProps) {
           <BrowserViewer
             kind={kind}
             id={id}
+            device={device}
             tabs={tabs}
+            error={failure}
+            onTabsChange={(next) => tabs.set(next)}
             onRefresh={refresh}
             onClose={close}
             onViewportChange={(size) => shellViewport.set(size)}
-            error={failure}
           />
         ))}
       </Dialog.Content>

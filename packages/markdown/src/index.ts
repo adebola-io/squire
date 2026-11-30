@@ -1,2 +1,2 @@
 export type { MermaidDiagram } from "./types";
-export { sanitizeRichHtml } from "./richHTML";
+export { sanitizeRichHtmlTree } from "./richHTML";

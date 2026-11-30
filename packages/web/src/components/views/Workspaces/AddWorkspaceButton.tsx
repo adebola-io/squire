@@ -22,7 +22,7 @@ export function AddWorkspaceButton(props: AddWorkspaceButtonProps) {
   return (
     <Dialog id={dialogId} open={open} onOpenChange={(nextOpen) => open.set(nextOpen)}>
       <Dialog.Trigger onClick={clearError}>
-        <Button variant="outline" class={className} type="button" disabled={adding}>
+        <Button variant="outline" type="button" disabled={adding} class={className}>
           {If(showIcon, () => (
             <Icon name="plus" aria-hidden="true" />
           ))}
@@ -32,8 +32,8 @@ export function AddWorkspaceButton(props: AddWorkspaceButtonProps) {
       <Dialog.Content size="larger" ariaLabel="Choose a workspace folder">
         <WorkspaceFileExplorerModal
           addError={error}
-          onClearError={clearError}
           adding={adding}
+          onClearError={clearError}
           onAdd={addRoot}
           onClose={close}
         />

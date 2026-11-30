@@ -167,19 +167,15 @@ fn linux_kind(chassis: Option<&'static str>, desktop_installed: bool) -> Option<
 #[cfg(target_os = "windows")]
 async fn hardware() -> (Option<&'static str>, Option<String>) {
     use tokio::process::Command;
-    let output = tokio::time::timeout(
-        Duration::from_secs(5),
-        Command::new("powershell")
-            .kill_on_drop(true)
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                "$s = Get-CimInstance Win32_ComputerSystem; $c = Get-CimInstance Win32_SystemEnclosure; @{ model = $s.Model; chassis = @($c.ChassisTypes) } | ConvertTo-Json -Compress",
-            ])
-            .output(),
-    )
-    .await;
+    let mut command = Command::new("powershell");
+    crate::util::hide_console(command.as_std_mut());
+    command.kill_on_drop(true).args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        "$s = Get-CimInstance Win32_ComputerSystem; $c = Get-CimInstance Win32_SystemEnclosure; @{ model = $s.Model; chassis = @($c.ChassisTypes) } | ConvertTo-Json -Compress",
+    ]);
+    let output = tokio::time::timeout(Duration::from_secs(5), command.output()).await;
     if let Ok(Ok(output)) = output {
         if output.status.success() {
             if let Ok(data) = serde_json::from_slice::<serde_json::Value>(&output.stdout) {

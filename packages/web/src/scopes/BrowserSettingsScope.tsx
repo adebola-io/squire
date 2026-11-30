@@ -3,6 +3,7 @@ import type { JSX } from "retend/jsx-runtime";
 
 import { getBrowserSettings } from "@/platform/desktopClient";
 import type { BrowserSettingsResponse } from "@/platform/desktopClient";
+import type { DeviceId } from "@/platform/deviceScope";
 
 interface RefreshOptions {
   /** Bypass cached browser detection. */
@@ -19,24 +20,29 @@ interface BrowserSettingsState {
   refresh: (options?: RefreshOptions) => void;
 }
 
-const BrowserSettingsScope = createScope<BrowserSettingsState>();
+const BrowserSettingsScope = createScope<BrowserSettingsState>("BrowserSettings");
 
 interface BrowserSettingsProviderProps {
+  /** The computer whose browsers these are. */
+  device: Cell<DeviceId>;
   children: JSX.Children;
 }
 
 /**
- * Load browser settings at startup. Detect installed browsers on the first read and use cached
- * detection for subsequent reads.
+ * Load one computer's browser settings. Detect its installed browsers on the first read and use
+ * that cached detection for later reads.
  */
 export function BrowserSettingsProvider(props: BrowserSettingsProviderProps) {
-  const { children } = props;
-  let redetect = true;
+  const { device, children } = props;
+  const detected = new Set<DeviceId>();
+  let redetect = false;
   const settings = Cell.derivedAsync(
-    async (_get, signal): Promise<BrowserSettingsResponse | null> => {
-      const refresh = redetect;
+    async (get, signal): Promise<BrowserSettingsResponse | null> => {
+      const target = get(device);
+      const detect = redetect || !detected.has(target);
       redetect = false;
-      return await getBrowserSettings(signal, refresh);
+      detected.add(target);
+      return await getBrowserSettings(target, signal, detect);
     },
   );
   const refresh = (options: RefreshOptions = {}) => {
@@ -44,8 +50,10 @@ export function BrowserSettingsProvider(props: BrowserSettingsProviderProps) {
     settings.revalidate();
   };
 
+  const browserSettingsValue = { settings, refresh };
+
   return (
-    <BrowserSettingsScope.Provider value={{ settings, refresh }}>
+    <BrowserSettingsScope.Provider value={browserSettingsValue}>
       {children}
     </BrowserSettingsScope.Provider>
   );

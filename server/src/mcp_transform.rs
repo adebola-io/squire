@@ -1,12 +1,16 @@
-use crate::epoch::EpochTicker;
+use crate::{
+    epoch::EpochTicker,
+    mcp_component::{budgeted_store, load_component, Budgeted, ComponentBudget, ComponentCache},
+};
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::Value;
-use std::{collections::HashMap, path::Path, sync::Mutex, time::Instant};
-use tokio_util::sync::CancellationToken;
-use wasmtime::{
-    component::{Component, Linker},
-    Config, Engine, Store, StoreLimits, StoreLimitsBuilder,
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Instant,
 };
+use tokio_util::sync::CancellationToken;
+use wasmtime::{component::Linker, Engine};
 
 wasmtime::component::bindgen!({
     path: "../wit/squire-mcp-transform.wit",
@@ -15,16 +19,14 @@ wasmtime::component::bindgen!({
 
 pub use exports::squire::mcp_transform::transform::TransformInput;
 
-const MAX_MEMORY_BYTES: usize = 64 * 1024 * 1024;
-const MAX_TABLE_ELEMENTS: usize = 10_000;
-const MAX_INSTANCES: usize = 8;
-const MAX_MEMORIES: usize = 2;
-const MAX_TABLES: usize = 2;
-
 pub struct TransformState {
-    limits: StoreLimits,
-    deadline: Instant,
-    cancellation: CancellationToken,
+    budget: ComponentBudget,
+}
+
+impl Budgeted for TransformState {
+    fn budget(&mut self) -> &mut ComponentBudget {
+        &mut self.budget
+    }
 }
 
 /// A compiled and linked transform, ready to instantiate.
@@ -33,22 +35,19 @@ pub type TransformComponent = TransformerPre<TransformState>;
 pub struct McpTransformRuntime {
     engine: Engine,
     linker: Linker<TransformState>,
-    components: Mutex<HashMap<String, TransformComponent>>,
-    epoch: EpochTicker,
+    components: ComponentCache<TransformComponent>,
+    cache_dir: PathBuf,
+    epoch: Arc<EpochTicker>,
 }
 
 impl McpTransformRuntime {
-    pub fn new() -> Result<Self> {
-        let mut config = Config::new();
-        config.epoch_interruption(true);
-        let engine = Engine::new(&config)
-            .map_err(|error| anyhow!("failed to create MCP transform engine: {error}"))?;
+    pub fn new(engine: Engine, epoch: Arc<EpochTicker>, cache_dir: PathBuf) -> Result<Self> {
         let linker = Linker::new(&engine);
-        let epoch = EpochTicker::new(engine.clone());
         Ok(Self {
             engine,
             linker,
-            components: Mutex::new(HashMap::new()),
+            components: ComponentCache::new(),
+            cache_dir,
             epoch,
         })
     }
@@ -56,12 +55,23 @@ impl McpTransformRuntime {
     /// Compiles and links a transform, rejecting components that import host
     /// capabilities or do not export the transform interface.
     pub fn compile(&self, path: &Path) -> Result<TransformComponent> {
-        let component = Component::from_file(&self.engine, path).map_err(|error| {
-            anyhow!(
-                "{} is not a valid MCP transform component: {error}",
-                path.display()
-            )
-        })?;
+        self.load_and_link("_adhoc", path, false)
+    }
+
+    fn load_and_link(
+        &self,
+        plugin_id: &str,
+        path: &Path,
+        persist: bool,
+    ) -> Result<TransformComponent> {
+        let component = load_component(
+            &self.engine,
+            &self.cache_dir,
+            plugin_id,
+            path,
+            persist,
+            "MCP transform",
+        )?;
         let instance_pre = self.linker.instantiate_pre(&component).map_err(|error| {
             anyhow!("MCP transform imports capabilities or has an incompatible interface: {error}")
         })?;
@@ -69,16 +79,14 @@ impl McpTransformRuntime {
             .map_err(|error| anyhow!("MCP transform has incompatible exports: {error}"))
     }
 
-    /// Caches an installed Plugin's compiled transform.
+    /// Caches an installed Plugin's compiled transform (LRU-bounded).
     pub fn insert(&self, plugin_id: &str, component: TransformComponent) {
-        self.components
-            .lock()
-            .unwrap()
-            .insert(plugin_id.to_string(), component);
+        self.components.insert(plugin_id, component);
     }
 
     pub fn evict(&self, plugin_id: &str) {
-        self.components.lock().unwrap().remove(plugin_id);
+        self.components.remove(plugin_id);
+        let _ = std::fs::remove_dir_all(self.cache_dir.join(plugin_id));
     }
 
     /// Runs the transform and returns the parsed structured content together
@@ -93,32 +101,12 @@ impl McpTransformRuntime {
     ) -> Result<(Value, Vec<u32>)> {
         let component = self.component(plugin_id, path)?;
         let _active = self.epoch.begin();
-        let limits = StoreLimitsBuilder::new()
-            .memory_size(MAX_MEMORY_BYTES)
-            .table_elements(MAX_TABLE_ELEMENTS)
-            .instances(MAX_INSTANCES)
-            .memories(MAX_MEMORIES)
-            .tables(MAX_TABLES)
-            .build();
-        let mut store = Store::new(
+        let mut store = budgeted_store(
             &self.engine,
             TransformState {
-                limits,
-                deadline,
-                cancellation,
+                budget: ComponentBudget::new(deadline, cancellation),
             },
         );
-        store.limiter(|state| &mut state.limits);
-        store.set_epoch_deadline(1);
-        store.epoch_deadline_callback(|store| {
-            if store.data().cancellation.is_cancelled() {
-                return Err(wasmtime::Error::msg("invocation cancelled"));
-            }
-            if Instant::now() >= store.data().deadline {
-                return Err(wasmtime::Error::msg("invocation deadline expired"));
-            }
-            Ok(wasmtime::UpdateDeadline::Continue(1))
-        });
         let bindings = component
             .instantiate(&mut store)
             .map_err(|error| anyhow!("failed to instantiate MCP transform component: {error}"))?;
@@ -143,10 +131,10 @@ impl McpTransformRuntime {
     }
 
     fn component(&self, plugin_id: &str, path: &Path) -> Result<TransformComponent> {
-        if let Some(component) = self.components.lock().unwrap().get(plugin_id).cloned() {
+        if let Some(component) = self.components.get(plugin_id) {
             return Ok(component);
         }
-        let component = self.compile(path)?;
+        let component = self.load_and_link(plugin_id, path, true)?;
         self.insert(plugin_id, component.clone());
         Ok(component)
     }

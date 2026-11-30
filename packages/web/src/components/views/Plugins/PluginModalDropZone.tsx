@@ -1,23 +1,24 @@
-import type { SourceCell } from "retend";
+import type { Cell } from "retend";
 import { FileUpload, Icon } from "squire-ui";
 
 import classes from "./Plugins.module.css";
 
 interface PluginModalDropZoneProps {
-  files: SourceCell<File[]>;
+  files: Cell<File[]>;
+  onFilesChange: (next: File[]) => void;
 }
 
 export function PluginModalDropZone(props: PluginModalDropZoneProps) {
-  const { files } = props;
+  const { files, onFilesChange } = props;
 
   const changeFiles = (next: ReadonlyArray<File>) => {
-    files.set(Array.from(next));
+    onFilesChange(Array.from(next));
   };
 
   return (
-    <FileUpload value={files} onChange={changeFiles} accept=".zip,application/zip" multiple>
+    <FileUpload value={files} accept=".zip,application/zip" multiple onChange={changeFiles}>
       <FileUpload.Dropzone class={classes.pluginDropZone}>
-        <Icon class={classes.pluginDropIcon} name="folder" aria-hidden="true" />
+        <Icon name="folder" aria-hidden="true" class={classes.pluginDropIcon} />
         <p>Drop plugin packages here.</p>
         <FileUpload.Trigger class={classes.pluginChooseButton}>
           <Icon name="upload" aria-hidden="true" />

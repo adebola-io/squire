@@ -1,6 +1,5 @@
-import { Textarea } from "innate-ui";
 import { Cell, If, type SourceCell } from "retend";
-import { Icon } from "squire-ui";
+import { Field, Icon, Input, Textarea } from "squire-ui";
 
 import classes from "./Providers.module.css";
 
@@ -20,16 +19,18 @@ export function groupTokens(count: number) {
 
 interface TokenFieldProps {
   label: string;
-  value: SourceCell<string>;
+  value: Cell<string>;
   min: number;
   /** Field error set on blur and revalidated on submit. */
-  error: SourceCell<string | null>;
+  error: Cell<string | null>;
+  onValueChange: (next: string) => void;
+  onErrorChange: (next: string | null) => void;
 }
 
 /** Format token counts with separators and validate on blur. */
 function TokenField(props: TokenFieldProps) {
-  const { label, value, min, error } = props;
-  const errorId = `token-error-${crypto.randomUUID()}`;
+  const { label, value, min, error, onValueChange, onErrorChange } = props;
+  const fieldId = `token-field-${crypto.randomUUID()}`;
   const invalid = Cell.derived(() => {
     return error.get() !== null;
   });
@@ -37,40 +38,35 @@ function TokenField(props: TokenFieldProps) {
   const check = () => {
     const count = parseTokens(value.get());
     if (Number.isNaN(count)) {
-      error.set(`${label} must be a whole number of tokens.`);
+      onErrorChange(`${label} must be a whole number of tokens.`);
       return;
     }
     if (count < min) {
-      error.set(`${label} must be at least ${groupTokens(min)} tokens.`);
+      onErrorChange(`${label} must be at least ${groupTokens(min)} tokens.`);
       return;
     }
-    error.set(null);
-    value.set(groupTokens(count));
+    Cell.batch(() => {
+      onErrorChange(null);
+      onValueChange(groupTokens(count));
+    });
   };
 
   return (
-    <label class={classes.field}>
-      <span class={classes.fieldLabel}>{label}</span>
-      <span class={classes.inputFrame} data-invalid={invalid}>
-        <input
-          inputmode="numeric"
-          required
-          value={value}
-          aria-invalid={invalid}
-          aria-describedby={errorId}
-          onInput={(event) => {
-            value.set((event.currentTarget as HTMLInputElement).value);
-          }}
-          onBlur={check}
-        />
-        <span class={classes.inputUnit}>tokens</span>
-      </span>
-      <span id={errorId} class={classes.fieldError} role="alert">
-        {If(error, (message) => {
-          return message;
-        })}
-      </span>
-    </label>
+    <Field id={fieldId} invalid={invalid} class={classes.field}>
+      <Field.Label class={classes.fieldLabel}>{label}</Field.Label>
+      <Input
+        type="text"
+        inputmode="numeric"
+        required
+        value={value}
+        class={classes.tokenInput}
+        onChange={onValueChange}
+        onBlur={check}
+      >
+        <Input.End>tokens</Input.End>
+      </Input>
+      <Field.ErrorMessage class={classes.fieldError}>{error}</Field.ErrorMessage>
+    </Field>
   );
 }
 
@@ -124,19 +120,23 @@ export function ModelCapabilities(props: ModelCapabilitiesProps) {
             value={contextWindow}
             min={2}
             error={fields.contextError}
+            onValueChange={(next) => contextWindow.set(next)}
+            onErrorChange={(next) => fields.contextError.set(next)}
           />
           <TokenField
             label="Longest response"
             value={maxOutput}
             min={1}
             error={fields.outputError}
+            onValueChange={(next) => maxOutput.set(next)}
+            onErrorChange={(next) => fields.outputError.set(next)}
           />
         </div>
       </section>
       <button
         type="button"
-        class={classes.disclosure}
         aria-expanded={showAdvanced}
+        class={classes.disclosure}
         onClick={() => {
           showAdvanced.set(!showAdvanced.get());
         }}
@@ -152,18 +152,18 @@ export function ModelCapabilities(props: ModelCapabilitiesProps) {
               <p>JSON sent with each request, such as reasoning_effort.</p>
             </header>
             <Textarea
-              class={[classes.input, classes.codeInput]}
               rows={5}
               value={options}
               placeholder='{ "reasoning_effort": "high" }'
               aria-label="Provider options"
               aria-invalid={optionsInvalid}
+              class={[classes.input, classes.codeInput]}
               onInput={(event) => {
                 options.set((event.currentTarget as HTMLTextAreaElement).value);
               }}
               onBlur={checkOptions}
             />
-            <span class={classes.fieldError} role="alert">
+            <span role="alert" class={classes.fieldError}>
               {If(fields.optionsError, (message) => {
                 return message;
               })}

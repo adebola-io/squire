@@ -19,10 +19,10 @@ export function ConnectionsHistory() {
   return (
     <div class={classes.historyPanel}>
       <SearchInput
-        class={classes.threadSearch}
         model={search}
         placeholder="Search threads or clients"
         label="Search threads or clients"
+        class={classes.threadSearch}
       />
       {If(hasThreads, {
         true: () => (
@@ -33,7 +33,7 @@ export function ConnectionsHistory() {
         false: () =>
           If(searching, {
             true: () => (
-              <div class={classes.noMatches} role="status">
+              <div role="status" class={classes.noMatches}>
                 <p title={noMatchLabel}>{noMatchLabel}</p>
                 <button type="button" onClick={() => search.set("")}>
                   Clear search

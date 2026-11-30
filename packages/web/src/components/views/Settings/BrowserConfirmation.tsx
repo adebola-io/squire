@@ -1,5 +1,6 @@
-import { If } from "retend";
 import { Button, Dialog, ModalHeading } from "squire-ui";
+
+import { ErrorToast } from "@/components/ui/ErrorToast";
 
 import type { BrowserSettingsModel } from "./useBrowserSettings";
 
@@ -12,41 +13,32 @@ interface ConfirmationProps {
 }
 export function BrowserConfirmation(props: ConfirmationProps) {
   const { model } = props;
+  const handleOpenChange = (next: boolean) => {
+    if (!next) {
+      model.close();
+    }
+  };
   return (
-    <Dialog
-      id="browser-data-confirmation"
-      open={model.open}
-      onOpenChange={(next) => {
-        if (!next) {
-          model.close();
-        }
-      }}
-    >
-      <Dialog.Content size="medium" class={deletion.dialogContent} ariaLabel={model.dialogTitle}>
-        <div class={deletion.dialog} aria-busy={model.busy}>
+    <Dialog id="browser-data-confirmation" open={model.open} onOpenChange={handleOpenChange}>
+      <Dialog.Content size="medium" ariaLabel={model.dialogTitle} class={deletion.dialogContent}>
+        <div aria-busy={model.busy} class={deletion.dialog}>
           <div class={deletion.intro}>
             <ModalHeading title={model.dialogTitle} subtitle={model.warning} />
           </div>
-          {If(model.error, (message) => {
-            return (
-              <p class={classes.error} role="alert">
-                {message}
-              </p>
-            );
-          })}
+          <ErrorToast error={model.error} />
           <div class={[deletion.actions, browserClasses.actions]}>
             <Button
               variant="outline"
-              class={[classes.saveButton, browserClasses.action]}
               disabled={model.busy}
+              class={[classes.saveButton, browserClasses.action]}
               onClick={model.close}
             >
               Cancel
             </Button>
             <Button
               variant="danger"
-              class={[classes.saveButton, browserClasses.action]}
               disabled={model.busy}
+              class={[classes.saveButton, browserClasses.action]}
               onClick={model.confirm}
             >
               {model.confirmLabel}

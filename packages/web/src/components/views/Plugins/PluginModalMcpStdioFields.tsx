@@ -1,21 +1,24 @@
 import { Cell, If } from "retend";
-import type { SourceCell } from "retend";
 import { Field, Textarea } from "squire-ui";
 
+import { errorMessage } from "@/utils/misc";
+
+import type { McpConnectDraft } from "./PluginModalDrafts";
 import { AdvancedToggle } from "./PluginModalMcpAdvancedToggle";
 import { parseMcpLaunchCommand } from "./PluginModalMcpCommand";
 import { PairTextarea, usePairField } from "./PluginModalMcpPairField";
 
 interface StdioFieldsProps {
-  showAdvanced: SourceCell<boolean>;
+  draft: McpConnectDraft;
+  showAdvanced: Cell<boolean>;
   advancedLabel: Cell<string>;
   onToggle: () => void;
 }
 
 export function StdioFields(props: StdioFieldsProps) {
-  const { showAdvanced, advancedLabel, onToggle } = props;
-  const env = usePairField("mcp-env");
-  const secretEnv = usePairField("mcp-secret-env");
+  const { draft, showAdvanced, advancedLabel, onToggle } = props;
+  const env = usePairField("mcp-env", draft.env);
+  const secretEnv = usePairField("mcp-secret-env", draft.secretEnv);
   const commandError = Cell.source<string | null>(null);
   const commandInvalid = Cell.derived(() => commandError.get() !== null);
   const validateCommand = (event: Event) => {
@@ -25,13 +28,15 @@ export function StdioFields(props: StdioFieldsProps) {
       commandError.set(null);
       input.setCustomValidity("");
     } catch (error) {
-      const message = error instanceof Error ? error.message : "Invalid command.";
+      const message = errorMessage(error, "Invalid command.");
       commandError.set(message);
       input.setCustomValidity(message);
     }
   };
-  const clearCommandError = (event: Event) => {
-    (event.currentTarget as HTMLTextAreaElement).setCustomValidity("");
+  const onCommandInput = (event: Event) => {
+    const input = event.currentTarget as HTMLTextAreaElement;
+    draft.launchCommand.set(input.value);
+    input.setCustomValidity("");
     commandError.set(null);
   };
 
@@ -41,12 +46,12 @@ export function StdioFields(props: StdioFieldsProps) {
         <Field.Label>Launch command</Field.Label>
         <Field.Description>Paste the full terminal command.</Field.Description>
         <Textarea
-          name="mcp-launch-command"
+          value={draft.launchCommand}
           rows={2}
           placeholder="npx -y chrome-devtools-mcp@latest"
           required
           onBlur={validateCommand}
-          onInput={clearCommandError}
+          onInput={onCommandInput}
         />
         {If(commandError, (message) => (
           <Field.ErrorMessage>{message}</Field.ErrorMessage>
@@ -55,18 +60,8 @@ export function StdioFields(props: StdioFieldsProps) {
       <AdvancedToggle showAdvanced={showAdvanced} label={advancedLabel} onToggle={onToggle} />
       {If(showAdvanced, () => (
         <>
-          <PairTextarea
-            field={env}
-            label="Environment"
-            name="mcp-env"
-            placeholder="MODE=production"
-          />
-          <PairTextarea
-            field={secretEnv}
-            label="Secret environment"
-            name="mcp-secret-env"
-            placeholder="API_KEY=..."
-          />
+          <PairTextarea field={env} label="Environment" placeholder="MODE=production" />
+          <PairTextarea field={secretEnv} label="Secret environment" placeholder="API_KEY=..." />
         </>
       ))}
     </>

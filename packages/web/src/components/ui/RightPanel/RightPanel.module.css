@@ -7,7 +7,7 @@
 }
 
 .rightPanel {
-  --right-panel-open-width: min(var(--right-panel-width), 60dvw);
+  --right-panel-open-width: min(var(--squire-right-panel-width), 60dvw);
   position: relative;
   display: flex;
   flex-direction: row;
@@ -59,55 +59,9 @@
   contain: layout paint;
 }
 
-@media (max-width: 48rem) {
-  .rightPanel {
-    position: fixed;
-    inset: 0;
-    z-index: var(--squire-z-overlay);
-    inline-size: 100dvw;
-    block-size: 100dvh;
-    min-inline-size: 0;
-    background: var(--foreground);
-    border: 0;
-    animation: none;
-    transition: none;
-  }
-
-  .rightPanel::backdrop {
-    background: color-mix(in srgb, black 62%, transparent);
-  }
-
-  .rightPanelSurface {
-    inline-size: 100%;
-    block-size: 100%;
-    gap: 0;
-    padding: 0;
-    transition: translate var(--squire-duration-fast) ease;
-  }
-
-  .rightPanel[data-open] .rightPanelSurface {
-    animation: mobile-panel-enter var(--squire-duration-fast) ease backwards;
-  }
-
-  .rightPanelResizeHandle {
-    display: none;
-  }
-
-  .rightPanelContent {
-    padding: var(--squire-space-2);
-  }
-}
-
 @keyframes mobile-panel-enter {
   from {
     translate: 100% 0;
-  }
-}
-
-@media (max-width: 48rem) and (prefers-reduced-motion: reduce) {
-  .rightPanelSurface {
-    animation: none !important;
-    transition: none;
   }
 }
 
@@ -118,30 +72,10 @@
   pointer-events: none;
 }
 
-@media (max-width: 48rem) {
-  /* Overlay the full window on narrow screens. */
-  .rightPanel:not([data-open]) {
-    inline-size: 100dvw;
-    opacity: 1;
-    pointer-events: none;
-  }
-
-  .rightPanel:not([data-open]) .rightPanelSurface {
-    translate: 100% 0;
-  }
-}
-
 @keyframes right-panel-enter {
   from {
     width: 0;
     opacity: 0;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .rightPanel {
-    animation: none;
-    transition: none;
   }
 }
 
@@ -165,56 +99,15 @@
   display: none;
 }
 
-@media (max-width: 48rem) {
-  .rightPanelHeader {
-    min-block-size: calc(var(--squire-space-6) + var(--squire-space-1));
-    padding-inline: var(--squire-space-2);
-    padding-block-start: env(safe-area-inset-top);
-  }
-
-  /* Preserve a symmetrical header without a redundant mobile close button. */
-  .rightPanelHeader::after {
-    content: "";
-    flex: 0 0 var(--squire-space-6);
-  }
-
-  .rightPanelBackBtn {
-    display: grid;
-    place-items: center;
-    inline-size: var(--squire-space-6);
-    block-size: var(--squire-space-6);
-    color: var(--base);
-    border-radius: var(--squire-round-sm);
-  }
-
-  .rightPanelBackBtn svg {
-    inline-size: var(--squire-space-3);
-    block-size: var(--squire-space-3);
-    rotate: 180deg;
-  }
-
-  .rightPanelTitle {
-    display: block;
-    flex: 1 1 0;
-    text-align: center;
-    font: var(--text-body);
-    font-size: var(--squire-space-2);
-    font-weight: 500;
-  }
-}
-
 .rightPanelCloseBtn {
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  width: var(--squire-space-4);
-  height: var(--squire-space-4);
+  width: var(--squire-click-icon);
+  height: var(--squire-click-icon);
+  padding: var(--squire-click-pad-block);
   color: var(--shallow);
-
-  @media (max-width: 48rem) {
-    display: none;
-  }
   border-radius: var(--squire-round-sm);
 
   & svg {
@@ -229,8 +122,233 @@
   }
 
   &:focus-visible {
-    outline: var(--squire-surface-stroke) solid var(--accent);
+    outline: var(--squire-surface-stroke) solid var(--squire-focus-color);
     outline-offset: var(--squire-space-quarter);
+  }
+}
+
+/* Viewport-scoped panels (such as Connections) keep their narrow modal behavior. */
+@media (max-width: 48rem) {
+  .rightPanel:not([data-scoped-side]) {
+    position: fixed;
+    inset: 0;
+    z-index: var(--squire-z-overlay);
+    inline-size: 100dvw;
+    block-size: 100dvh;
+    min-inline-size: 0;
+    background: var(--foreground);
+    border: 0;
+    animation: none;
+    transition: none;
+  }
+
+  .rightPanel:not([data-scoped-side])::backdrop {
+    background: color-mix(in srgb, black 62%, transparent);
+  }
+
+  /* Overlay the full window on narrow screens. */
+  .rightPanel:not([data-scoped-side]):not([data-open]) {
+    inline-size: 100dvw;
+    opacity: 1;
+    pointer-events: none;
+  }
+
+  .rightPanel:not([data-scoped-side]) .rightPanelSurface {
+    inline-size: 100%;
+    block-size: 100%;
+    gap: 0;
+    padding: 0;
+    transition: translate var(--squire-duration-fast) ease;
+  }
+
+  .rightPanel:not([data-scoped-side])[data-open] .rightPanelSurface {
+    animation: mobile-panel-enter var(--squire-duration-fast) ease backwards;
+  }
+
+  .rightPanel:not([data-scoped-side]):not([data-open]) .rightPanelSurface {
+    translate: 100% 0;
+  }
+
+  .rightPanel:not([data-scoped-side]) .rightPanelResizeHandle,
+  .rightPanel:not([data-scoped-side]) .rightPanelCloseBtn {
+    display: none;
+  }
+
+  .rightPanel:not([data-scoped-side]) .rightPanelContent {
+    padding: var(--squire-space-2);
+  }
+
+  .rightPanel:not([data-scoped-side]) .rightPanelHeader {
+    min-block-size: calc(var(--squire-space-6) + var(--squire-space-1));
+    padding-inline: var(--squire-space-2);
+    padding-block-start: env(safe-area-inset-top);
+  }
+
+  /* Preserve a symmetrical header without a redundant mobile close button. */
+  .rightPanel:not([data-scoped-side]) .rightPanelHeader::after {
+    content: "";
+    flex: 0 0 var(--squire-space-6);
+  }
+
+  .rightPanel:not([data-scoped-side]) .rightPanelBackBtn {
+    display: grid;
+    place-items: center;
+    inline-size: calc(var(--squire-space-3) + var(--squire-click-pad-block) * 2);
+    block-size: calc(var(--squire-space-3) + var(--squire-click-pad-block) * 2);
+    padding: var(--squire-click-pad-block);
+    color: var(--base);
+    border-radius: var(--squire-round-sm);
+  }
+
+  .rightPanel:not([data-scoped-side]) .rightPanelBackBtn svg {
+    inline-size: var(--squire-space-3);
+    block-size: var(--squire-space-3);
+    rotate: 180deg;
+  }
+
+  .rightPanel:not([data-scoped-side]) .rightPanelTitle {
+    display: block;
+    flex: 1 1 0;
+    text-align: center;
+    font: var(--text-body);
+    font-size: var(--squire-space-2);
+    font-weight: 500;
+  }
+}
+
+/* Container-scoped bottom sheet (desktop split panes and mobile viewports) --------------- */
+
+.sheetLayer {
+  position: absolute;
+  inset: 0;
+  z-index: var(--squire-z-overlay);
+  background: color-mix(in srgb, black 48%, transparent);
+  opacity: 1;
+  animation: sheet-scrim-enter var(--squire-duration-fast) var(--squire-easing-standard) backwards;
+  transition: opacity var(--squire-duration-fast) var(--squire-easing-standard);
+
+  &:not([data-open]) {
+    opacity: 0;
+    pointer-events: none;
+  }
+}
+
+@keyframes sheet-scrim-enter {
+  from {
+    opacity: 0;
+  }
+}
+
+.bottomSheet {
+  position: absolute;
+  inset-inline: 0;
+  inset-block-end: 0;
+  display: flex;
+  flex-direction: column;
+  /*
+   * A fixed, tall height rather than one sized to its contents: tool output arrives after the
+   * sheet opens, and a content-sized sheet would jump as it loads. Leave a strip of the pane
+   * showing above it so it still reads as a sheet over that pane.
+   */
+  block-size: max(70%, calc(100% - var(--squire-space-6)));
+  max-block-size: calc(100% - var(--squire-space-2));
+  background-color: var(--foreground);
+  border-top: var(--squire-surface-stroke) solid var(--line-highlight);
+  border-radius: var(--squire-round-lg) var(--squire-round-lg) 0 0;
+  box-shadow: 0 calc(var(--squire-space-2) * -0.75) var(--squire-space-4)
+    color-mix(in srgb, black 40%, transparent);
+  padding-block-end: env(safe-area-inset-bottom);
+  overflow: hidden;
+  translate: 0 0;
+  animation: sheet-surface-enter 220ms var(--squire-easing-entrance) backwards;
+  transition: translate 220ms var(--squire-easing-entrance);
+
+  &:not([data-open]) {
+    translate: 0 100%;
+    pointer-events: none;
+  }
+
+  &[data-dragging] {
+    transition: none;
+    user-select: none;
+  }
+}
+
+@keyframes sheet-surface-enter {
+  from {
+    translate: 0 100%;
+  }
+}
+
+.sheetDragZone {
+  flex: none;
+  touch-action: none;
+  cursor: grab;
+  border-bottom: 1px solid var(--fainter-stroke);
+
+  .bottomSheet[data-dragging] & {
+    cursor: grabbing;
+  }
+}
+
+.sheetHandleRow {
+  display: flex;
+  justify-content: center;
+  padding-block: var(--squire-space-1) var(--squire-space-half);
+}
+
+.sheetHandle {
+  inline-size: calc(var(--squire-space-4) + var(--squire-space-half));
+  block-size: var(--squire-space-half);
+  border-radius: var(--squire-round-pill);
+  background-color: var(--line-highlight);
+}
+
+.bottomSheetHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--squire-space-1);
+  padding-inline: var(--squire-space-2);
+  padding-block: var(--squire-space-quarter) var(--squire-space-1);
+}
+
+.bottomSheetTitle {
+  flex: 1 1 0;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: var(--text-body);
+  font-weight: 500;
+  color: var(--base);
+}
+
+.bottomSheetContent {
+  flex: 1 1 0;
+  min-block-size: 0;
+  max-block-size: none;
+  padding: var(--squire-space-2);
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  overscroll-behavior-y: contain;
+
+  & > [data-region] {
+    min-block-size: 100%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rightPanel,
+  .sheetLayer,
+  .bottomSheet {
+    animation: none !important;
+    transition: none;
+  }
+
+  .rightPanelSurface {
+    animation: none !important;
+    transition: none;
   }
 }
 

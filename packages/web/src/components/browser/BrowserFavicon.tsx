@@ -5,6 +5,8 @@ import classes from "./Browser.module.css";
 
 interface Props {
   url: string;
+  /** The icon the tab's computer read from the page itself, when it has one. */
+  icon?: string | null;
 }
 
 // Only use the external fallback for these public sites. Arbitrary browsing
@@ -32,9 +34,11 @@ function faviconUrls(url: string): string[] {
 }
 
 export function BrowserFavicon(props: Props) {
-  const { url } = props;
+  const { url, icon } = props;
   const attempt = Cell.source(0);
-  const urls = faviconUrls(url);
+  // The page's own icon first: guessing /favicon.ico misses icons a page declares elsewhere, and
+  // cannot reach a page on another computer's localhost.
+  const urls = icon ? [icon, ...faviconUrls(url)] : faviconUrls(url);
   const src = Cell.derived(() => urls[attempt.get()] ?? "");
   const hasIcon = Cell.derived(() => src.get() !== "");
   const needsFallback = Cell.derived(() => !hasIcon.get());
@@ -42,14 +46,14 @@ export function BrowserFavicon(props: Props) {
     <>
       {If(hasIcon, () => (
         <img
-          class={classes.favicon}
           src={src}
           alt=""
+          class={classes.favicon}
           onError={() => attempt.set(attempt.get() + 1)}
         />
       ))}
       {If(needsFallback, () => (
-        <Icon name="browser" class={classes.faviconFallback} aria-hidden="true" />
+        <Icon name="browser" aria-hidden="true" class={classes.faviconFallback} />
       ))}
     </>
   );

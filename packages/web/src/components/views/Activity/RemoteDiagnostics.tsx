@@ -1,4 +1,7 @@
-import { Cell, If, onSetup, type SourceCell } from "retend";
+import { Cell, If, onSetup } from "retend";
+import { useLiveDate } from "retend-utils/hooks";
+
+import { getLocale } from "@/platform/host";
 
 import { Events } from "./RemoteDiagnosticsLists";
 import type { RemoteAccessModel } from "./useRemoteAccess";
@@ -10,8 +13,7 @@ const TICK_MS = 1000;
 const REFRESH_MS = 5000;
 const LEASE_INTERVAL_MS = 60_000;
 
-const clock = (at: number) =>
-  new Date(at).toLocaleTimeString(navigator.languages[0], { hour12: false });
+const clock = (at: number) => new Date(at).toLocaleTimeString(getLocale(), { hour12: false });
 
 interface RemoteDiagnosticsProps {
   remote: RemoteAccessModel;
@@ -20,14 +22,12 @@ interface RemoteDiagnosticsProps {
 /** Connection facts and Remote Access events, behind the card's ⋯ button. */
 export function RemoteDiagnostics(props: RemoteDiagnosticsProps) {
   const { remote } = props;
-  const now = Cell.source(Date.now());
+  const now = useLiveDate(TICK_MS);
 
   onSetup(() => {
-    const tick = window.setInterval(() => now.set(Date.now()), TICK_MS);
-    const refresh = window.setInterval(() => remote.refreshStatus(), REFRESH_MS);
+    const refresh = setInterval(() => remote.refreshStatus(), REFRESH_MS);
     return () => {
-      window.clearInterval(tick);
-      window.clearInterval(refresh);
+      clearInterval(refresh);
     };
   });
 
@@ -42,7 +42,7 @@ export function RemoteDiagnostics(props: RemoteDiagnosticsProps) {
 
 interface ConnectionFactsProps {
   remote: RemoteAccessModel;
-  now: SourceCell<number>;
+  now: Cell<Date>;
 }
 
 function ConnectionFacts(props: ConnectionFactsProps) {
@@ -58,7 +58,7 @@ function ConnectionFacts(props: ConnectionFactsProps) {
   const lease = Cell.derivedAsync(async (get) => {
     const current = await get(status);
     if (current.connectedSince === null || current.lastLeaseAt === null) return "—";
-    const left = Math.round((current.lastLeaseAt + LEASE_INTERVAL_MS - get(now)) / 1000);
+    const left = Math.round((current.lastLeaseAt + LEASE_INTERVAL_MS - get(now).getTime()) / 1000);
     return left > 0 ? `renews in ${left}s` : "renewing";
   });
   const protocol = Cell.derivedAsync(async (get) => {

@@ -74,12 +74,15 @@ variable takes precedence over the file. Plain `http://` is accepted only
 for localhost. Start a compatible local Worker separately when working
 with the local marketplace.
 
-## Background actions
+## Background jobs
 
-`limits.commandTimeoutMs` controls the foreground wait for `use_action` and
-`check_job`, defaulting to 30 seconds. Actions that outlast it return a `job`
-object and continue up to `limits.actionMaxRuntimeMs`, which defaults to 20 minutes.
-Call `check_job` with the job id to wait for its result, or `cancel_job` to stop it.
+`limits.commandTimeoutMs` controls the foreground wait for `shell` commands
+(including `squire action` pipelines) and `check_job`, defaulting to 50 seconds.
+Commands that outlast it return a `job` object and continue up to
+`limits.actionMaxRuntimeMs`, which defaults to one hour. Call `check_job`
+with the job id to wait for its result, or `cancel_job` to stop it. In a chat,
+the model can instead end its reply: when the job finishes, Squire starts a new
+turn with its result (or hands it over when the current turn ends).
 
 Jobs are accessible from any session. Deleting their originating session cancels
 and removes them. Deleting a plugin also cancels its active actions. Shutdown

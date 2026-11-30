@@ -1,27 +1,24 @@
-import { Cell, If } from "retend";
-import type { SourceCell } from "retend";
+import { Cell } from "retend";
 import { SearchInput } from "squire-ui";
 
 import classes from "./Plugins.module.css";
 
 interface PluginDetailPanelHeaderProps {
-  error?: Cell<string | null>;
-  search: SourceCell<string>;
+  search: Cell<string>;
+  onSearchChange: (value: string) => void;
   placeholder: string;
 }
 
 export function PluginDetailPanelHeader(props: PluginDetailPanelHeaderProps) {
-  const { error: propError, search, placeholder } = props;
-  const error = propError ?? Cell.source<string | null>(null);
-
+  const { search, onSearchChange, placeholder } = props;
+  const model = Cell.source(search.peek());
+  model.listen(onSearchChange);
+  search.listen((value) => {
+    if (model.peek() !== value) model.set(value);
+  });
   return (
     <div class={classes.detailPanelHeader}>
-      {If(error, (message) => (
-        <p class={classes.detailError} role="alert" title={message}>
-          {message}
-        </p>
-      ))}
-      <SearchInput model={search} placeholder={placeholder} label={placeholder} />
+      <SearchInput model={model} placeholder={placeholder} label={placeholder} />
     </div>
   );
 }

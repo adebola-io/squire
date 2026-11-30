@@ -12,7 +12,7 @@ pub fn tools() -> Vec<Value> {
         .map(|definition| {
             json!({
                 "name": definition.name,
-                "description": definition.description,
+                "description": definition.description(),
                 "inputSchema": definition.input_schema(),
                 "annotations": annotations(definition),
             })

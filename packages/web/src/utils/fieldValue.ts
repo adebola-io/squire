@@ -15,3 +15,10 @@ export function useLiveValue(cell: Cell<string>) {
   });
   return ref as SourceCell<HTMLInputElement | null>;
 }
+
+/** Return an input/change handler that writes a text control's current value into `cell`. */
+export function bindValue(cell: SourceCell<string>) {
+  return (event: Event) => {
+    cell.set((event.currentTarget as HTMLInputElement | HTMLTextAreaElement).value);
+  };
+}

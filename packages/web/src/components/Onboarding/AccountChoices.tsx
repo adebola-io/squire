@@ -20,9 +20,9 @@ export function AccountDisconnected(props: AccountProps) {
       <h1>Sign in to Squire</h1>
       <p>
         Squire shows a code, then you sign in or create an account in your browser and approve this
-        computer there.
+        device there.
       </p>
-      <Button onClick={account.connect} disabled={account.busy}>
+      <Button disabled={account.busy} onClick={account.connect}>
         Continue in browser
       </Button>
       <Button variant="outline" onClick={next}>
@@ -42,8 +42,8 @@ export function AccountRetry(props: RetryProps) {
   return (
     <>
       <h1>{title}</h1>
-      <p>Start a new request to sign in and approve this computer in your browser.</p>
-      <Button onClick={account.connect} disabled={account.busy}>
+      <p>Start a new request to sign in and approve this device in your browser.</p>
+      <Button disabled={account.busy} onClick={account.connect}>
         Try again
       </Button>
       <Button variant="outline" onClick={next}>

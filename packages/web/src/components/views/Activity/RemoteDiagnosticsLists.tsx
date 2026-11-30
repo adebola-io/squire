@@ -1,11 +1,13 @@
 import { Cell, For, If } from "retend";
 
+import { getLocale } from "@/platform/host";
+
 import type { RemoteAccessModel } from "./useRemoteAccess";
 
 import classes from "./RemoteAccess.module.css";
 
 const shortClock = (at: number) =>
-  new Date(at).toLocaleTimeString(navigator.languages[0], {
+  new Date(at).toLocaleTimeString(getLocale(), {
     hour: "2-digit",
     minute: "2-digit",
     hour12: false,
@@ -36,7 +38,7 @@ export function Events(props: SectionProps) {
             {For(
               events,
               (event) => (
-                <li class={classes.event} data-tone={event.tone}>
+                <li data-tone={event.tone} class={classes.event}>
                   <time>{event.time}</time>
                   <span>{event.text}</span>
                 </li>

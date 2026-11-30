@@ -1,58 +1,80 @@
-.plugins {
-  flex: 1 1 0;
-  display: flex;
-  flex-direction: column;
-  & > * {
-    inline-size: min(100%, calc(var(--squire-space-17) * 6.5));
-  }
-
-  align-items: center;
-  min-block-size: 0;
-  padding-block: var(--squire-space-2) var(--squire-space-3);
-  padding-inline: var(--squire-space-3);
-  container-type: inline-size;
-  padding-block-start: calc(var(--squire-space-9) + var(--squire-space-2));
-}
-
+.plugins,
 .pluginHome {
   flex: 1 1 0;
   display: flex;
   flex-direction: column;
+  animation: plugins-fade-in var(--squire-duration-enter) var(--squire-easing-entrance);
+  align-items: center;
+  min-block-size: 0;
+  padding-block: calc(var(--squire-space-9) + var(--squire-space-2)) var(--squire-space-3);
+  padding-inline: var(--squire-space-3);
+  container-type: inline-size;
+
   & > * {
     inline-size: min(100%, calc(var(--squire-space-17) * 6.5));
   }
+}
+
+.pluginHome {
+  gap: var(--squire-space-1);
+
   & > :last-child {
     flex: 1 1 0;
     min-block-size: 0;
   }
-
-  align-items: center;
-  gap: var(--squire-space-1);
-  min-block-size: 0;
-  padding-block: var(--squire-space-2) var(--squire-space-3);
-  padding-inline: var(--squire-space-3);
-  container-type: inline-size;
-  padding-block-start: calc(var(--squire-space-9) + var(--squire-space-2));
 }
 
-.header {
+@keyframes plugins-fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+.header,
+.error,
+.detailRow,
+.detailSecretInputFrame,
+.pluginSecretInputFrame,
+.mcpReviewEditable,
+.mcpReviewIconSource {
   display: flex;
   flex-direction: row;
   min-inline-size: 0;
+  align-items: center;
+
   & > :nth-child(1) {
     flex: 1 1 0;
     min-inline-size: 0;
   }
+}
 
-  align-items: center;
+.header,
+.error {
   gap: var(--squire-space-2);
+}
+
+.pluginCard,
+.detailPlaceholder,
+.pluginPreviewItem,
+.pluginSecretHeader,
+.pluginSecretNote,
+.mcpAdvancedToggle,
+.mcpReviewHeader {
+  display: flex;
+  min-inline-size: 0;
+
+  & > :nth-child(2) {
+    flex: 1 1 0;
+    min-inline-size: 0;
+  }
 }
 
 .addButton {
   min-inline-size: 0;
 }
 
-.addPluginMenu {
+.addPluginMenu,
+.detailMenu {
   position: relative;
   display: flex;
   flex-direction: column;
@@ -61,9 +83,7 @@
 
 .addPluginTrigger {
   display: inline-flex;
-  flex-direction: row;
   min-inline-size: 0;
-
   align-items: center;
   gap: var(--squire-space-1);
 
@@ -73,17 +93,11 @@
   }
 }
 
-.error {
-  display: flex;
-  flex-direction: row;
-  min-inline-size: 0;
-  & > :nth-child(1) {
-    flex: 1 1 0;
-    min-inline-size: 0;
-  }
+.addPluginPlus {
+  display: none;
+}
 
-  align-items: center;
-  gap: var(--squire-space-2);
+.error {
   color: var(--error);
   padding-inline: var(--squire-space-1);
 }
@@ -105,18 +119,10 @@
   gap: var(--squire-space-2);
 }
 
-.installedLabel {
-  font: var(--text-small);
-  color: var(--shallow);
-  padding-inline: var(--squire-space-1);
-}
-
 .pluginGrid {
   display: flex;
-  flex-direction: row;
   min-inline-size: 0;
   flex-wrap: wrap;
-
   column-gap: var(--squire-space-2);
   align-content: start;
   padding: 0;
@@ -129,14 +135,6 @@
 }
 
 .pluginCard {
-  display: flex;
-  flex-direction: row;
-  min-inline-size: 0;
-  & > :nth-child(2) {
-    flex: 1 1 0;
-    min-inline-size: 0;
-  }
-
   align-items: center;
   column-gap: var(--squire-space-1);
   row-gap: var(--squire-space-half);
@@ -157,7 +155,7 @@
   }
 
   &:focus-visible {
-    outline: var(--squire-focus-width) solid var(--accent);
+    outline: var(--squire-focus-ring);
     outline-offset: calc(var(--squire-focus-width) * -1);
   }
 }
@@ -167,7 +165,180 @@
 }
 
 .marketplaceCard > .pluginCard {
-  padding-inline-end: var(--squire-space-6);
+  padding-inline-end: calc(var(--squire-space-6) + var(--squire-space-2));
+}
+
+/* The computers a listing is on, and the menu that installs it on another. */
+.marketplaceCardTrailing {
+  position: absolute;
+  inset-inline-end: var(--squire-space-1);
+  inset-block-start: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--squire-space-1);
+
+  > .marketplaceCardAction {
+    position: static;
+    transform: none;
+  }
+}
+
+/* One split control: the two hit targets share a border, with the caret inside
+ * the same rounded surface and separated by a thin divider. */
+.splitInstall {
+  display: inline-flex;
+  align-items: stretch;
+  flex: none;
+  min-inline-size: 0;
+  background: var(--btn-color);
+  color: var(--btn-text);
+  border-radius: var(--squire-round-md);
+  overflow: hidden;
+
+  &[data-installed="true"] {
+    background: var(--hover-state-lighter);
+    color: var(--shallow);
+    box-shadow: inset 0 0 0 var(--squire-surface-stroke) var(--line-highlight);
+
+    & .splitCaret {
+      border-inline-start-color: var(--line-highlight);
+      color: var(--base);
+    }
+  }
+}
+
+.splitPrimary,
+.splitCaret,
+.splitCancel {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+
+  &:hover:not(:disabled),
+  &:focus-visible {
+    background: var(--hover-state-lighter);
+  }
+
+  &:focus-visible {
+    outline: var(--squire-focus-ring);
+    outline-offset: calc(-1 * var(--squire-focus-width));
+  }
+
+  &:disabled {
+    cursor: default;
+    opacity: var(--squire-opacity-faded);
+  }
+}
+
+.splitPrimary {
+  min-inline-size: var(--squire-space-14);
+  padding: var(--squire-click-pad-block) var(--squire-click-pad-inline);
+  font: var(--text-small);
+  font-variant-numeric: tabular-nums;
+}
+
+.splitCaret,
+.splitCancel {
+  /* A caret/cancel strip, not a second full-width control: the glyph and a small inset keep the two
+   * halves reading as one button. */
+  padding: var(--squire-click-pad-block) var(--squire-space-half);
+  border-inline-start: var(--squire-surface-stroke) solid currentColor;
+
+  > svg {
+    inline-size: 0.75rem;
+    block-size: 0.75rem;
+  }
+}
+
+.splitCaret > svg {
+  rotate: 90deg;
+}
+
+/* The Installed tab, one group per computer. */
+.installedDeviceGroups,
+.marketplaceCategories {
+  display: flex;
+  flex-direction: column;
+  gap: var(--squire-space-4);
+}
+
+.installedDeviceGroup {
+  display: flex;
+  flex-direction: column;
+  gap: var(--squire-space-1);
+
+  /* Each computer after the first starts below a hairline, so where one computer's plugins end
+   * and the next one's begin is read at a glance. */
+  & + & {
+    padding-block-start: var(--squire-space-4);
+    border-block-start: var(--squire-surface-stroke) solid var(--line-highlight);
+  }
+}
+
+.installedDeviceHeader,
+.marketplaceCategoryHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--squire-space-2);
+  padding-inline: var(--squire-space-1);
+}
+
+/* A computer's name heads its plugins the way a category heads Discover's. */
+.installedDeviceName {
+  display: flex;
+  align-items: center;
+  gap: var(--squire-space-1);
+  min-inline-size: 0;
+  font: var(--text-heading);
+  font-weight: 500;
+  color: var(--base);
+}
+
+.installedDeviceCount {
+  color: var(--shallow);
+  font: var(--text-small);
+}
+
+.installedDeviceNote {
+  padding-inline: var(--squire-space-1);
+  color: var(--shallow);
+  font: var(--text-small);
+}
+
+/* One line per computer after a ZIP import. */
+.importReport {
+  display: flex;
+  flex-direction: column;
+  gap: var(--squire-space-half);
+  margin-block-start: var(--squire-space-3);
+  padding: 0;
+  list-style: none;
+
+  > li {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--squire-space-2);
+    padding: var(--squire-space-1) var(--squire-space-2);
+    border-radius: var(--squire-round-sm);
+    background: var(--hover-state-lighter);
+    color: var(--error);
+    font: var(--text-small);
+  }
+
+  > li[data-installed] {
+    color: var(--shallow);
+  }
+
+  strong {
+    color: var(--base);
+    font-weight: 600;
+  }
 }
 
 .marketplaceCardAction {
@@ -178,8 +349,9 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  inline-size: var(--squire-space-4);
-  block-size: var(--squire-space-4);
+  inline-size: calc(var(--squire-space-3) + var(--squire-click-pad-block) * 2);
+  block-size: calc(var(--squire-space-3) + var(--squire-click-pad-block) * 2);
+  padding: var(--squire-click-pad-block);
   border-radius: var(--squire-round-sm);
   color: var(--shallow);
 
@@ -198,7 +370,7 @@
     }
 
     &:focus-visible {
-      outline: var(--squire-focus-width) solid var(--accent);
+      outline: var(--squire-focus-ring);
     }
   }
 }
@@ -217,10 +389,30 @@
 
 .marketplaceCardPlus {
   font: 300 23px/1 sans-serif;
+  transition: rotate var(--squire-duration-fast) var(--squire-easing-standard);
+}
+
+.marketplaceCardAction:is(button):hover .marketplaceCardPlus {
+  rotate: 90deg;
 }
 
 .marketplaceCardInstalled {
   color: var(--success);
+}
+
+.marketplaceCardInstalled > svg {
+  animation: marketplace-check-in 320ms var(--squire-easing-spring);
+}
+
+@keyframes marketplace-check-in {
+  from {
+    opacity: 0;
+    scale: 0.4;
+  }
+  60% {
+    opacity: 1;
+    scale: 1.15;
+  }
 }
 
 .marketplaceCardSpinner {
@@ -230,12 +422,6 @@
 @keyframes marketplace-card-spin {
   to {
     rotate: 360deg;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .marketplaceCardSpinner {
-    animation: none;
   }
 }
 
@@ -281,16 +467,23 @@
   white-space: nowrap;
 }
 
+.pluginExperimentalBadge,
+.detailConnectionBadge {
+  flex: none;
+  padding: 0 calc(var(--squire-space-half) + var(--squire-space-quarter));
+  border: var(--squire-surface-stroke) solid var(--line-highlight);
+  border-radius: var(--squire-round-lg);
+  color: var(--shallow);
+  font: var(--text-tiny);
+  white-space: nowrap;
+}
+
 .pluginVersion,
 .pluginDisabled {
   color: var(--shallow);
   font: var(--text-tiny);
   flex: none;
   white-space: nowrap;
-}
-
-.pluginDisabled {
-  color: var(--shallow);
 }
 
 .pluginDescription {
@@ -308,16 +501,20 @@
 
 .detailMeta {
   display: flex;
-  flex-direction: row;
+  flex-wrap: wrap;
   min-inline-size: 0;
-
   align-items: center;
-  gap: var(--squire-space-half);
-
+  column-gap: var(--squire-space-half);
+  row-gap: var(--squire-space-quarter);
   color: var(--faint);
   font: var(--text-tiny);
-  overflow: hidden;
-  text-overflow: ellipsis;
+}
+
+.detailMetaItem {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--squire-space-half);
+  white-space: nowrap;
 }
 
 .filteredEmpty {
@@ -348,10 +545,9 @@
 
 .backButton {
   align-self: flex-start;
-  min-height: var(--squire-space-5);
   color: var(--shallow);
   border-radius: var(--squire-round-sm);
-  padding-inline: var(--squire-space-1);
+  padding: var(--squire-click-pad-block) var(--squire-click-pad-inline);
 
   &:hover,
   &:focus-visible {
@@ -360,7 +556,7 @@
   }
 
   &:focus-visible {
-    outline: var(--squire-surface-stroke) solid var(--accent);
+    outline: var(--squire-surface-stroke) solid var(--squire-focus-color);
     outline-offset: var(--squire-space-half);
   }
 }
@@ -380,28 +576,26 @@
   /* Omit Secrets tabs for MCP plugins. */
 }
 
+/* The name keeps at least a readable width; past that, the actions wrap below it. */
 .detailHeader {
   display: flex;
-  flex-direction: row;
+  flex-wrap: wrap;
   min-inline-size: 0;
   & > :nth-child(1) {
-    flex: 1 1 0;
+    flex: 1 1 calc(var(--squire-space-8) * 4);
     min-inline-size: 0;
   }
-
   align-items: center;
   gap: var(--squire-space-2);
 }
 
-.detailPlaceholder {
-  display: flex;
-  flex-direction: row;
-  min-inline-size: 0;
-  & > :nth-child(2) {
-    flex: 1 1 0;
-    min-inline-size: 0;
-  }
+.detailHeaderActions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--squire-space-1);
+}
 
+.detailPlaceholder {
   align-content: start;
   align-items: start;
   gap: var(--squire-space-2);
@@ -426,23 +620,25 @@
 }
 
 .detailTitleRow,
-.detailRowTitle {
+.detailRowTitle,
+.detailRowControl {
   display: flex;
-  flex-direction: row;
   min-inline-size: 0;
-
   align-items: center;
   gap: var(--squire-space-1);
 }
 
 .detailTitle {
+  min-inline-size: 0;
   overflow: hidden;
   font: var(--text-heading);
   text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .detailDescription {
   min-inline-size: 0;
+  max-inline-size: var(--squire-prompt-input-width);
   display: -webkit-box;
   color: var(--shallow);
   font: var(--text-small);
@@ -469,25 +665,23 @@
   border-radius: var(--squire-round-sm);
 }
 
-.detailMetaIcon {
+.detailMetaIcon,
+.detailMeta > svg {
+  flex: none;
   width: var(--squire-space-2);
   height: var(--squire-space-2);
 }
 
-.detailMenu {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  align-items: end;
-}
-
-.detailMenuButton {
+.detailMenuButton,
+.detailSecretToggle,
+.pluginSecretToggle {
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  min-width: var(--squire-space-5);
-  min-height: var(--squire-space-5);
+  inline-size: var(--squire-click-icon);
+  block-size: var(--squire-click-icon);
+  padding: var(--squire-click-pad-block);
   color: var(--shallow);
   border-radius: var(--squire-round-sm);
 
@@ -499,63 +693,27 @@
   &:hover,
   &:focus-visible {
     color: var(--base);
-    background: var(--hover-state-lighter);
   }
 
   &:focus-visible {
-    outline: var(--squire-surface-stroke) solid var(--accent);
-    outline-offset: var(--squire-space-half);
+    outline: var(--squire-surface-stroke) solid var(--squire-focus-color);
+    outline-offset: calc(var(--squire-surface-stroke) * -1);
   }
 }
 
-.detailMenuPopover {
-  position: absolute;
-  inset-block-start: var(--squire-space-5);
-  inset-inline-end: 0;
-  z-index: 1;
-  display: flex;
-  flex-direction: column;
-  min-width: var(--squire-space-15);
-  padding: var(--squire-space-1);
-  background: var(--foreground);
-  border: var(--squire-surface-stroke) solid var(--line-highlight);
-  border-radius: var(--squire-round-sm);
-}
-
-.detailMenuItem {
-  display: flex;
-  flex-direction: row;
-  align-items: center;
-  justify-content: flex-start;
-  gap: var(--squire-space-1);
-  min-height: var(--squire-space-5);
-  padding-inline: var(--squire-space-1);
-  color: var(--base);
-  text-align: start;
-  border-radius: var(--squire-round-sm);
-
+.detailMenuButton {
   &:hover,
   &:focus-visible {
     background: var(--hover-state-lighter);
   }
 
   &:focus-visible {
-    outline: var(--squire-surface-stroke) solid var(--accent);
-    outline-offset: calc(var(--squire-surface-stroke) * -1);
-  }
-
-  &:disabled {
-    opacity: var(--squire-opacity-faded);
+    outline-offset: var(--squire-space-half);
   }
 }
 
 .detailTabs {
   padding-block-start: var(--squire-space-2);
-  border-block-end: var(--squire-surface-stroke) solid var(--fainter-stroke);
-
-  & > [role="tab"] {
-    padding-inline: var(--squire-space-1);
-  }
 }
 
 .detailPanel {
@@ -570,7 +728,8 @@
   min-block-size: 0;
 }
 
-.detailPanelHeader {
+.detailPanelHeader,
+.marketplaceCategory {
   display: flex;
   flex-direction: column;
   gap: var(--squire-space-1);
@@ -591,22 +750,36 @@
 }
 
 .detailRow {
-  display: flex;
-  flex-direction: row;
-  min-inline-size: 0;
-  & > :nth-child(1) {
-    flex: 1 1 0;
-    min-inline-size: 0;
-  }
-
-  align-items: center;
   gap: var(--squire-space-2);
   padding-block: var(--squire-space-1);
   border-bottom: var(--squire-surface-stroke) solid var(--fainter-stroke);
 }
 
-.detailRow[data-kind="action"] {
+.detailRow[data-kind="action"],
+.detailRow[data-kind="event"] {
   min-height: var(--squire-space-8);
+}
+
+.detailRow[data-kind="event"] {
+  align-items: start;
+  padding-block: var(--squire-space-2);
+}
+
+.detailRowText .detailEventMeta {
+  color: var(--faint);
+  font: var(--text-tiny);
+}
+
+.detailEventDelivery {
+  flex: none;
+  color: var(--shallow);
+  font: var(--text-tiny);
+  white-space: nowrap;
+  padding-block-start: var(--squire-space-quarter);
+
+  &[data-unsupported="true"] {
+    color: var(--error);
+  }
 }
 
 .detailRow[data-kind="secret"] {
@@ -644,15 +817,6 @@
   }
 }
 
-.detailRowControl {
-  display: flex;
-  flex-direction: row;
-  min-inline-size: 0;
-
-  align-items: center;
-  gap: var(--squire-space-1);
-}
-
 .detailToggle {
   --squire-toggle-width: var(--squire-space-7);
   --squire-toggle-height: calc(var(--squire-space-3) + var(--squire-space-half));
@@ -661,51 +825,24 @@
   --squire-toggle-thumb-translate: calc(var(--squire-space-3) - var(--squire-space-half));
 }
 
-.detailSecretInputFrame {
-  display: flex;
-  flex-direction: row;
-  min-inline-size: 0;
-  & > :nth-child(1) {
-    flex: 1 1 0;
-    min-inline-size: 0;
-  }
-
-  align-items: center;
-  min-height: var(--squire-space-5);
+.detailSecretInputFrame,
+.pluginSecretInputFrame {
   border: var(--squire-surface-stroke) solid var(--line-highlight);
   border-radius: var(--squire-round-sm);
   overflow: hidden;
 
   &:has(.pluginSecretInput:focus-visible) {
-    outline: var(--squire-surface-stroke) solid var(--accent);
+    outline: var(--squire-surface-stroke) solid var(--squire-focus-color);
     outline-offset: calc(var(--squire-surface-stroke) * -1);
   }
 }
 
-.detailSecretToggle {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  min-width: var(--squire-space-5);
+.detailSecretInputFrame {
   min-height: var(--squire-space-5);
-  color: var(--shallow);
-  border-radius: var(--squire-round-sm);
+}
 
-  svg {
-    width: var(--squire-space-2);
-    height: var(--squire-space-2);
-  }
-
-  &:hover,
-  &:focus-visible {
-    color: var(--base);
-  }
-
-  &:focus-visible {
-    outline: var(--squire-surface-stroke) solid var(--accent);
-    outline-offset: calc(var(--squire-surface-stroke) * -1);
-  }
+.pluginSecretInputFrame {
+  border-radius: var(--squire-round-lg);
 }
 
 .detailSecretSave {
@@ -714,8 +851,9 @@
   align-items: center;
   justify-content: center;
   min-width: var(--squire-space-7);
-  min-height: var(--squire-space-5);
-  padding-inline: var(--squire-space-2);
+  align-self: stretch;
+  min-height: 0;
+  padding-inline: var(--squire-click-pad-inline);
   color: var(--base);
   font: var(--text-small);
   border-left: var(--squire-surface-stroke) solid var(--line-highlight);
@@ -726,7 +864,7 @@
   }
 
   &:focus-visible {
-    outline: var(--squire-surface-stroke) solid var(--accent);
+    outline: var(--squire-surface-stroke) solid var(--squire-focus-color);
     outline-offset: calc(var(--squire-surface-stroke) * -1);
   }
 
@@ -806,6 +944,18 @@
   overscroll-behavior: contain;
 }
 
+.mcpDeviceField,
+.marketplaceDetails dl > div {
+  display: flex;
+  flex-direction: column;
+  gap: var(--squire-space-half);
+}
+
+.mcpDeviceLabel {
+  color: var(--base);
+  font: var(--text-small);
+}
+
 .modalFooter {
   display: flex;
   flex-direction: column;
@@ -846,8 +996,7 @@
   align-items: center;
   justify-content: center;
   gap: var(--squire-space-half);
-  min-height: var(--squire-space-5);
-  padding-inline: var(--squire-space-2);
+  padding: var(--squire-click-pad-block) var(--squire-click-pad-inline);
   color: var(--base);
   font: var(--text-small);
   background: var(--hover-state-lighter);
@@ -860,7 +1009,7 @@
   }
 
   &:focus-visible {
-    outline: var(--squire-focus-width) solid var(--accent);
+    outline: var(--squire-focus-ring);
     outline-offset: var(--squire-space-half);
   }
 }
@@ -892,14 +1041,6 @@
 }
 
 .pluginPreviewItem {
-  display: flex;
-  flex-direction: row;
-  min-inline-size: 0;
-  & > :nth-child(2) {
-    flex: 1 1 0;
-    min-inline-size: 0;
-  }
-
   align-items: center;
   justify-content: center;
   border-radius: var(--squire-round-lg);
@@ -1008,14 +1149,6 @@
 }
 
 .pluginSecretHeader {
-  display: flex;
-  flex-direction: row;
-  min-inline-size: 0;
-  & > :nth-child(2) {
-    flex: 1 1 0;
-    min-inline-size: 0;
-  }
-
   align-items: center;
   gap: var(--squire-space-1);
   width: 100%;
@@ -1043,7 +1176,7 @@
   }
 
   &:focus-visible {
-    outline: var(--squire-surface-stroke) solid var(--accent);
+    outline: var(--squire-surface-stroke) solid var(--squire-focus-color);
     outline-offset: var(--squire-space-half);
   }
 }
@@ -1070,15 +1203,11 @@
   display: flex;
   flex-direction: row;
   min-inline-size: 0;
-  & > :nth-child(1) {
-    flex: 1 1 0;
-    min-inline-size: 0;
-  }
+  & > :nth-child(1),
   & > :nth-child(2) {
     flex: 1 1 0;
     min-inline-size: 0;
   }
-
   align-items: start;
   gap: var(--squire-space-2);
 
@@ -1115,26 +1244,6 @@
   white-space: normal;
 }
 
-.pluginSecretInputFrame {
-  display: flex;
-  flex-direction: row;
-  min-inline-size: 0;
-  & > :nth-child(1) {
-    flex: 1 1 0;
-    min-inline-size: 0;
-  }
-
-  align-items: center;
-  border: var(--squire-surface-stroke) solid var(--line-highlight);
-  border-radius: var(--squire-round-lg);
-  overflow: hidden;
-
-  &:has(.pluginSecretInput:focus-visible) {
-    outline: var(--squire-surface-stroke) solid var(--accent);
-    outline-offset: calc(var(--squire-surface-stroke) * -1);
-  }
-}
-
 .pluginSecretInput {
   min-height: var(--squire-space-5);
   padding-inline: var(--squire-space-2);
@@ -1148,41 +1257,7 @@
   }
 }
 
-.pluginSecretToggle {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  min-width: var(--squire-space-5);
-  min-height: var(--squire-space-5);
-  color: var(--shallow);
-  border-radius: var(--squire-round-sm);
-
-  svg {
-    width: var(--squire-space-2);
-    height: var(--squire-space-2);
-  }
-
-  &:hover,
-  &:focus-visible {
-    color: var(--base);
-  }
-
-  &:focus-visible {
-    outline: var(--squire-surface-stroke) solid var(--accent);
-    outline-offset: calc(var(--squire-surface-stroke) * -1);
-  }
-}
-
 .pluginSecretNote {
-  display: flex;
-  flex-direction: row;
-  min-inline-size: 0;
-  & > :nth-child(2) {
-    flex: 1 1 0;
-    min-inline-size: 0;
-  }
-
   align-items: center;
   gap: var(--squire-space-half);
   color: var(--shallow);
@@ -1203,28 +1278,6 @@
   min-block-size: var(--squire-space-5);
   color: var(--base);
   font: var(--text-small);
-}
-
-.mcpTransportSelect {
-  inline-size: 100%;
-  min-inline-size: 0;
-  min-block-size: var(--squire-space-5);
-  padding-inline: var(--squire-space-2);
-  color: var(--base);
-  font: var(--text-small);
-  background: transparent;
-  border: var(--squire-surface-stroke) solid var(--line-highlight);
-  border-radius: var(--squire-round-sm);
-
-  &:hover {
-    background: var(--hover-state-lighter);
-  }
-
-  &:focus-visible,
-  &:focus-within {
-    outline: var(--squire-surface-stroke) solid var(--accent);
-    outline-offset: var(--squire-space-half);
-  }
 }
 
 .mcpAuthorizePanel {
@@ -1249,19 +1302,10 @@
 }
 
 .mcpAdvancedToggle {
-  display: flex;
-  flex-direction: row;
-  min-inline-size: 0;
-  & > :nth-child(2) {
-    flex: 1 1 0;
-    min-inline-size: 0;
-  }
-
   align-items: center;
   gap: var(--squire-space-1);
   align-self: start;
-  min-block-size: var(--squire-space-5);
-  padding: 0;
+  padding: var(--squire-click-pad-block) var(--squire-click-pad-inline);
   color: var(--shallow);
   font: var(--text-small);
   background: transparent;
@@ -1283,7 +1327,7 @@
   }
 
   &:focus-visible {
-    outline: var(--squire-surface-stroke) solid var(--accent);
+    outline: var(--squire-surface-stroke) solid var(--squire-focus-color);
     outline-offset: var(--squire-space-half);
   }
 }
@@ -1298,14 +1342,6 @@
 }
 
 .mcpReviewHeader {
-  display: flex;
-  flex-direction: row;
-  min-inline-size: 0;
-  & > :nth-child(2) {
-    flex: 1 1 0;
-    min-inline-size: 0;
-  }
-
   align-items: center;
   gap: var(--squire-space-2);
 }
@@ -1319,9 +1355,7 @@
 
 .mcpReviewSubtitle {
   display: flex;
-  flex-direction: row;
   min-inline-size: 0;
-
   align-items: center;
   gap: var(--squire-space-half);
   padding-inline-start: var(--squire-space-1);
@@ -1332,17 +1366,7 @@
 
 /* Show editable text with hover and focus indicators. */
 .mcpReviewEditable {
-  display: flex;
-  flex-direction: row;
-  min-inline-size: 0;
-  & > :nth-child(1) {
-    flex: 1 1 0;
-    min-inline-size: 0;
-  }
-
-  align-items: center;
   gap: var(--squire-space-1);
-  min-inline-size: 0;
   padding-inline: var(--squire-space-1);
   color: var(--base);
   border: var(--squire-surface-stroke) solid transparent;
@@ -1399,7 +1423,7 @@
 
   &:focus-within {
     background: transparent;
-    border-color: var(--accent);
+    border-color: var(--squire-focus-color);
 
     svg {
       opacity: 0;
@@ -1478,7 +1502,7 @@
   }
 
   &:focus-visible {
-    outline: var(--squire-surface-stroke) solid var(--accent);
+    outline: var(--squire-surface-stroke) solid var(--squire-focus-color);
     outline-offset: var(--squire-space-half);
   }
 }
@@ -1522,15 +1546,7 @@
 
 /* Let the URL field grow while keeping the upload control stable. */
 .mcpReviewIconSource {
-  display: flex;
-  align-items: center;
   gap: var(--squire-space-1);
-  min-inline-size: 0;
-
-  & > :first-child {
-    flex: 1 1 0;
-    min-inline-size: 0;
-  }
 
   & > :last-child {
     flex: none;
@@ -1546,7 +1562,7 @@
   padding-inline: var(--squire-space-1);
   font: var(--text-small);
   color: var(--base);
-  border: var(--squire-surface-stroke) solid var(--fainter-stroke);
+  border: var(--squire-surface-stroke) solid var(--line-highlight);
   border-radius: var(--squire-round-sm);
 
   & > svg {
@@ -1569,9 +1585,9 @@
   display: grid;
   flex: none;
   place-items: center;
-  inline-size: var(--squire-space-3);
-  block-size: var(--squire-space-3);
-  padding: 0;
+  inline-size: var(--squire-click-icon);
+  block-size: var(--squire-click-icon);
+  padding: var(--squire-click-pad-block);
   color: var(--shallow);
   background: none;
   border: 0;
@@ -1673,7 +1689,7 @@
   }
 
   &:has(input:focus-visible) {
-    outline: var(--squire-surface-stroke) solid var(--accent);
+    outline: var(--squire-surface-stroke) solid var(--squire-focus-color);
     outline-offset: var(--squire-space-half);
   }
 }
@@ -1756,12 +1772,22 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .marketplaceCardSpinner,
+  .marketplaceCardInstalled > svg {
+    animation: none;
+  }
+
+  .marketplaceCardPlus,
   .mcpReviewSwatch,
   .mcpReviewSwatch svg,
   .mcpReviewEditable svg,
   .mcpReviewIcon,
   .mcpReviewIconBadge {
     transition: none;
+  }
+
+  .marketplaceCardAction:is(button):hover .marketplaceCardPlus {
+    rotate: none;
   }
 
   .mcpReviewSwatch:hover,
@@ -1772,51 +1798,9 @@
 }
 
 /*  Modal Buttons */
-.deletePluginModal {
-  display: flex;
-  flex-direction: column;
-  gap: var(--squire-space-2);
-  inline-size: min(calc(100dvw - var(--squire-space-4)), var(--squire-popup-width-medium));
-  max-inline-size: 100%;
-  box-sizing: border-box;
-}
-
-.deletePluginActions {
-  display: flex;
-  flex-direction: column;
-
-  gap: var(--squire-space-2);
-  inline-size: 100%;
-  max-inline-size: 100%;
-  min-inline-size: 0;
-  box-sizing: border-box;
-  padding-top: var(--squire-space-2);
-}
-
-.deletePluginActionButton {
-  inline-size: 100%;
-  max-inline-size: 100%;
-  min-inline-size: 0;
-  box-sizing: border-box;
-  justify-content: center;
-  font: var(--text-subheading);
-  border-radius: var(--squire-round-md);
-}
-
 .deletePluginActionButton[type="button"] {
   color: var(--base);
   border-color: currentColor;
-}
-
-.deletePluginActionButton:disabled {
-  opacity: var(--squire-opacity-faded);
-}
-
-.modalError {
-  color: var(--error);
-  font: var(--text-small);
-  text-wrap: wrap;
-  overflow-wrap: anywhere;
 }
 
 .modalActions {
@@ -1883,8 +1867,7 @@
 .marketplaceGroup {
   flex: none;
   white-space: nowrap;
-  min-block-size: var(--squire-space-5);
-  padding-inline: var(--squire-space-2);
+  padding: var(--squire-click-pad-block) var(--squire-click-pad-inline);
   border: var(--squire-surface-stroke) solid var(--fainter-stroke);
   border-radius: var(--squire-round-sm);
   font: var(--text-small);
@@ -1903,28 +1886,8 @@
   }
 
   &:focus-visible {
-    outline: var(--squire-focus-width) solid var(--accent);
+    outline: var(--squire-focus-ring);
   }
-}
-
-.marketplaceCategories {
-  display: flex;
-  flex-direction: column;
-  gap: var(--squire-space-4);
-}
-
-.marketplaceCategory {
-  display: flex;
-  flex-direction: column;
-  gap: var(--squire-space-1);
-}
-
-.marketplaceCategoryHeader {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--squire-space-2);
-  padding-inline: var(--squire-space-1);
 }
 
 .marketplaceCategoryHeader h2 {
@@ -1935,8 +1898,7 @@
 
 .marketplaceCategoryToggle {
   flex: none;
-  padding: var(--squire-space-1);
-  min-block-size: var(--squire-space-5);
+  padding: var(--squire-click-pad-block) var(--squire-click-pad-inline);
   border-radius: var(--squire-round-sm);
   font: var(--text-small);
   color: var(--shallow);
@@ -1948,7 +1910,7 @@
   }
 
   &:focus-visible {
-    outline: var(--squire-focus-width) solid var(--accent);
+    outline: var(--squire-focus-ring);
   }
 }
 
@@ -1990,16 +1952,12 @@
   font-weight: 500;
 }
 
-.marketplaceDetails dl {
+.marketplaceDetails dl,
+.marketplaceMcpFields,
+.pairingModal {
   display: flex;
   flex-direction: column;
   gap: var(--squire-space-2);
-}
-
-.marketplaceDetails dl > div {
-  display: flex;
-  flex-direction: column;
-  gap: var(--squire-space-half);
 }
 
 .marketplaceDetails dt {
@@ -2015,6 +1973,10 @@
 }
 
 @container (max-width: 40rem) {
+  .detailTabs {
+    gap: var(--squire-space-2);
+  }
+
   .marketplaceOverview {
     grid-template-columns: minmax(0, 1fr);
     gap: var(--squire-space-3);
@@ -2031,19 +1993,6 @@
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-}
-
-.marketplaceOperation {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--squire-space-2);
-  color: var(--shallow);
-  font: var(--text-small);
-}
-
-.marketplaceOperationMessage {
-  flex: 1 1 auto;
 }
 
 .marketplaceNotice {
@@ -2104,39 +2053,9 @@
   block-size: var(--squire-space-3);
 }
 
-.marketplaceMcpFields {
-  display: flex;
-  flex-direction: column;
-  gap: var(--squire-space-2);
-}
-
-.marketplaceMcpFields > label {
-  display: flex;
-  flex-direction: column;
-  gap: var(--squire-space-half);
-  color: var(--shallow);
-  font: var(--text-small);
-}
-
-.marketplaceMcpFields input {
-  inline-size: 100%;
-  min-block-size: var(--squire-space-5);
-  padding-inline: var(--squire-space-2);
-  color: var(--base);
-  background: transparent;
-  border: var(--squire-surface-stroke) solid var(--line-highlight);
-  border-radius: var(--squire-round-sm);
-  &:focus-visible {
-    outline: var(--squire-surface-stroke) solid var(--accent);
-    outline-offset: var(--squire-space-half);
-  }
-}
-
 .modalActionContent {
   display: inline-flex;
-  flex-direction: row;
   min-inline-size: 0;
-
   align-items: center;
   gap: var(--squire-space-1);
 }
@@ -2158,16 +2077,34 @@
 /* Adapt to the container width. */
 @container (max-width: 42rem) {
   .header {
-    flex-direction: column;
     align-items: flex-start;
+  }
 
-    > :first-child {
-      flex: 0 0 auto;
+  .header > :first-child p {
+    white-space: normal;
+  }
+
+  .header .addPluginTrigger {
+    inline-size: var(--squire-click-icon);
+    min-inline-size: var(--squire-click-icon);
+    min-block-size: var(--squire-click-icon);
+    justify-content: center;
+    padding: var(--squire-click-pad-block);
+    border-color: transparent;
+    background: transparent;
+    color: var(--base);
+
+    &:hover:not(:disabled) {
+      background: var(--hover-state-lighter);
     }
   }
 
-  .addPluginMenu {
-    align-items: flex-start;
+  .header .addPluginLabel,
+  .header .addPluginCaret {
+    display: none;
+  }
+  .header .addPluginPlus {
+    display: block;
   }
 
   .pluginGrid > li {
@@ -2182,4 +2119,64 @@
     flex-direction: column;
     align-items: stretch;
   }
+}
+
+.detailConnectionBadge {
+  &[data-state="connected"] {
+    color: var(--success);
+    border-color: color-mix(in srgb, var(--success) 45%, transparent);
+  }
+
+  &[data-state="expired"] {
+    color: var(--error);
+    border-color: color-mix(in srgb, var(--error) 45%, transparent);
+  }
+}
+
+.pairingQrBox,
+.pairingQrLoading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.pairingQrBox {
+  padding: var(--squire-space-1);
+}
+
+.pairingQrImage,
+.pairingQrLoading {
+  inline-size: 240px;
+  block-size: 240px;
+}
+
+.pairingQrImage {
+  border-radius: var(--squire-round-sm);
+  background: #ffffff;
+  padding: 10px;
+}
+
+.pairingStatus,
+.pairingError {
+  margin: 0;
+  font: var(--text-small);
+  color: var(--shallow);
+  text-align: center;
+}
+
+.pairingError {
+  color: var(--error);
+}
+
+.pairingActions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--squire-space-1);
+}
+
+/* What a computer menu row would do there, said once at the row's end. */
+.menuState {
+  flex: none;
+  color: var(--faint);
+  font: var(--text-small);
 }

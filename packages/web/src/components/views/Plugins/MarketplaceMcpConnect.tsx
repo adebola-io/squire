@@ -3,18 +3,23 @@ import { Button, Dialog, Loader, ModalHeading } from "squire-ui";
 
 import { connectMarketplaceMcp, installMarketplaceMcpCandidate } from "@/platform/desktopClient";
 import type { DesktopMarketplaceEntry } from "@/platform/desktopClient";
+import { LOCAL_DEVICE, type DeviceId } from "@/platform/deviceScope";
 import { useColorScheme } from "@/scopes/ColorSchemeScope";
-import { usePluginState } from "@/scopes/PluginScope";
+import { useDevices } from "@/scopes/DevicesScope";
+import { deviceLabel, usePluginState } from "@/scopes/PluginScope";
 
 import { MarketplaceMcpFooter } from "./MarketplaceMcpFooter";
 import { MarketplaceMcpAuthorize, MarketplaceMcpSetup } from "./MarketplaceMcpSteps";
 import { useMcpCandidateFlow } from "./PluginMcpCandidateFlow";
+import { createSecretDraftStore } from "./PluginModalDrafts";
 import { PluginModalMcpReviewActions } from "./PluginModalMcpReviewActions";
 
 import classes from "./Plugins.module.css";
 
 interface MarketplaceMcpConnectProps {
   entry: DesktopMarketplaceEntry;
+  /** The computer the connector is added to. */
+  device?: DeviceId;
   iconTrigger?: boolean;
   retry?: boolean;
 }
@@ -29,37 +34,48 @@ const STEP_COPY: Record<Step, readonly [string, string]> = {
   review: ["Review", "Confirm the actions before adding this connector."],
 };
 
-/** One connection attempt; it lives exactly as long as its dialog. */
-function useMcpInstallation(entry: DesktopMarketplaceEntry, onClose: () => void) {
+/** One connection attempt on one computer; it lives exactly as long as its dialog. */
+function useMcpInstallation(
+  entry: DesktopMarketplaceEntry,
+  device: Cell<DeviceId>,
+  onClose: () => void,
+) {
+  const { reloadDevice } = usePluginState();
   const step = Cell.source<Step>("setup");
-  const mcp = useMcpCandidateFlow();
+  const mcp = useMcpCandidateFlow(device);
   const { candidate, authorization } = mcp;
   const error = Cell.source<string | null>(null);
+  const executablePath = Cell.source("");
+  const secrets = createSecretDraftStore();
   let closed = false;
 
-  const connect = Cell.task(async (form: FormData) => {
+  const connect = Cell.task(async () => {
     const token = mcp.attempt.get();
-    error.set(null);
-    step.set("connecting");
+    Cell.batch(() => {
+      error.set(null);
+      step.set("connecting");
+    });
     try {
       const credentials: Record<string, string> = {};
       for (const secret of entry.manifest.secrets) {
-        const value = form.get(secret.name);
-        if (typeof value === "string" && value) credentials[secret.name] = value;
+        const value = secrets.get(entry.manifest.id, secret.name);
+        if (value) credentials[secret.name] = value;
       }
-      const executablePath = form.get("executablePath")?.toString().trim();
-      const response = await connectMarketplaceMcp({
+      const trimmedPath = executablePath.get().trim();
+      const response = await connectMarketplaceMcp(device.get(), {
         id: entry.manifest.id,
         credentials,
-        ...(executablePath ? { executablePath } : {}),
+        ...(trimmedPath ? { executablePath: trimmedPath } : {}),
       });
       if ((await mcp.accept(response, token, () => step.set("authorize"))) && !closed) {
         step.set("review");
       }
     } catch (cause) {
       if (!closed && token === mcp.attempt.get()) {
-        error.set(cause instanceof Error ? cause.message : "Connection failed.");
-        step.set("error");
+        Cell.batch(() => {
+          error.set(cause instanceof Error ? cause.message : "Connection failed.");
+          step.set("error");
+        });
       }
     }
   });
@@ -78,18 +94,23 @@ function useMcpInstallation(entry: DesktopMarketplaceEntry, onClose: () => void)
     const token = mcp.attempt.get();
     const isCurrent = () => !closed && mcp.attempt.get() === token && candidate.get() === current;
     try {
-      await installMarketplaceMcpCandidate(current.candidateId);
-      if (isCurrent()) finish(false);
+      await installMarketplaceMcpCandidate(device.get(), current.candidateId);
+      if (isCurrent()) {
+        reloadDevice(device.get());
+        finish(false);
+      }
     } catch (cause) {
       if (isCurrent()) {
         mcp.clear(true);
-        step.set("error");
-        error.set(cause instanceof Error ? cause.message : "Installation could not be started.");
+        Cell.batch(() => {
+          step.set("error");
+          error.set(cause instanceof Error ? cause.message : "Installation could not be started.");
+        });
       }
     }
   });
 
-  const reconnect = () => void connect.runWith(new FormData());
+  const reconnect = () => void connect.runWith(null);
   /** Servers that need no input connect straight away. */
   const start = () => {
     if (entry.manifest.secrets.length === 0) reconnect();
@@ -103,22 +124,20 @@ function useMcpInstallation(entry: DesktopMarketplaceEntry, onClose: () => void)
       reconnect();
     }
   };
-  const submit = (event?: SubmitEvent) => {
-    if (!event) return;
-    void connect.runWith(new FormData(event.currentTarget as HTMLFormElement));
-  };
 
   return {
     step,
     candidate,
     authorization,
     error,
+    executablePath,
+    secrets,
     connect,
     install,
     close: () => finish(true),
     start,
     retry,
-    submit,
+    submit: reconnect,
   };
 }
 
@@ -126,22 +145,30 @@ export type MarketplaceMcpFlow = ReturnType<typeof useMcpInstallation>;
 
 interface MarketplaceMcpDialogProps {
   entry: DesktopMarketplaceEntry;
+  device: DeviceId;
 }
 
 function MarketplaceMcpDialog(props: MarketplaceMcpDialogProps) {
-  const { entry } = props;
-  const { mcpConnect } = usePluginState();
+  const { entry, device } = props;
+  const { devices, mcpConnect } = usePluginState();
+  const { multiple } = useDevices();
   const scheme = useColorScheme();
+  const target = Cell.source<DeviceId>(device);
   const open = Cell.source(true);
-  const flow = useMcpInstallation(entry, () => mcpConnect.set(null));
+  const flow = useMcpInstallation(entry, target, () => mcpConnect.set(null));
   const iconUrl = Cell.derived(() => `${entry.iconUrl}?variant=${scheme.get()}`);
   const title = Cell.derived(() => `${STEP_COPY[flow.step.get()][0]} ${entry.manifest.name}`);
-  const subtitle = Cell.derived(() =>
-    flow.step.get() === "setup" && entry.manifest.mcpTransport === "stdio"
-      ? "Use the installed CLI, or supply its executable path."
-      : STEP_COPY[flow.step.get()][1],
-  );
+  const subtitle = Cell.derived(() => {
+    const copy =
+      flow.step.get() === "setup" && entry.manifest.mcpTransport === "stdio"
+        ? "Use the installed CLI, or supply its executable path."
+        : STEP_COPY[flow.step.get()][1];
+    return multiple.get() ? `${copy} On ${deviceLabel(devices.get(), device)}.` : copy;
+  });
   const connectionType = entry.manifest.mcpTransport === "streamable_http" ? "Remote" : "Local";
+  const handleOpenChange = (next: boolean) => {
+    if (!next) flow.close();
+  };
 
   onSetup(() => {
     flow.start();
@@ -151,23 +178,21 @@ function MarketplaceMcpDialog(props: MarketplaceMcpDialogProps) {
 
   return (
     <Dialog
-      id={`marketplace-mcp-${entry.manifest.id}`}
+      id={`marketplace-mcp-${entry.manifest.id}-${device}`}
       open={open}
-      onOpenChange={(next) => {
-        if (!next) flow.close();
-      }}
+      onOpenChange={handleOpenChange}
     >
       <Dialog.Content
         size="larger"
-        class={classes.addPluginDialog}
         ariaLabel={`Connect ${entry.manifest.name}`}
+        class={classes.addPluginDialog}
       >
         <form class={classes.addPluginModal} onSubmit--prevent={flow.submit}>
           <div class={classes.modalBody}>
             <ModalHeading title={title} subtitle={subtitle} />
             <div class={classes.marketplaceMcpIdentity}>
               <span class={classes.pluginIconFrame} style={{ color: entry.manifest.themeColor }}>
-                <img class={classes.pluginIcon} src={iconUrl} alt="" aria-hidden="true" />
+                <img src={iconUrl} alt="" aria-hidden="true" class={classes.pluginIcon} />
               </span>
               <div>
                 <strong>{entry.manifest.name}</strong>
@@ -175,13 +200,20 @@ function MarketplaceMcpDialog(props: MarketplaceMcpDialogProps) {
               </div>
             </div>
             {Switch(flow.step, {
-              setup: () => <MarketplaceMcpSetup entry={entry} />,
+              setup: () => (
+                <MarketplaceMcpSetup
+                  entry={entry}
+                  executablePath={flow.executablePath}
+                  secrets={flow.secrets}
+                  onExecutablePathChange={(next) => flow.executablePath.set(next)}
+                />
+              ),
               connecting: () => (
-                <div class={classes.marketplaceMcpProgress} role="status" aria-live="polite">
+                <div role="status" aria-live="polite" class={classes.marketplaceMcpProgress}>
                   <Loader
-                    class={classes.marketplaceMcpLoader}
                     size="small"
                     label="Connecting to MCP server"
+                    class={classes.marketplaceMcpLoader}
                   />
                   <p>Contacting the server and reading its available actions…</p>
                 </div>
@@ -207,34 +239,37 @@ function MarketplaceMcpDialog(props: MarketplaceMcpDialogProps) {
 /**
  * The one connection dialog for the plugins view. It belongs to the plugin
  * scope rather than to a card, so refreshing the catalog never re-creates an
- * open flow.
+ * open flow, and it remembers which computer it would add the connector to.
  */
 export function MarketplaceMcpDialogHost() {
   const { mcpConnect } = usePluginState();
-  return If(mcpConnect, (entry) => <MarketplaceMcpDialog entry={entry} />);
+  return If(mcpConnect, (target) => (
+    <MarketplaceMcpDialog entry={target.entry} device={target.device} />
+  ));
 }
 
+/** Opens the connection dialog for one computer: the current one unless a listing names another. */
 export function MarketplaceMcpConnect(props: MarketplaceMcpConnectProps) {
-  const { entry, iconTrigger = false, retry = false } = props;
+  const { entry, device = LOCAL_DEVICE, iconTrigger = false, retry = false } = props;
   const { mcpConnect } = usePluginState();
-  const begin = () => mcpConnect.set(entry);
+  const begin = () => mcpConnect.set({ entry, device });
   const actionLabel = `${retry ? "Retry" : "Connect"} ${entry.manifest.name}`;
   const buttonLabel = retry ? "Retry connection" : "Connect";
   const failed = retry || undefined;
   return If(iconTrigger, {
     true: () => (
       <button
-        class={classes.marketplaceCardAction}
         type="button"
         data-failed={failed}
         aria-label={actionLabel}
         title={actionLabel}
+        class={classes.marketplaceCardAction}
         onClick={begin}
       >
         {If(retry, {
           true: () => <span aria-hidden="true">!</span>,
           false: () => (
-            <span class={classes.marketplaceCardPlus} aria-hidden="true">
+            <span aria-hidden="true" class={classes.marketplaceCardPlus}>
               +
             </span>
           ),

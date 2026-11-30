@@ -3,11 +3,9 @@ export function pluralize(count: number, singular: string, plural: string) {
   return `${count} ${plural}`;
 }
 
-export function errorMessage(error: unknown) {
-  if (error instanceof Error) {
-    return error.message;
-  }
-  return String(error);
+export function errorMessage(error: unknown, fallback?: string) {
+  if (error instanceof Error) return error.message;
+  return fallback ?? String(error);
 }
 
 /** Normalize a failure to an Error object. */
@@ -23,16 +21,16 @@ export function asRecord(value: unknown): Record<string, unknown> | null {
 }
 
 export function pathBasename(path: string) {
-  return path.split("/").filter(Boolean).at(-1) ?? path;
+  return path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
 }
 
 export function debounce(callback: () => void, delay = 100) {
-  let timer: number | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
   const run = () => {
-    window.clearTimeout(timer);
-    timer = window.setTimeout(callback, delay);
+    clearTimeout(timer);
+    timer = setTimeout(callback, delay);
   };
-  run.cancel = () => window.clearTimeout(timer);
+  run.cancel = () => clearTimeout(timer);
   return run;
 }
 

@@ -33,7 +33,11 @@ export function PluginActionList(props: PluginActionListProps) {
 
   return (
     <div class={classes.detailPanel}>
-      <PluginDetailPanelHeader search={search} placeholder="Search actions" />
+      <PluginDetailPanelHeader
+        search={search}
+        placeholder="Search actions"
+        onSearchChange={(next) => search.set(next)}
+      />
       <FadeScroll>
         <ul class={classes.detailList}>
           {For(

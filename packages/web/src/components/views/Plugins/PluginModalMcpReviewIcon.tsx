@@ -1,15 +1,18 @@
-import { Cell, If, onConnected, type SourceCell } from "retend";
+import { Cell, If } from "retend";
 import { Button, Field, Icon, Input } from "squire-ui";
 
-import { ICON_TYPES, iconProblem, isSvgMarkup, readDataUrl, svgBlob } from "./pluginIconSource";
+import { blobToDataUrl, pickFiles } from "@/platform/host";
+
+import { ICON_TYPES, iconProblem, isSvgMarkup, svgBlob } from "./pluginIconSource";
 
 import classes from "./Plugins.module.css";
 
 interface PluginModalMcpReviewIconProps {
   /** Icon source saved with the plugin: a URL or data URI. */
-  iconSrc: SourceCell<string>;
-  iconFailed: SourceCell<boolean>;
-  suggestedIconSrc: string | null | undefined;
+  iconSrc: Cell<string>;
+  iconFailed: Cell<boolean>;
+  onIconSrcChange: (next: string) => void;
+  onIconFailedChange: (failed: boolean) => void;
 }
 
 /**
@@ -17,8 +20,8 @@ interface PluginModalMcpReviewIconProps {
  * to data URIs and track validation errors.
  */
 function useIconSource(props: PluginModalMcpReviewIconProps) {
-  const { iconSrc, iconFailed, suggestedIconSrc } = props;
-  const entry = Cell.source(suggestedIconSrc ?? "");
+  const { iconSrc, iconFailed, onIconSrcChange, onIconFailedChange } = props;
+  const entry = Cell.source(iconSrc.peek());
   const uploaded = Cell.source<string | null>(null);
   const problem = Cell.source<string | null>(null);
   const message = Cell.derived(() => {
@@ -31,10 +34,12 @@ function useIconSource(props: PluginModalMcpReviewIconProps) {
   let attempt = 0;
 
   const use = (src: string, file: string | null) => {
-    problem.set(null);
-    iconFailed.set(false);
-    uploaded.set(file);
-    iconSrc.set(src);
+    Cell.batch(() => {
+      problem.set(null);
+      onIconFailedChange(false);
+      uploaded.set(file);
+      onIconSrcChange(src);
+    });
   };
   const load = async (blob: Blob, file: string | null) => {
     const current = ++attempt;
@@ -43,7 +48,7 @@ function useIconSource(props: PluginModalMcpReviewIconProps) {
       problem.set(issue);
       return;
     }
-    const src = await readDataUrl(blob);
+    const src = await blobToDataUrl(blob);
     if (current === attempt) use(src, file);
   };
   const fromEntry = (text: string) => {
@@ -64,12 +69,8 @@ function useIconSource(props: PluginModalMcpReviewIconProps) {
       entry.set(text);
       fromEntry(text.trim());
     },
-    onFileChange(event: Event) {
-      const input = event.currentTarget as HTMLInputElement;
-      const file = input.files?.[0];
-      // Reset the file input so selecting the same file fires another change event.
-      input.value = "";
-      if (file !== undefined) void load(file, file.name);
+    onFile(file: File) {
+      void load(file, file.name);
     },
     /** Restore the text-field source after removing the uploaded file. */
     clearUpload() {
@@ -92,9 +93,9 @@ function UploadedIcon(props: UploadedIconProps) {
       <span title={name}>{name}</span>
       <button
         type="button"
-        class={classes.mcpReviewIconClear}
         title="Remove uploaded icon"
         aria-label="Remove uploaded icon"
+        class={classes.mcpReviewIconClear}
         onClick={onClear}
       >
         <Icon name="cancel" aria-hidden="true" />
@@ -104,23 +105,19 @@ function UploadedIcon(props: UploadedIconProps) {
 }
 
 /**
- * Accept an icon URL, pasted SVG, or an image file. Store the resolved source in a hidden input
- * while keeping data URIs out of the visible field.
+ * Accept an icon URL, pasted SVG, or an uploaded image file while keeping data URIs out of the
+ * visible text field.
  */
 export function PluginModalMcpReviewIcon(props: PluginModalMcpReviewIconProps) {
-  const { iconSrc } = props;
-  const fileRef = Cell.source<HTMLInputElement | null>(null);
-  const icon = useIconSource(props);
+  const { iconSrc, iconFailed, onIconSrcChange, onIconFailedChange } = props;
+  const icon = useIconSource({ iconSrc, iconFailed, onIconSrcChange, onIconFailedChange });
   const invalid = Cell.derived(() => icon.message.get() !== null);
 
   const pickFile = () => {
-    fileRef.get()?.click();
+    void pickFiles({ accept: ICON_TYPES.join(",") }).then(([file]) => {
+      if (file !== undefined) icon.onFile(file);
+    });
   };
-
-  // Restrict file selection to supported icon formats.
-  onConnected(fileRef, (input) => {
-    input.accept = ICON_TYPES.join(",");
-  });
 
   return (
     <Field id="mcp-plugin-icon" invalid={invalid}>
@@ -130,7 +127,6 @@ export function PluginModalMcpReviewIcon(props: PluginModalMcpReviewIconProps) {
           true: (name) => <UploadedIcon name={name} onClear={icon.clearUpload} />,
           false: () => (
             <Input
-              name="mcp-plugin-icon-entry"
               type="text"
               value={icon.entry}
               placeholder="https://example.com/icon.svg or paste <svg>"
@@ -143,8 +139,6 @@ export function PluginModalMcpReviewIcon(props: PluginModalMcpReviewIconProps) {
           Upload
         </Button>
       </div>
-      <input ref={fileRef} type="file" hidden onChange={icon.onFileChange} />
-      <input type="hidden" name="mcp-plugin-icon" value={iconSrc} />
       {If(icon.message, (text) => (
         <Field.ErrorMessage>{text}</Field.ErrorMessage>
       ))}
