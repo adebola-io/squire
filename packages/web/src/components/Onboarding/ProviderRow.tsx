@@ -10,12 +10,14 @@ import classes from "./Onboarding.module.css";
 function subtitle(profile: DesktopProviderProfile) {
   if (profile.kind === "chatgpt") return "Connect your ChatGPT account";
   if (!profile.builtin) return profile.baseUrl || "Custom provider";
+  if (!profile.takesApiKey) return "Sign in with your own account, in Settings";
   const article = /^[aeiou]/i.test(profile.displayName) ? "an" : "a";
   return `Use ${article} ${profile.displayName} API key`;
 }
 
 function actionLabel(profile: DesktopProviderProfile) {
   if (isConnected(profile)) return "Connected";
+  if (!profile.takesApiKey) return "Set up in Settings";
   return profile.kind === "chatgpt" ? "Connect" : "Add key";
 }
 

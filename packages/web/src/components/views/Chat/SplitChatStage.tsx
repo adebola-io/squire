@@ -1,4 +1,4 @@
-import { Cell, For, If } from "retend";
+import { Cell, For, If, type SourceCell } from "retend";
 
 import { refKey, type ConversationRef } from "@/platform/deviceScope";
 import { ChatPaneProvider, useChat } from "@/scopes/ChatScope";
@@ -7,6 +7,7 @@ import {
   MAX_FITTED_SPLIT_PANES,
   SPLIT_PANE_MIN_WIDTH_PX,
   splitPaneMinWidth,
+  splitPaneWidths,
 } from "@/scopes/splitChatStore";
 
 import { ChatPane } from "./ChatPane";
@@ -26,13 +27,14 @@ interface PaneEntry {
   ref: ConversationRef | null;
 }
 
-interface PaneRectSnapshot {
-  left: number;
+interface PaneGeometrySnapshot {
+  offset: number;
   width: number;
 }
 
 interface StageMotionState {
-  stageRef: Cell<HTMLElement | null>;
+  stageWidth: Cell<number>;
+  paneWidths: Cell<number[]>;
   isSplit: Cell<boolean>;
   isMobile: Cell<boolean>;
   panes: Cell<PaneEntry[]>;
@@ -44,7 +46,11 @@ interface StageMotionState {
   setPreviewRatios: (ratios: number[] | null) => void;
   setStageResizing: (resizing: boolean) => void;
   commitRatios: (ratios: number[]) => void;
-  registerPane: (key: string, element: HTMLElement | null) => void;
+  registerPane: (
+    key: string,
+    element: HTMLElement | null,
+    mainMinWidth: SourceCell<string | undefined>,
+  ) => void;
   /** Remove the pane at an index; panes follow the split's order. */
   removePane: (index: number) => void;
 }
@@ -55,19 +61,18 @@ function entryConversation(entry: PaneEntry | undefined) {
 
 function animateEnteringPane(
   paneEl: HTMLElement,
-  stageEl: HTMLElement,
+  mainMinWidth: SourceCell<string | undefined>,
+  stageW: number,
   paneCount: number,
   targetRatio: number,
 ) {
-  const stageW = stageEl.getBoundingClientRect().width;
   if (stageW <= 0) return;
   const available = Math.max(0, stageW - Math.max(0, paneCount - 1));
   const targetW = Math.max(
     splitPaneMinWidth(stageW, paneCount),
     Math.round(available * targetRatio),
   );
-  const mainEl = paneEl.querySelector<HTMLElement>(":scope > [data-chat-pane-main]");
-  if (mainEl !== null) mainEl.style.minInlineSize = `${targetW}px`;
+  mainMinWidth.set(`${targetW}px`);
 
   const animation = paneEl.animate(
     [
@@ -77,20 +82,19 @@ function animateEnteringPane(
     { duration: PANE_TRANSITION_MS, easing: PANE_TRANSITION_EASING },
   );
   const cleanup = () => {
-    if (mainEl !== null) mainEl.style.minInlineSize = "";
+    mainMinWidth.set(undefined);
   };
   void animation.finished.then(cleanup, cleanup);
 }
 
 function animateExpandingSurvivor(
   paneEl: HTMLElement,
-  stageEl: HTMLElement,
-  previous: PaneRectSnapshot,
+  stageW: number,
+  previous: PaneGeometrySnapshot,
 ) {
-  const stageRect = stageEl.getBoundingClientRect();
-  if (stageRect.width <= 0) return;
-  const offset = Math.max(0, previous.left - stageRect.left);
-  if (Math.abs(stageRect.width - previous.width) < 2 && offset < 2) return;
+  if (stageW <= 0) return;
+  const offset = Math.max(0, previous.offset);
+  if (Math.abs(stageW - previous.width) < 2 && offset < 2) return;
 
   paneEl.animate(
     [
@@ -100,7 +104,7 @@ function animateExpandingSurvivor(
         marginInlineStart: `${offset}px`,
       },
       {
-        flex: `0 0 ${stageRect.width}px`,
+        flex: `0 0 ${stageW}px`,
         minInlineSize: "0px",
         marginInlineStart: "0px",
       },
@@ -118,13 +122,12 @@ function useSplitStageState(): StageMotionState {
     setSplitRatios,
     removeFromSplit,
   } = useChat();
-  const { prefersReducedMotion, isMobile } = useLayout();
-  const stageRef = Cell.source<HTMLElement | null>(null);
+  const { stageWidth, prefersReducedMotion, isMobile } = useLayout();
   const liveRatios = Cell.source<number[] | null>(null);
   const stageResizing = Cell.source(false);
 
   const paneElements = new Map<string, HTMLElement>();
-  const lastRects = new Map<string, PaneRectSnapshot>();
+  const lastGeometry = new Map<string, PaneGeometrySnapshot>();
   let previousEntries: PaneEntry[] = [];
   let enteringKeys = new Set<string>();
 
@@ -142,12 +145,23 @@ function useSplitStageState(): StageMotionState {
   });
   const paneCount = Cell.derived(() => panes.get().length);
   const ratios = Cell.derived(() => liveRatios.get() ?? activeSplit.get()?.ratios ?? [1]);
+  // Phones and touch devices show each split pane at the full stage width (see `.splitStage`
+  // `[data-mobile]` CSS), so ratios only apply side by side.
+  const paneWidths = Cell.derived(() => {
+    const width = stageWidth.get();
+    if (isMobile.get()) return Array.from({ length: paneCount.get() }, () => width);
+    return splitPaneWidths(width, ratios.get());
+  });
 
-  const snapshotPaneRects = () => {
-    for (const [key, element] of paneElements) {
-      if (!element.isConnected) continue;
-      const rect = element.getBoundingClientRect();
-      if (rect.width > 0) lastRects.set(key, { left: rect.left, width: rect.width });
+  const recordPaneGeometry = (entries: PaneEntry[], currentRatios: number[], width: number) => {
+    lastGeometry.clear();
+    if (entries.length === 0 || width <= 0) return;
+    const widths = splitPaneWidths(width, currentRatios);
+    let offset = 0;
+    for (let i = 0; i < entries.length; i += 1) {
+      const paneW = widths[i] ?? 0;
+      if (paneW > 0) lastGeometry.set(entries[i].key, { offset, width: paneW });
+      offset += paneW + 1;
     }
   };
 
@@ -164,39 +178,37 @@ function useSplitStageState(): StageMotionState {
       const target = entryConversation(next[0]);
       const source =
         previousEntries.find((entry) => entryConversation(entry) === target) ?? next[0];
-      const previous = lastRects.get(source.key);
-      const stageEl = stageRef.peek();
+      const previous = lastGeometry.get(source.key);
       const paneEl = paneElements.get(PRIMARY_PANE);
-      if (previous !== undefined && stageEl !== null && paneEl !== undefined) {
-        requestAnimationFrame(() => animateExpandingSurvivor(paneEl, stageEl, previous));
+      const currentStageW = stageWidth.peek();
+      if (previous !== undefined && paneEl !== undefined) {
+        requestAnimationFrame(() => animateExpandingSurvivor(paneEl, currentStageW, previous));
       }
     }
 
     previousEntries = next;
-    requestAnimationFrame(snapshotPaneRects);
+    recordPaneGeometry(next, ratios.peek(), stageWidth.peek());
   };
 
-  const registerPane = (key: string, element: HTMLElement | null) => {
+  const registerPane = (
+    key: string,
+    element: HTMLElement | null,
+    mainMinWidth: SourceCell<string | undefined>,
+  ) => {
     if (element === null) {
       paneElements.delete(key);
-      lastRects.delete(key);
       return;
     }
     paneElements.set(key, element);
-    const rect = element.getBoundingClientRect();
-    if (rect.width > 0) lastRects.set(key, { left: rect.left, width: rect.width });
 
     // Phones show one pane at a time, so a new pane needs no entrance; it scrolls in instead.
     if (enteringKeys.delete(key) && !prefersReducedMotion.peek() && !isMobile.peek()) {
-      const stageEl = stageRef.peek();
-      if (stageEl !== null) {
-        const currentPanes = panes.peek();
-        const idx = currentPanes.findIndex((entry) => entry.key === key);
-        const currentRatios = ratios.peek();
-        const ratio =
-          (idx >= 0 ? currentRatios[idx] : undefined) ?? 1 / Math.max(1, currentPanes.length);
-        animateEnteringPane(element, stageEl, currentPanes.length, ratio);
-      }
+      const currentPanes = panes.peek();
+      const idx = currentPanes.findIndex((entry) => entry.key === key);
+      const currentRatios = ratios.peek();
+      const ratio =
+        (idx >= 0 ? currentRatios[idx] : undefined) ?? 1 / Math.max(1, currentPanes.length);
+      animateEnteringPane(element, mainMinWidth, stageWidth.peek(), currentPanes.length, ratio);
     }
   };
 
@@ -211,23 +223,42 @@ function useSplitStageState(): StageMotionState {
   const setPreviewRatios = (next: number[] | null) => liveRatios.set(next);
   const setStageResizing = (resizing: boolean) => {
     stageResizing.set(resizing);
-    if (!resizing) requestAnimationFrame(snapshotPaneRects);
+    if (!resizing) recordPaneGeometry(panes.peek(), ratios.peek(), stageWidth.peek());
   };
   const commitRatios = (next: number[]) => {
     const current = activeSplit.peek();
     if (current !== null) setSplitRatios(current.id, next);
-    requestAnimationFrame(snapshotPaneRects);
+    recordPaneGeometry(panes.peek(), next, stageWidth.peek());
   };
   // Seed initial entries without triggering entrance animations on initial load.
   previousEntries = panes.peek();
+  recordPaneGeometry(previousEntries, ratios.peek(), stageWidth.peek());
   panes.listen(handlePanesChange);
+  const panesSettled = () => {
+    const current = panes.peek();
+    return (
+      current.length === previousEntries.length &&
+      current.every((entry, i) => entry.key === previousEntries[i]?.key)
+    );
+  };
+  ratios.listen((next) => {
+    if (previousEntries.length > 1 && panesSettled()) {
+      recordPaneGeometry(previousEntries, next, stageWidth.peek());
+    }
+  });
+  stageWidth.listen((width) => {
+    if (previousEntries.length > 1 && panesSettled()) {
+      recordPaneGeometry(previousEntries, ratios.peek(), width);
+    }
+  });
   activeSplit.listen(() => {
     if (!stageResizing.peek()) liveRatios.set(null);
   });
   focusedPaneIndex.listen(() => requestAnimationFrame(revealFocusedPane));
 
   return {
-    stageRef,
+    stageWidth,
+    paneWidths,
     isSplit,
     isMobile,
     panes,
@@ -252,6 +283,7 @@ interface SplitPaneSlotProps {
 
 function SplitPaneSlot(props: SplitPaneSlotProps) {
   const { pane, index, stage } = props;
+  const mainMinWidth = Cell.source<string | undefined>(undefined);
   const hasDivider = Cell.derived(
     () => stage.isSplit.get() && !stage.isMobile.get() && index.get() > 0,
   );
@@ -267,13 +299,17 @@ function SplitPaneSlot(props: SplitPaneSlotProps) {
     // entering pane animates from 0px to its target width (flexbox underfills when sum < 1).
     return String(Math.max(1, share * 100));
   });
+  const paneWidth = Cell.derived(
+    () => stage.paneWidths.get()[index.get()] ?? stage.stageWidth.get(),
+  );
 
   // The primary pane reads the root chat scope; a secondary split pane gets its own. A pane's key
   // fixes which it is, so this is decided once.
   const paneConversation = pane.key === PRIMARY_PANE ? null : pane.ref;
   const first = Cell.derived(() => index.get() === 0);
   const handleActivate = () => stage.setFocusedPane(index.peek());
-  const handleElement = (element: HTMLElement | null) => stage.registerPane(pane.key, element);
+  const handleElement = (element: HTMLElement | null) =>
+    stage.registerPane(pane.key, element, mainMinWidth);
   const handleRemove = () => stage.removePane(index.peek());
 
   return (
@@ -282,6 +318,8 @@ function SplitPaneSlot(props: SplitPaneSlotProps) {
         <SplitDivider
           rightIndex={index}
           paneCount={stage.paneCount}
+          stageWidth={stage.stageWidth}
+          ratios={stage.ratios}
           onPreviewRatios={stage.setPreviewRatios}
           onResizingChange={stage.setStageResizing}
           onCommit={stage.commitRatios}
@@ -292,6 +330,8 @@ function SplitPaneSlot(props: SplitPaneSlotProps) {
           showHeader={stage.isSplit}
           first={first}
           flexGrow={flexGrow}
+          paneWidth={paneWidth}
+          mainMinWidth={mainMinWidth}
           onPaneElement={handleElement}
           onActivate={handleActivate}
           onRemoveFromSplit={handleRemove}
@@ -323,7 +363,6 @@ export function SplitChatStage() {
 
   return (
     <div
-      ref={stage.stageRef}
       data-split={stage.isSplit}
       data-mobile={stage.isMobile}
       data-resizing={stage.stageResizing}

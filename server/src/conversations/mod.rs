@@ -376,7 +376,7 @@ pub(crate) fn is_inline_image(mime: &str) -> bool {
 /// the whole request, and Squire replays history images every turn. Check the
 /// container end marker before inlining so one bad image cannot poison a
 /// Conversation.
-fn valid_inline_image(mime: &str, data: &[u8]) -> bool {
+pub(crate) fn valid_inline_image(mime: &str, data: &[u8]) -> bool {
     match mime {
         "image/png" => {
             const IEND: &[u8] = b"\0\0\0\0IEND\xaeB`\x82";
@@ -1944,7 +1944,7 @@ pub fn record_model_call(
     })
 }
 fn cost_micros(state: &AppState, model: &ModelRef, usage: Option<Usage>) -> Option<i64> {
-    if model.profile_id == "chatgpt" {
+    if crate::providers::builtin::subscription_billed(&model.profile_id) {
         return None;
     }
     usage

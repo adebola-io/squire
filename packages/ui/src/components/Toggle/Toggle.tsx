@@ -1,48 +1,28 @@
-import { Toggle as InnateToggle } from "innate-ui";
-import { Cell, If } from "retend";
+import { Toggle as InnateToggle, type ToggleProps as InnateToggleProps } from "innate-ui";
+import { If } from "retend";
 import type { JSX } from "retend/jsx-runtime";
 
 import classes from "./Toggle.module.css";
 
-type NativeInputProps = JSX.IntrinsicElements["input"];
-
-interface ToggleProps extends Omit<NativeInputProps, "checked" | "type"> {
+interface ToggleProps extends Omit<InnateToggleProps, "value" | "label" | "disabled"> {
   on: JSX.ValueOrCellOrPromise<boolean>;
+  disabled?: JSX.ValueOrCellOrPromise<boolean>;
 }
 
 export function Toggle(props: ToggleProps) {
-  const {
-    on,
-    class: className,
-    disabled: disabledProp = false,
-    onChange,
-    title,
-    ...nativeProps
-  } = props;
-  const inputRef = Cell.source<HTMLInputElement | null>(null);
-  const label = title ?? "Toggle";
+  const { on, class: className, disabled: disabledProp = false, onChange, title, ...rest } = props;
+  const label = (title ?? "Toggle") as JSX.ValueOrCell<string>;
 
   const renderToggle = (value: boolean, disabled: boolean) => (
     <span class={classes.root}>
-      <input
-        {...nativeProps}
-        ref={inputRef}
-        class={classes.nativeInput}
-        type="checkbox"
-        checked={on}
-        disabled={disabled}
-        title={title}
-        tabIndex={-1}
-        aria-hidden="true"
-        onChange={onChange}
-      />
       <InnateToggle
+        {...rest}
         value={value}
         disabled={disabled}
-        label={label as JSX.ValueOrCell<string>}
+        label={label}
         class={[classes.input, className]}
         title={title}
-        onChange={() => inputRef.peek()?.click()}
+        onChange={onChange}
       />
     </span>
   );

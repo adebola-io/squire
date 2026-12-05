@@ -2,11 +2,12 @@ import { Cell, For, If, onSetup } from "retend";
 import { Button, Dialog, Icon } from "squire-ui";
 
 import {
-  getBrowserTabs,
+  getSharedBrowserTabs,
+  ownsTab,
   tabKey,
   type BrowserScopeKind,
-  type BrowserTab,
   type BrowserViewport,
+  type SharedBrowserTab,
 } from "@/platform/browserViewer";
 import { LOCAL_DEVICE, type DeviceId } from "@/platform/deviceScope";
 import { onEventFrom } from "@/scopes/DesktopEventsScope";
@@ -22,23 +23,27 @@ interface BrowserResourceProps {
   variant?: "chat" | "thread";
   /** The computer whose tabs these are; this one unless the conversation lives elsewhere. */
   device?: Cell<DeviceId>;
+  /** Notifies the parent when the shared browser dialog opens or closes. */
+  onOpenChange?: (open: boolean) => void;
 }
 
-/** Resource state belongs to the scope, not to the modal's short-lived stream. */
+/** A conversation's or thread's badge for the computer's one browser. The badge counts the tabs
+ * this scope controls; opening it shows every tab, labelled with the chat or thread using it. */
 export function BrowserResource(props: BrowserResourceProps) {
   const { kind, id, variant } = props;
   const device = props.device ?? Cell.source<DeviceId>(LOCAL_DEVICE);
   const isThread = variant === "thread";
-  const tabs = Cell.source<BrowserTab[]>([]);
+  const tabs = Cell.source<SharedBrowserTab[]>([]);
   const opened = Cell.source(false);
   const shellViewport = Cell.source<BrowserViewport>({ width: 1120, height: 630 });
   const threadMode = Cell.source(isThread);
   const chatMode = Cell.source(!isThread);
   const load = Cell.task(async () => {
-    const result = await getBrowserTabs(device.get(), kind, id);
+    const result = await getSharedBrowserTabs(device.get(), { kind, id });
     tabs.set(result);
     if (opened.get() && result.length === 0) opened.set(false);
-    if (!opened.get() && result[0]?.viewport) shellViewport.set(result[0].viewport);
+    const first = result.find((tab) => ownsTab(tab, kind, id));
+    if (!opened.get() && first?.viewport) shellViewport.set(first.viewport);
   });
   const shellWidth = Cell.derived(() => shellViewport.get().width + "px");
   const shellAspect = Cell.derived(() =>
@@ -47,14 +52,16 @@ export function BrowserResource(props: BrowserResourceProps) {
   const shellInverseAspect = Cell.derived(() =>
     String(shellViewport.get().height / shellViewport.get().width),
   );
-  const count = Cell.derived(() => tabs.get().length);
-  const hasTabs = Cell.derived(() => count.get() > 0);
+  const ownTabs = Cell.derived(() => tabs.get().filter((tab) => ownsTab(tab, kind, id)));
+  const count = Cell.derived(() => ownTabs.get().length);
+  // An open browser stays while other chats' tabs remain, even after this scope's last closes.
+  const hasTabs = Cell.derived(() => count.get() > 0 || opened.get());
   const viewerReady = Cell.derived(() => opened.get() && tabs.get().length > 0);
   const viewerLoading = Cell.derived(() => opened.get() && tabs.get().length === 0);
   const label = Cell.derived(
     () => "Browser · " + count.get() + (count.get() === 1 ? " tab" : " tabs"),
   );
-  const previewTabs = Cell.derived(() => tabs.get().slice(0, 3));
+  const previewTabs = Cell.derived(() => ownTabs.get().slice(0, 3));
   const remaining = Cell.derived(() => Math.max(0, count.get() - 3));
   const showChatRemaining = Cell.derived(() => !isThread && remaining.get() > 0);
   const threadTabText = Cell.derived(() => (count.get() === 1 ? "1 tab" : count.get() + " tabs"));
@@ -76,22 +83,30 @@ export function BrowserResource(props: BrowserResourceProps) {
     }
   };
   const close = () => opened.set(false);
+  const handleOpenChange = (next: boolean) => {
+    opened.set(next);
+    if (next) void refresh();
+  };
+
+  opened.listen((next) => {
+    props.onOpenChange?.(next);
+  });
 
   onSetup(() => {
     void refresh();
+    return () => {
+      if (opened.peek()) props.onOpenChange?.(false);
+    };
   });
   // The tabs live on `device`, which announces their changes on its own socket.
+  // Another scope's tabs matter only while the shared browser is showing them.
   onEventFrom(device, "browser.tabs.changed", (event) => {
-    if (!event.scope || event.scope === scope) void refresh();
+    if (!event.scope || event.scope === scope || opened.get()) void refresh();
   });
   onEventFrom(device, "connection.opened", () => void refresh());
 
   return If(hasTabs, () => (
-    <Dialog
-      id={"browser-viewer-" + kind + "-" + id}
-      open={opened}
-      onOpenChange={(next) => opened.set(next)}
-    >
+    <Dialog id={"browser-viewer-" + kind + "-" + id} open={opened} onOpenChange={handleOpenChange}>
       <div class={rootClass}>
         <Dialog.Trigger>
           <Button variant="outline" type="button" aria-label={label} class={classes.resourcePill}>
@@ -125,7 +140,6 @@ export function BrowserResource(props: BrowserResourceProps) {
       <Dialog.Content
         size="larger"
         ariaLabel="Browser viewer"
-        data-color-scheme="dark"
         class={classes.dialog}
         style={{
           "--browser-content-width": shellWidth,

@@ -7,6 +7,7 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "typecheck": "tsc --noEmit",
+    "test": "node --import tsx --test test/*.test.ts",
     "preview": "vite preview",
     "format": "oxfmt . --write",
     "format:check": "oxfmt . --check",

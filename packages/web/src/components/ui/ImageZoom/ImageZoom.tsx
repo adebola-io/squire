@@ -2,7 +2,11 @@ import { Cell, createScope, createUnique, If, onConnected, onMove, useScopeConte
 import type { JSX } from "retend/jsx-runtime";
 import { Icon } from "squire-ui";
 
+import { useLayout } from "@/scopes/LayoutScope";
+
 import classes from "./ImageZoom.module.css";
+
+const IMAGE_ZOOM_DURATION_MS = 320;
 
 export interface ZoomableImage {
   /** The `id` of the image's `ZoomImage` instance. */
@@ -43,6 +47,7 @@ interface ZoomFlight {
  * progressively crop/reveal the original image without changing its proportions.
  */
 export const ZoomImage = createUnique<ZoomImageProps>((props) => {
+  const { prefersReducedMotion } = useLayout();
   const src = Cell.derived(() => props.get().src);
   const alt = Cell.derived(() => props.get().alt);
   const frame = Cell.source<HTMLElement | null>(null);
@@ -70,9 +75,7 @@ export const ZoomImage = createUnique<ZoomImageProps>((props) => {
         const to = element.getBoundingClientRect();
         if (!from.width || !from.height || !to.width || !to.height) return;
 
-        const duration = parseFloat(
-          getComputedStyle(element).getPropertyValue("--image-zoom-duration"),
-        );
+        const duration = prefersReducedMotion.peek() ? 1 : IMAGE_ZOOM_DURATION_MS;
         element.dataset.zoomFlying = "";
         element.setAttribute("popover", "manual");
         element.style.left = `${from.left}px`;

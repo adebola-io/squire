@@ -145,9 +145,8 @@ export function ProviderKeyForm(props: ProviderKeyFormProps) {
         <div class={classes.keyFrame}>
           <input
             ref={form.secretRef}
-            type={visibility.inputType}
+            {...visibility.attributes}
             value={secret}
-            {...{ autocomplete: "new-password" }}
             aria-label={profile.keyLabel}
             placeholder={form.placeholder}
             onInput={form.setSecret}

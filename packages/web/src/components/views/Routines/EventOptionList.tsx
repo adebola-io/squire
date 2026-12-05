@@ -65,7 +65,7 @@ export function EventOptionList(props: EventOptionListProps) {
       <h2 id="event-options-heading" class={classes.sectionHeading}>
         Event
       </h2>
-      <FadeScroll class={classes.choiceScroll}>
+      <FadeScroll class={[classes.choiceScroll, classes.eventScroll]}>
         <Radio
           name="routine-event"
           value={selectedId}
@@ -85,13 +85,17 @@ export function EventOptionList(props: EventOptionListProps) {
                 >
                   <span class={classes.choiceCopy}>
                     <span class={classes.eventTop}>
-                      <span class={classes.choiceName}>{event.name}</span>
+                      <span title={event.name} class={classes.choiceName}>
+                        {event.name}
+                      </span>
                       {If(badge, (label) => (
                         <span class={classes.cadence}>{label}</span>
                       ))}
                     </span>
                     {If(event.description, (description) => (
-                      <span class={classes.choiceDetail}>{description}</span>
+                      <span title={description} class={classes.choiceDetail}>
+                        {description}
+                      </span>
                     ))}
                   </span>
                 </Radio.Item>

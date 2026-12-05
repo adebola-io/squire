@@ -21,6 +21,48 @@ export function splitPaneMinWidth(stageWidth: number, paneCount: number): number
   return Math.min(SPLIT_PANE_MIN_WIDTH_PX, Math.max(0, stageWidth - dividers) / paneCount);
 }
 
+/**
+ * Resolve each split pane's inline width in pixels from `stageWidth` and `ratios`, matching CSS
+ * flexbox (`flex: <ratio> 1 0; min-inline-size: splitPaneMinWidth(...)`) minus the 1px dividers.
+ */
+export function splitPaneWidths(stageWidth: number, ratios: readonly number[]): number[] {
+  const count = ratios.length;
+  if (count === 0) return [];
+  if (count === 1) return [Math.max(0, stageWidth)];
+  const dividers = count - 1;
+  const available = Math.max(0, stageWidth - dividers);
+  const minW = splitPaneMinWidth(stageWidth, count);
+  if (available <= minW * count) {
+    return Array.from({ length: count }, () => minW);
+  }
+  const widths = Array.from({ length: count }, () => 0);
+  const frozen = Array.from({ length: count }, () => false);
+  let remaining = available;
+  for (;;) {
+    let flexSum = 0;
+    for (let i = 0; i < count; i += 1) {
+      if (!frozen[i]) flexSum += Math.max(0.01, ratios[i] ?? 1 / count);
+    }
+    if (flexSum <= 0) break;
+    let frozeAny = false;
+    for (let i = 0; i < count; i += 1) {
+      if (frozen[i]) continue;
+      const share = Math.max(0.01, ratios[i] ?? 1 / count) / flexSum;
+      const width = remaining * share;
+      if (width < minW) {
+        widths[i] = minW;
+        frozen[i] = true;
+        remaining -= minW;
+        frozeAny = true;
+      } else {
+        widths[i] = width;
+      }
+    }
+    if (!frozeAny) break;
+  }
+  return widths;
+}
+
 export interface SplitGroup {
   id: string;
   /** 2 to `MAX_SPLIT_PANES` ordered unique conversations (local or paired device). */

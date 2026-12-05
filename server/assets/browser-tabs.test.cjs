@@ -90,3 +90,35 @@ test("navigation coalesces metadata changes without changing membership", async 
   assert.deepEqual(updates[0].scopes, ["conversation:63"]);
   await page.close();
 });
+
+test("agent steps mark a tab working until a quiet grace period passes", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const events = [];
+  const registry = new TabRegistry({ onEvent: (event) => events.push(event) });
+  const tab = registry.register(fakePage(), { context: {}, origin: "agent" });
+  const record = registry.resolve(tab);
+  registry.attachScope(record, "thread:55317fc32b79");
+  const updates = () => events.filter((event) => event.event === "tab_updated").length;
+  await registry.runForAgent(tab, async () => assert.equal(record.working, true));
+  await registry.runForAgent(tab, async () => {});
+  assert.equal(record.working, true);
+  assert.equal(updates(), 1, "a burst of steps announces working once");
+  t.mock.timers.tick(5999);
+  assert.equal(record.working, true);
+  t.mock.timers.tick(1);
+  assert.equal(record.working, false);
+  assert.equal(updates(), 2);
+  assert.deepEqual(events.at(-1).scopes, ["thread:55317fc32b79"]);
+});
+
+test("closing a tab mid-operation does not schedule a dangling working timer", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const registry = new TabRegistry();
+  const page = fakePage();
+  const tab = registry.register(page, { context: {}, origin: "agent" });
+  const record = registry.resolve(tab);
+  await registry.runForAgent(tab, async () => {
+    await page.close();
+  });
+  assert.equal(record.workingTimer, undefined);
+});

@@ -88,6 +88,15 @@ function useTranscriptState() {
   // offset afterwards: the reader stays on the message they were reading.
   let olderBase: PrependBase | null = null;
   let olderHoldUntil = 0;
+  // A message sent from this view gets a screen of room below it, so the reply grows into space
+  // that is already there: the working line, the first log and the stream land without moving the
+  // page. Once the reply outgrows the room, the transcript grows and following the end takes over.
+  // The room stays until the next send or another chat, so a finished answer does not collapse it.
+  const reserveLast = Cell.source(false);
+  // Sent here: the bubble is still optimistic, or this view's send is still in flight.
+  const sentHere = (messages: ConversationMessage[] | undefined) => {
+    return messages !== undefined && (sending.peek() || messages.some(isOptimisticMessage));
+  };
   const atEnd = (scroller: HTMLElement) => {
     return scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= PIN_SLACK_PX;
   };
@@ -193,6 +202,12 @@ function useTranscriptState() {
   // A new conversation opens at the bottom, and sending scrolls to the bottom. Replies and queue
   // drains are left to the browser's own anchoring; earlier pages are handled above.
   let shownConversation: string | null = null;
+  // A new chat shows its first message under a stand-in conversation until the server creates the
+  // real one; moving from that stand-in to the real chat is the same send, so it keeps the room.
+  let shownDraft = false;
+  const isDraft = (messages: ConversationMessage[] | undefined) => {
+    return messages !== undefined && messages.length > 0 && messages.every(isOptimisticMessage);
+  };
   let newestUserSeq = 0;
   let queuedCount = 0;
   // Set when a run's answer arrives in the open conversation, until the reader sends again.
@@ -217,6 +232,8 @@ function useTranscriptState() {
       queuedCount = current?.queued.length ?? 0;
       newestMessageId = current?.messages.at(-1)?.id ?? null;
       answerLanded = false;
+      reserveLast.set(sentHere(current?.messages) || (shownDraft && reserveLast.peek()));
+      shownDraft = isDraft(current?.messages);
       toBottom();
       return;
     }
@@ -224,6 +241,7 @@ function useTranscriptState() {
     const seq = newestUserSeqOf(current.messages);
     const queued = current.queued.length;
     const newest = current.messages.at(-1)?.id ?? null;
+    if (seq > newestUserSeq) reserveLast.set(true);
     if (seq > newestUserSeq || queued > queuedCount) {
       answerLanded = false;
       toBottom();
@@ -236,6 +254,8 @@ function useTranscriptState() {
     queuedCount = queued;
   });
   onConnected(scrollRef, (scroller) => {
+    reserveLast.set(sentHere(snapshot.peek()?.messages));
+    shownDraft = isDraft(snapshot.peek()?.messages);
     toBottom();
     scroller.addEventListener("scroll", onScroll, { passive: true });
     // A gesture always outranks a pending prepend correction.
@@ -298,6 +318,7 @@ function useTranscriptState() {
     loadingOlderMessages,
     awayFromEnd,
     jumpToEnd,
+    reserveLast,
   };
 }
 
@@ -310,6 +331,8 @@ interface TranscriptRowProps {
   epochTurn: Cell<number>;
   /** Optional run-start labels keyed by the opening turn's `id`. */
   runBoundaries?: Cell<Map<string, string>>;
+  /** Whether the newest turn keeps room for its reply. */
+  reserveLast: Cell<boolean>;
 }
 
 /**
@@ -317,11 +340,12 @@ interface TranscriptRowProps {
  * reads its boundaries itself, so updates move lines without rebuilding the list.
  */
 function TranscriptRow(props: TranscriptRowProps) {
-  const { turns, index, initial, entering, epochTurn, runBoundaries } = props;
+  const { turns, index, initial, entering, epochTurn, runBoundaries, reserveLast } = props;
   const startsEpoch = Cell.derived(() => epochTurn.get() === index.get());
   const runLabel = Cell.derived(() => runBoundaries?.get().get(initial.id) ?? null);
   // Everything above the line is what the summary stands in for, so it reads quieter.
   const archived = Cell.derived(() => epochTurn.get() > index.get());
+  const reserved = Cell.derived(() => reserveLast.get() && index.get() === turns.get().length - 1);
   return (
     <>
       {If(startsEpoch, () => (
@@ -336,6 +360,7 @@ function TranscriptRow(props: TranscriptRowProps) {
         initial={initial}
         entering={entering}
         archived={archived}
+        reserved={reserved}
       />
     </>
   );
@@ -366,6 +391,7 @@ export function Transcript(props: TranscriptProps = {}) {
     loadingOlderMessages,
     awayFromEnd,
     jumpToEnd,
+    reserveLast,
   } = useTranscriptState();
   const isEmpty = Cell.derived(() => turns.get().length === 0);
   const emptyContent = empty !== undefined ? If(isEmpty, empty) : null;
@@ -401,6 +427,7 @@ export function Transcript(props: TranscriptProps = {}) {
                   entering={entering}
                   epochTurn={epochTurn}
                   runBoundaries={runBoundaries}
+                  reserveLast={reserveLast}
                 />
               );
             },

@@ -77,9 +77,10 @@
     background-color var(--squire-duration-fast) var(--squire-easing-standard),
     color var(--squire-duration-fast) var(--squire-easing-standard);
 
+  /* Squire's icons draw about two-thirds of their box, so 16px read too small beside the title. */
   & svg {
-    inline-size: var(--squire-space-2);
-    block-size: var(--squire-space-2);
+    inline-size: calc(var(--squire-space-2) + var(--squire-space-half));
+    block-size: calc(var(--squire-space-2) + var(--squire-space-half));
   }
 
   &:hover:not(:disabled),
@@ -178,7 +179,7 @@
   rotate: 180deg;
 }
 
-/* ─── List page (matches PluginsHome layout, container width, and mobile collapse) ────────── */
+/* ─── List page (the Settings column width, as in Workspaces) ────────────────────────────────── */
 
 .page {
   flex: 1 1 0;
@@ -193,7 +194,7 @@
   container-type: inline-size;
 
   & > * {
-    inline-size: min(100%, calc(var(--squire-space-17) * 6.5));
+    inline-size: min(100%, calc(var(--squire-space-17) * 5.5));
   }
 
   & > :last-child {
@@ -346,7 +347,9 @@
   --routines-control: var(--squire-click-icon);
   --routines-control-column: minmax(9rem, 11rem);
   --routines-label-column: 6.5rem;
-  --routines-icon-inset: calc((var(--squire-click-icon) - var(--squire-space-2)) / -2);
+  --routines-icon-inset: calc(
+    (var(--squire-click-icon) - var(--squire-space-2) - var(--squire-space-half)) / -2
+  );
 
   inline-size: min(calc(100dvw - var(--squire-space-2)), 32rem);
   padding: 0;
@@ -609,6 +612,68 @@
 .choiceScroll {
   --squire-scrollbar-gutter: auto;
   max-block-size: 13.5rem;
+}
+
+/* The plugin and event lists end partway through a row, so the half-shown row says there is
+   more to scroll. That needs rows of one known height: names keep to one line, plugin events
+   to one line and event descriptions to two, each line a fixed height. */
+.choiceScroll {
+  --choice-name-line: calc(var(--squire-space-2) + var(--squire-space-half));
+  --choice-detail-line: var(--squire-space-2);
+
+  & .choiceName {
+    overflow: hidden;
+    line-height: var(--choice-name-line);
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  & .choiceDetail {
+    overflow: hidden;
+    line-height: var(--choice-detail-line);
+  }
+}
+
+/* Three and a half plugin rows (padding, 1px border, name, gap, one line of events). */
+.choiceScroll.pluginScroll {
+  --plugin-row: calc(
+    2 * var(--squire-space-1) + 2px + var(--choice-name-line) + var(--squire-space-half) +
+      var(--choice-detail-line)
+  );
+  max-block-size: calc(3.5 * var(--plugin-row) + 3 * var(--squire-space-half));
+
+  & .pluginButton {
+    block-size: var(--plugin-row);
+  }
+
+  & .choiceDetail {
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+}
+
+/* Two and a half event cards (padding, border, name, gap, two lines of description). */
+.choiceScroll.eventScroll {
+  --event-card: calc(
+    2 * var(--squire-space-2) + 2 * var(--squire-surface-stroke) + var(--choice-name-line) +
+      var(--squire-space-half) + 2 * var(--choice-detail-line)
+  );
+  max-block-size: calc(2.5 * var(--event-card) + 2 * var(--squire-space-1));
+
+  & .eventOption {
+    block-size: var(--event-card);
+  }
+
+  & .eventTop {
+    block-size: var(--choice-name-line);
+  }
+
+  & .choiceDetail {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+  }
 }
 
 .pickerNote {

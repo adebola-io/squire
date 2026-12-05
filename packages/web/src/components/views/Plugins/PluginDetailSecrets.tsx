@@ -83,7 +83,6 @@ function PluginSecretRow(props: PluginSecretRowProps) {
   const saveDisabled = Cell.derived(() => draft.get() === "" || saveSecret.pending.get());
   const saveLabel = Cell.derived(() => (saveSecret.pending.get() ? "Saving…" : "Save"));
   const error = Cell.derived(() => saveSecret.error.get()?.message ?? null);
-  const inputName = Cell.derivedAsync(async (get) => `${await get(pluginId)}.${secret.name}`);
   const fieldId = `plugin-secret-${secret.name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
   const placeholder = secret.configured ? "************************" : "Not set";
 
@@ -112,8 +111,7 @@ function PluginSecretRow(props: PluginSecretRowProps) {
         <form class={classes.detailSecretInputFrame} onSubmit--prevent={onSubmit}>
           <input
             id={`${fieldId}-control`}
-            name={inputName}
-            type={visibility.inputType}
+            {...visibility.attributes}
             placeholder={placeholder}
             value={draft}
             disabled={saveSecret.pending}

@@ -7,7 +7,7 @@ import { errorMessage } from "@/utils/misc";
 
 import { parseMcpLaunchCommand } from "../Plugins/PluginModalMcpCommand";
 import type { AcpConnectionState } from "./AcpConnection";
-import { isWorking } from "./acpView";
+import { advancedCopy, isWorking } from "./acpView";
 
 import classes from "./Providers.module.css";
 
@@ -19,7 +19,6 @@ function savedCommand(view: AcpStatusView) {
 /** Drafts live outside the status read, so a refresh mid-edit keeps what was typed. */
 function useAdvancedDrafts(acp: AcpConnectionState) {
   const command = Cell.source<string | null>(null);
-  const cwd = Cell.source<string | null>(null);
   const commandError = Cell.source<string | null>(null);
 
   const setCommand = (next: string) => {
@@ -27,9 +26,6 @@ function useAdvancedDrafts(acp: AcpConnectionState) {
       command.set(next);
       commandError.set(null);
     });
-  };
-  const setCwd = (next: string) => {
-    cwd.set(next);
   };
   const save = (view: AcpStatusView) => {
     const line = (command.get() ?? savedCommand(view)).trim();
@@ -42,22 +38,14 @@ function useAdvancedDrafts(acp: AcpConnectionState) {
         return;
       }
     }
-    const folder = (cwd.get() ?? view.defaultCwd ?? "").trim();
-    acp.saveConfig({
-      command: launch.command,
-      args: launch.args,
-      defaultCwd: folder === "" ? null : folder,
-    });
-    Cell.batch(() => {
-      command.set(null);
-      cwd.set(null);
-    });
+    acp.saveConfig({ command: launch.command, args: launch.args });
+    command.set(null);
   };
   const removeKey = () => {
     acp.saveConfig({ apiKey: "" });
   };
 
-  return { command, cwd, commandError, setCommand, setCwd, save, removeKey };
+  return { command, commandError, setCommand, save, removeKey };
 }
 
 type AdvancedDrafts = ReturnType<typeof useAdvancedDrafts>;
@@ -70,10 +58,15 @@ interface AcpAdvancedFormProps {
 
 function AcpAdvancedForm(props: AcpAdvancedFormProps) {
   const { acp, view, drafts } = props;
+  const copy = advancedCopy(view);
   const busy = Cell.derived(() => isWorking(view) || acp.pending.get());
   const command = Cell.derived(() => drafts.command.get() ?? savedCommand(view));
-  const cwd = Cell.derived(() => drafts.cwd.get() ?? view.defaultCwd ?? "");
   const commandInvalid = Cell.derived(() => drafts.commandError.get() !== null);
+  // A command of the user's own may run something other than the runtime
+  // Squire checks, so it is called out wherever one is set.
+  const warnCustom = Cell.derived(
+    () => copy.commandWarning !== "" && (drafts.command.get() ?? view.command) !== null,
+  );
 
   return (
     <form
@@ -81,7 +74,7 @@ function AcpAdvancedForm(props: AcpAdvancedFormProps) {
       onSubmit--prevent={() => drafts.save(view)}
     >
       <Field id="acp-command" invalid={commandInvalid} class={classes.field}>
-        <Field.Label class={classes.fieldLabel}>Antigravity command</Field.Label>
+        <Field.Label class={classes.fieldLabel}>{copy.commandLabel}</Field.Label>
         <Input
           type="text"
           value={command}
@@ -90,20 +83,12 @@ function AcpAdvancedForm(props: AcpAdvancedFormProps) {
           onChange={drafts.setCommand}
         />
         <Field.Description class={classes.fieldHint}>
-          Leave empty to use the <code>agy</code> Squire finds. To use another one, enter its full
-          command, such as <code>/opt/agy/bin/agy acp</code>.
+          {copy.commandHint} <code>{copy.commandExample}</code>.
         </Field.Description>
         <Field.ErrorMessage class={classes.fieldError}>{drafts.commandError}</Field.ErrorMessage>
-      </Field>
-      <Field id="acp-cwd" class={classes.field}>
-        <Field.Label class={classes.fieldLabel}>Working folder</Field.Label>
-        <Input
-          type="text"
-          value={cwd}
-          placeholder="Your first workspace folder"
-          class={classes.input}
-          onChange={drafts.setCwd}
-        />
+        {If(warnCustom, () => (
+          <p class={classes.fieldHint}>{copy.commandWarning}</p>
+        ))}
       </Field>
       {If(view.hasApiKey, () => (
         <div class={classes.acpKeyRow}>

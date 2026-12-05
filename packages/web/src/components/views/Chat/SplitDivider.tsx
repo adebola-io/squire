@@ -1,6 +1,6 @@
 import { Cell } from "retend";
 
-import { equalRatios, splitPaneMinWidth } from "@/scopes/splitChatStore";
+import { equalRatios, splitPaneMinWidth, splitPaneWidths } from "@/scopes/splitChatStore";
 
 import classes from "./Chat.module.css";
 
@@ -11,6 +11,10 @@ interface SplitDividerProps {
   rightIndex: Cell<number>;
   /** Total number of panes in the split. */
   paneCount: Cell<number>;
+  /** Current stage inline width in pixels from LayoutScope. */
+  stageWidth: Cell<number>;
+  /** Current pane ratios (live preview or persisted). */
+  ratios: Cell<number[]>;
   /** Preview ratios while dragging, or null to restore persisted ratios. */
   onPreviewRatios: (ratios: number[] | null) => void;
   /** Toggle stage-wide resizing state so transitions pause while dragging. */
@@ -27,12 +31,6 @@ interface DragSnapshot {
   widths: number[];
   leftW: number;
   rightW: number;
-}
-
-function measureStagePanes(divider: HTMLElement): HTMLElement[] {
-  const stage = divider.parentElement;
-  if (stage === null) return [];
-  return Array.from(stage.querySelectorAll<HTMLElement>(":scope > [data-chat-pane]"));
 }
 
 function clampPairRatios(
@@ -59,19 +57,26 @@ function clampPairRatios(
 }
 
 function useSplitDividerDrag(props: SplitDividerProps) {
-  const { rightIndex, paneCount, onPreviewRatios, onResizingChange, onCommit } = props;
+  const { rightIndex, paneCount, stageWidth, ratios, onPreviewRatios, onResizingChange, onCommit } =
+    props;
   const dragging = Cell.source(false);
   let snapshot: DragSnapshot | null = null;
   let lastRatios: number[] | null = null;
 
+  const currentPaneWidths = () => {
+    const count = paneCount.peek();
+    const current = ratios.peek();
+    const resolved = current.length === count ? current : equalRatios(count);
+    return splitPaneWidths(stageWidth.peek(), resolved);
+  };
+
   const onPointerDown = (event: PointerEvent) => {
     if (event.button !== 0 || !event.isPrimary) return;
     const handle = event.currentTarget as HTMLElement;
-    const panes = measureStagePanes(handle);
+    const widths = currentPaneWidths();
     const rightIdx = rightIndex.peek();
     const leftIdx = rightIdx - 1;
-    if (leftIdx < 0 || rightIdx >= panes.length) return;
-    const widths = panes.map((pane) => pane.getBoundingClientRect().width);
+    if (leftIdx < 0 || rightIdx >= widths.length) return;
     snapshot = {
       pointerId: event.pointerId,
       startX: event.clientX,
@@ -146,12 +151,10 @@ function useSplitDividerDrag(props: SplitDividerProps) {
     }
     if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
     event.preventDefault();
-    const handle = event.currentTarget as HTMLElement;
-    const panes = measureStagePanes(handle);
+    const widths = currentPaneWidths();
     const rightIdx = rightIndex.peek();
     const leftIdx = rightIdx - 1;
-    if (leftIdx < 0 || rightIdx >= panes.length) return;
-    const widths = panes.map((pane) => pane.getBoundingClientRect().width);
+    if (leftIdx < 0 || rightIdx >= widths.length) return;
     const delta = event.key === "ArrowLeft" ? -KEYBOARD_NUDGE_PX : KEYBOARD_NUDGE_PX;
     const next = clampPairRatios(
       widths,
@@ -178,10 +181,13 @@ function useSplitDividerDrag(props: SplitDividerProps) {
 
 /** Draggable vertical separator between adjacent horizontal split panes. */
 export function SplitDivider(props: SplitDividerProps) {
-  const { rightIndex, paneCount, onPreviewRatios, onResizingChange, onCommit } = props;
+  const { rightIndex, paneCount, stageWidth, ratios, onPreviewRatios, onResizingChange, onCommit } =
+    props;
   const divider = useSplitDividerDrag({
     rightIndex,
     paneCount,
+    stageWidth,
+    ratios,
     onPreviewRatios,
     onResizingChange,
     onCommit,

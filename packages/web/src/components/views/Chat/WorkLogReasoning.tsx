@@ -20,6 +20,8 @@ const CHARS_PER_STEP = 14;
 const PREVIEW_CHARS = 900;
 /** Longer than the preview's height transition, in case that transition never runs. */
 const GROW_FALLBACK_MS = 500;
+/** Matches `.reasoningPreview` (`max-block-size: 4.35em` at `--text-small` = 0.75rem / 12px). */
+const PREVIEW_MAX_HEIGHT_PX = 4.35 * 12;
 
 interface ReasoningStepProps {
   entry: Cell<LogEntry>;
@@ -144,12 +146,10 @@ function useReasoningPreview(entry: Cell<LogEntry>) {
   });
 
   useResizeObserver(textRef, () => {
-    const viewport = previewRef.get();
     const rendered = textRef.get();
-    if (viewport === null || rendered === null) return;
-    const limit = parseFloat(getComputedStyle(viewport).maxBlockSize);
+    if (rendered === null) return;
     const natural = rendered.offsetHeight;
-    const next = Number.isFinite(limit) ? Math.min(natural, limit) : natural;
+    const next = Math.min(natural, PREVIEW_MAX_HEIGHT_PX);
     scrolled.set(natural > next + 1);
     if (!easeHeight || next === height) return;
     // The first measurement sets the starting height; later ones ease to the new height.

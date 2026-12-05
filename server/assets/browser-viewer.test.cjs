@@ -161,3 +161,41 @@ test("Node is the sole viewer-cap authority", async () => {
     await viewer.shutdown();
   }
 });
+
+test("listing with all returns every owned tab with its scopes and working flag", async () => {
+  const makeRecord = (tab, scopes, working) => ({
+    tab,
+    scopes: new Set(scopes),
+    working,
+    private: false,
+    opener: undefined,
+    page: {
+      title: async () => `Title ${tab}`,
+      url: () => `https://example.com/${tab}`,
+      viewportSize: () => ({ width: 1280, height: 720 }),
+    },
+    context: { headless: true, runtime: { viewport: () => ({ width: 1280, height: 720 }) } },
+  });
+  const ownedA = makeRecord("tab-a", ["conversation:1", "thread:abcdef012345"], true);
+  const ownedB = makeRecord("tab-b", ["conversation:2"], false);
+  const orphan = makeRecord("tab-orphan", [], false);
+  const viewer = new BrowserViewer({ list: () => [ownedA, ownedB, orphan] }, () => {});
+  viewer.knownFavicon = () => null;
+  try {
+    const shared = await viewer.request({ action: "list", all: true });
+    assert.deepEqual(
+      shared.tabs.map((tab) => ({ tab: tab.tab, scopes: tab.scopes, working: tab.working })),
+      [
+        { tab: "tab-a", scopes: ["conversation:1", "thread:abcdef012345"], working: true },
+        { tab: "tab-b", scopes: ["conversation:2"], working: false },
+      ],
+    );
+    const scoped = await viewer.request({ action: "list", scope: "conversation:2" });
+    assert.equal(scoped.tabs.length, 1);
+    assert.equal(scoped.tabs[0].tab, "tab-b");
+    assert.equal("scopes" in scoped.tabs[0], false);
+    assert.equal(scoped.tabs[0].working, false);
+  } finally {
+    await viewer.shutdown();
+  }
+});

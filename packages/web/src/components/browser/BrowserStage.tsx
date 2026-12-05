@@ -2,28 +2,22 @@ import { Cell, If } from "retend";
 import { Button, Icon } from "squire-ui";
 
 import { BrowserControlOverlay } from "./BrowserControlOverlay";
-import { BrowserOverview } from "./BrowserOverview";
-import type { useBrowserViewer, BrowserViewerProps } from "./useBrowserViewer";
+import type { useBrowserViewer } from "./useBrowserViewer";
 
 import classes from "./Browser.module.css";
 
 interface Props {
   view: ReturnType<typeof useBrowserViewer>;
-  kind: BrowserViewerProps["kind"];
-  id: string;
-  device: BrowserViewerProps["device"];
-  tabs: BrowserViewerProps["tabs"];
   onClose: () => void;
 }
 
 export function BrowserStage(props: Props) {
-  const { view, kind, id, device, tabs, onClose } = props;
+  const { view, onClose } = props;
   const {
     stage,
     surface,
+    refreshOrigin,
     zoom,
-    overview,
-    selected,
     hasFrame,
     surfaceWidth,
     surfaceHeight,
@@ -37,25 +31,7 @@ export function BrowserStage(props: Props) {
     touchMove,
     keyDown,
     paste,
-    changeTab,
-    remove,
   } = view;
-
-  const handleKeyDown = (event: KeyboardEvent) => {
-    if (!overview.get()) keyDown(event);
-  };
-  const handlePaste = (event: ClipboardEvent) => {
-    if (!overview.get()) paste(event);
-  };
-  const handleWheel = (event: WheelEvent) => {
-    if (!overview.get()) wheel(event);
-  };
-  const handleTouchStart = (event: TouchEvent) => {
-    if (!overview.get()) touchStart(event);
-  };
-  const handleTouchMove = (event: TouchEvent) => {
-    if (!overview.get()) touchMove(event);
-  };
 
   return (
     <main
@@ -63,11 +39,13 @@ export function BrowserStage(props: Props) {
       data-zoom={zoom}
       tabIndex={0}
       class={classes.stage}
-      onKeyDown={handleKeyDown}
-      onPaste={handlePaste}
-      onWheel={handleWheel}
-      onTouchStart={handleTouchStart}
-      onTouchMove={handleTouchMove}
+      onKeyDown={keyDown}
+      onPaste={paste}
+      onWheel={wheel}
+      onTouchStart={touchStart}
+      onTouchMove={touchMove}
+      onScroll={refreshOrigin}
+      onPointerEnter={refreshOrigin}
     >
       <div class={classes.surface} style={{ width: surfaceWidth, height: surfaceHeight }}>
         {/* One authoritative image surface; the renderer owns its canvas. */}
@@ -87,18 +65,6 @@ export function BrowserStage(props: Props) {
         />
         <BrowserControlOverlay view={view} />
       </div>
-      {If(overview, () => (
-        <BrowserOverview
-          tabs={tabs}
-          selected={selected}
-          kind={kind}
-          id={id}
-          device={device}
-          onSelect={changeTab}
-          onRemove={remove}
-          onClose={() => overview.set(false)}
-        />
-      ))}
       <BrowserStatusOverlay view={view} onClose={onClose} />
     </main>
   );
@@ -106,11 +72,9 @@ export function BrowserStage(props: Props) {
 
 function BrowserStatusOverlay(props: Pick<Props, "view" | "onClose">) {
   const { view, onClose } = props;
-  const { state, overview, connectionStatusVisible, hasFrame, refresh } = view;
+  const { state, connectionStatusVisible, hasFrame, refresh } = view;
   const showStatus = Cell.derived(
-    () =>
-      !overview.get() &&
-      (state.get() === "offline" || (state.get() !== "live" && connectionStatusVisible.get())),
+    () => state.get() === "offline" || (state.get() !== "live" && connectionStatusVisible.get()),
   );
   const connecting = Cell.derived(() => state.get() === "connecting");
   const reconnecting = Cell.derived(() => state.get() === "reconnecting");

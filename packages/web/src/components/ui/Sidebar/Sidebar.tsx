@@ -1,4 +1,5 @@
 import { Cell, onConnected } from "retend";
+import { useWindowSize } from "retend-utils/hooks";
 import { useCurrentRoute } from "retend/router";
 import { Icon } from "squire-ui";
 
@@ -51,18 +52,29 @@ function SidebarHeaderActions() {
 
 /** Desktop sidebar stays in the layout. On mobile the same contents open as a modal drawer. */
 export function Sidebar() {
-  const { sidebarIsOpen, sidebarWidth, sidebarResizing, isNarrow, prefersReducedMotion } =
-    useLayout();
+  const {
+    sidebarIsOpen,
+    sidebarWidth,
+    effectiveSidebarWidth,
+    sidebarResizing,
+    isNarrow,
+    prefersReducedMotion,
+  } = useLayout();
+  const { width: windowWidth } = useWindowSize();
   const route = useCurrentRoute();
   const dialog = Cell.source<HTMLDialogElement | null>(null);
   const panel = Cell.source<HTMLElement | null>(null);
+  const swiping = Cell.source(false);
+  const contentHidden = Cell.source(!sidebarIsOpen.peek());
+  const progress = Cell.source<string | undefined>(undefined);
+  const panelTransform = Cell.source<string | undefined>(undefined);
   const resize = useEdgeResize({
-    target: panel,
+    currentWidth: () => effectiveSidebarWidth.peek(),
     edge: "right",
     // Stop where the CSS cap would, so dragging never runs past what the window shows.
     limits: () => ({
       min: SIDEBAR_MIN_WIDTH_PX,
-      max: Math.min(SIDEBAR_MAX_WIDTH_PX, window.innerWidth * SIDEBAR_MAX_VIEWPORT_SHARE),
+      max: Math.min(SIDEBAR_MAX_WIDTH_PX, windowWidth.peek() * SIDEBAR_MAX_VIEWPORT_SHARE),
     }),
     onResize: (width) => sidebarWidth.set(width),
     resizing: sidebarResizing,
@@ -83,9 +95,14 @@ export function Sidebar() {
     return mountSidebar({
       element,
       panel: panel.get()!,
+      drawerWidth: effectiveSidebarWidth,
       sidebarIsOpen,
       isNarrow,
       prefersReducedMotion,
+      swiping,
+      contentHidden,
+      progress,
+      panelTransform,
       subscribeRoute: (listener) => route.listen(listener),
     });
   });
@@ -96,12 +113,15 @@ export function Sidebar() {
       id="squire-navigation"
       data-is-closed={sidebarIsClosed}
       data-resizing={sidebarResizing}
+      data-swiping={swiping}
+      data-sidebar-hidden={contentHidden}
       aria-label="Navigation"
       class={classes.sidebarContainer}
       onCancel={onCancel}
       onClick={onBackdropClick}
+      style={{ "--sidebar-progress": progress }}
     >
-      <aside ref={panel} class={classes.sidebar}>
+      <aside ref={panel} class={classes.sidebar} style={{ transform: panelTransform }}>
         <SidebarHeaderActions />
         <SidebarItems />
         {/* Pointer-only, like the side panel's handle; double-click restores the default. */}

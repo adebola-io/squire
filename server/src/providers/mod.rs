@@ -36,6 +36,9 @@ pub struct ProfileInfo {
     pub doc_url: String,
     /// Icon name in the shared set; empty falls back to a letter tile.
     pub icon: String,
+    /// Whether the user gives Squire a key for this profile. A provider the
+    /// user signs in to themselves takes none, and is set up in Settings.
+    pub takes_api_key: bool,
 }
 
 /// The last four characters of a key at least twelve long; otherwise empty,

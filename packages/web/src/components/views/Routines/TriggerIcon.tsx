@@ -1,9 +1,10 @@
-import { For } from "retend";
+import { Cell, For } from "retend";
 import { Icon } from "squire-ui";
 
 import { pluginIconUrl } from "@/platform/desktopClient";
 import type { TriggerSpec } from "@/platform/desktopEvents";
 import { LOCAL_DEVICE } from "@/platform/deviceScope";
+import { useColorScheme } from "@/scopes/ColorSchemeScope";
 
 import classes from "./Routines.module.css";
 
@@ -14,9 +15,11 @@ interface TriggerIconProps {
 /** A plugin event shows its plugin's mark; a schedule a clock; an app launch the power mark. */
 export function TriggerIcon(props: TriggerIconProps) {
   const { trigger } = props;
+  const colorScheme = useColorScheme();
 
   if (trigger.kind === "event") {
-    const src = pluginIconUrl(LOCAL_DEVICE, trigger.spec.pluginId);
+    const { pluginId } = trigger.spec;
+    const src = Cell.derived(() => pluginIconUrl(LOCAL_DEVICE, pluginId, colorScheme.get()));
     return <img src={src} alt="" class={classes.brandIcon} />;
   }
   const name = trigger.kind === "app_launch" ? "power" : "clock";

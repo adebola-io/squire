@@ -17,6 +17,8 @@ export interface ReplyPane {
   phase: Phase;
   text: string;
   messageId: string | null;
+  /** When the answer was written; null until the reply is done. */
+  createdAt: string | null;
   reveal: boolean;
 }
 
@@ -113,6 +115,7 @@ export function useReplyState(
         phase: "done",
         text,
         messageId: answer.id,
+        createdAt: answer.createdAt,
         reveal: sawWorking,
       };
     }
@@ -121,6 +124,7 @@ export function useReplyState(
       phase: currentPhase,
       text: "",
       messageId: null,
+      createdAt: null,
       reveal: false,
     };
   });

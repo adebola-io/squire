@@ -605,9 +605,9 @@ impl Drop for ViewerLease {
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/browser/active-conversations", get(active_conversations))
+        .route("/browser/tabs", get(shared_tabs))
         .route("/browser/:kind/:id/tabs", get(tabs))
         .route("/browser/:kind/:id/tabs/:tab/close", post(close_tab))
-        .route("/browser/:kind/:id/tabs/:tab/thumbnail", get(thumbnail))
         .route("/browser/:kind/:id/tabs/:tab/live", get(live_socket))
 }
 
@@ -677,6 +677,93 @@ async fn tabs(State(state): State<AppState>, Path((kind, id)): Path<(String, Str
     }
 }
 
+/// Who a scope is, for labelling its tabs: a conversation's title and current
+/// model, or a Connection thread's title and client. `None` when it is gone.
+fn scope_owner(state: &AppState, scope: &str) -> Option<Value> {
+    let (kind, id) = scope.split_once(':')?;
+    if !valid_scope_id(kind, id) {
+        return None;
+    }
+    match kind {
+        "conversation" => {
+            let conversation = crate::conversations::get(state, id).ok().flatten()?;
+            Some(json!({
+                "kind": kind,
+                "id": id,
+                "title": conversation.title,
+                "model": conversation.current_model,
+            }))
+        }
+        "thread" => {
+            let thread = crate::connections::thread_info(state, id).ok().flatten()?;
+            Some(json!({
+                "kind": kind,
+                "id": id,
+                "title": thread.title,
+                "client": thread.client,
+            }))
+        }
+        _ => None,
+    }
+}
+
+/// Resolves raw scope strings on each tab into validated owner descriptors,
+/// caching each distinct scope once and dropping tabs with no valid owners.
+fn resolve_shared_tabs(
+    tabs: Value,
+    mut resolve_owner: impl FnMut(&str) -> Option<Value>,
+) -> Vec<Value> {
+    let Value::Array(items) = tabs else {
+        return Vec::new();
+    };
+    let mut owners = HashMap::<String, Option<Value>>::new();
+    let mut out = Vec::with_capacity(items.len());
+    for mut tab in items {
+        let scopes = std::mem::take(&mut tab["scopes"]);
+        let list: Vec<Value> = scopes
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter_map(|scope| {
+                owners
+                    .entry(scope.to_owned())
+                    .or_insert_with(|| resolve_owner(scope))
+                    .clone()
+            })
+            .collect();
+        if list.is_empty() {
+            continue;
+        }
+        if let Some(object) = tab.as_object_mut() {
+            object.remove("scopes");
+            object.insert("owners".into(), Value::Array(list));
+        }
+        out.push(tab);
+    }
+    out
+}
+
+/// Every tab of the one shared browser, each with the conversations and threads
+/// that own it. Owners are validated here exactly as a scoped route would, so a
+/// tab is reachable afterwards only through one of the owners listed for it.
+async fn shared_tabs(State(state): State<AppState>) -> Response {
+    let Ok(mut value) = state
+        .browser
+        .viewer_request(json!({"action":"list", "all":true}))
+        .await
+    else {
+        return Json(json!({"tabs":[]})).into_response();
+    };
+    let tabs = std::mem::take(&mut value["tabs"]);
+    let resolved = tokio::task::spawn_blocking(move || {
+        resolve_shared_tabs(tabs, |scope| scope_owner(&state, scope))
+    })
+    .await
+    .unwrap_or_default();
+    Json(json!({"tabs": resolved})).into_response()
+}
+
 async fn close_tab(
     State(state): State<AppState>,
     Path((kind, id, tab)): Path<(String, String, String)>,
@@ -692,26 +779,6 @@ async fn close_tab(
         Ok(value) => Json(value).into_response(),
         Err(_) => unavailable(),
     }
-}
-
-async fn thumbnail(
-    State(state): State<AppState>,
-    Path((kind, id, tab)): Path<(String, String, String)>,
-) -> Response {
-    let Some(scope) = scope(&state, &kind, &id).await else {
-        return unavailable();
-    };
-    let Some(frame) = state.browser.viewer_thumbnail(&scope, &tab) else {
-        return unavailable();
-    };
-    (
-        [
-            (header::CONTENT_TYPE, frame.meta.codec.mime()),
-            (header::CACHE_CONTROL, "no-store"),
-        ],
-        frame.bytes.clone(),
-    )
-        .into_response()
 }
 
 fn unavailable() -> Response {
@@ -1636,5 +1703,46 @@ fn input_error_text(code: &str) -> &'static str {
         "input_order" => "Input arrived out of order.",
         "invalid_input" => "Unsupported browser input.",
         _ => "Action unavailable. The page or viewport may have changed.",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_shared_tabs_caches_owners_strips_scopes_and_drops_unowned() {
+        let mut lookups = HashMap::<String, usize>::new();
+        let raw = json!([
+            { "tab": "tab-1", "scopes": ["conversation:1", "thread:aaaaaaaaaaaa"], "working": true },
+            { "tab": "tab-2", "scopes": ["conversation:1", "conversation:999"], "working": false },
+            { "tab": "tab-3", "scopes": ["conversation:999"], "working": false },
+        ]);
+        let resolved = resolve_shared_tabs(raw, |scope| {
+            *lookups.entry(scope.to_owned()).or_default() += 1;
+            match scope {
+                "conversation:1" => {
+                    Some(json!({"kind": "conversation", "id": "1", "title": "Chat"}))
+                }
+                "thread:aaaaaaaaaaaa" => {
+                    Some(json!({"kind": "thread", "id": "aaaaaaaaaaaa", "title": "Thread"}))
+                }
+                _ => None,
+            }
+        });
+        assert_eq!(resolved.len(), 2);
+        assert_eq!(resolved[0]["tab"], "tab-1");
+        assert!(resolved[0].get("scopes").is_none());
+        assert_eq!(resolved[0]["owners"].as_array().map(Vec::len), Some(2));
+        assert_eq!(resolved[1]["tab"], "tab-2");
+        assert!(resolved[1].get("scopes").is_none());
+        assert_eq!(resolved[1]["owners"].as_array().map(Vec::len), Some(1));
+        assert_eq!(lookups.get("conversation:1"), Some(&1));
+        assert_eq!(lookups.get("conversation:999"), Some(&1));
+    }
+
+    #[test]
+    fn resolve_shared_tabs_handles_non_array_input() {
+        assert!(resolve_shared_tabs(Value::Null, |_| None).is_empty());
     }
 }

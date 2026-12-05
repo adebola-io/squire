@@ -4,6 +4,7 @@ import { Button, Field, Input, Loader } from "squire-ui";
 
 import type { DesktopMarketplaceEntry, DesktopMcpAuthorization } from "@/platform/desktopClient";
 import { openExternalUrl } from "@/platform/host";
+import { secretInputAttributes } from "@/utils/secretField";
 
 import type { SecretDraftStore } from "./PluginModalDrafts";
 
@@ -44,7 +45,7 @@ export function MarketplaceMcpSetup(props: SetupProps) {
             <Field id={fieldId}>
               <Field.Label>{secret.name}</Field.Label>
               <Input
-                type="password"
+                {...secretInputAttributes()}
                 value={value}
                 placeholder={secret.description}
                 onChange={(next) => value.set(next)}

@@ -1179,3 +1179,21 @@
   align-items: center;
   gap: var(--squire-space-1);
 }
+
+/* A sign-in command, exactly as it should be typed in a terminal. */
+.acpCommands {
+  display: flex;
+  flex-direction: column;
+  gap: var(--squire-space-2);
+}
+
+.acpCommand {
+  margin: 0;
+  padding: var(--squire-space-1) var(--squire-space-2);
+  border-radius: var(--squire-round-sm);
+  background: var(--fainter-stroke);
+  font: var(--log-font-smaller);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: all;
+}

@@ -358,19 +358,42 @@ async fn seen(
     })
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EditBody {
+    text: String,
+    /// The model the rerun uses, as picked in the composer. Omitted, the chat keeps its model.
+    #[serde(default)]
+    model_ref: Option<ModelRef>,
+    #[serde(default)]
+    native_options: Value,
+}
+
 async fn edit_message(
     State(state): State<AppState>,
     Path((id, mid)): Path<(String, String)>,
-    Json(body): Json<QueuedBody>,
+    Json(body): Json<EditBody>,
 ) -> Response {
-    respond(agent::edit_message(&state, &id, &mid, &body.text))
+    respond(agent::edit_message(
+        &state,
+        &id,
+        &mid,
+        &body.text,
+        body.model_ref,
+        body.native_options,
+    ))
 }
 
 async fn branch_message(
     State(state): State<AppState>,
     Path((id, mid)): Path<(String, String)>,
 ) -> Response {
-    respond(agent::branch_with_compaction(&state, &id, &mid))
+    let branched = match crate::acp::store::is_acp_conversation(&state.store, &id) {
+        Ok(true) => crate::acp::branch(&state, &id, &mid).await,
+        Ok(false) => agent::branch_with_compaction(&state, &id, &mid),
+        Err(error) => Err(error),
+    };
+    respond(branched)
 }
 
 #[derive(Deserialize)]

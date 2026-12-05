@@ -411,8 +411,15 @@ pub(super) fn editability(db: &Connection, id: &str, messages: &mut [StoredMessa
     }
     Ok(())
 }
-pub fn edit(state: &AppState, id: &str, mid: &str, text: &str) -> Result<StoredMessage> {
+pub fn edit(
+    state: &AppState,
+    id: &str,
+    mid: &str,
+    text: &str,
+    model: &ModelRef,
+) -> Result<StoredMessage> {
     let boot_id = state.boot_id.to_string();
+    let model = model.clone();
     store_write!(state, [id, mid, text], |db| {
         let c = get_conversation(db, id)?.ok_or(StoreError::NotFound)?;
         if c.execution_status == ExecutionStatus::Running {
@@ -433,9 +440,13 @@ pub fn edit(state: &AppState, id: &str, mid: &str, text: &str) -> Result<StoredM
             "DELETE FROM messages WHERE conversation_id=?1 AND seq>?2",
             params![id, m.seq],
         )?;
+        // The rerun may use another model than the first attempt; the message and the chat
+        // record the one it runs on.
+        let profile = profile_id(db, &model)?;
         db.execute(
-            "UPDATE messages SET text=?2,response_started_at=?3 WHERE id=?1",
-            params![mid, text, now()],
+            "UPDATE messages SET text=?2,response_started_at=?3,model_profile_id=?4,model_id=?5 \
+             WHERE id=?1",
+            params![mid, text, now(), profile, model.model_id],
         )?;
         db.execute(
             "UPDATE message_payloads SET parts_json=?2 WHERE message_id=?1",
@@ -450,12 +461,16 @@ pub fn edit(state: &AppState, id: &str, mid: &str, text: &str) -> Result<StoredM
             "ORDER BY seq DESC LIMIT 1), 0), ",
             "last_seen_seq = MIN(last_seen_seq, ?2), ",
             "exec_status = 'running', exec_error = NULL, boot_id=?4, ",
-            "exec_started_at = ?3, updated_at = ?3 ",
+            "exec_started_at = ?3, updated_at = ?3, ",
+            "model_profile_id = ?5, model_id = ?6 ",
             "WHERE id = ?1",
         );
         let seq = m.seq;
         let stamped = now();
-        db.execute(update_sql, params![id, seq, stamped, boot_id])?;
+        db.execute(
+            update_sql,
+            params![id, seq, stamped, boot_id, profile, model.model_id],
+        )?;
         refresh_preview(db, id)?;
         touch(db, id)?;
         get_message(db, mid)

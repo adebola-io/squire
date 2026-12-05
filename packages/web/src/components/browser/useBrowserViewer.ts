@@ -1,17 +1,19 @@
-import { Cell, onSetup } from "retend";
+import { Cell, onConnected, onSetup } from "retend";
 import { useDocumentVisibility, useResizeObserver } from "retend-utils/hooks";
 
 import {
   closeBrowserTab,
+  ownsTab,
+  tabOwner,
   type BrowserControl,
   type BrowserInputEvent,
   type BrowserScopeKind,
-  type BrowserTab,
   type InputOwner,
   type PointerButton,
+  type SharedBrowserTab,
 } from "@/platform/browserViewer";
 import type { DeviceId } from "@/platform/deviceScope";
-import { getDevicePixelRatio } from "@/platform/host";
+import { copyToClipboard, getDevicePixelRatio, isMacOS, measureElement } from "@/platform/host";
 import { useLayout } from "@/scopes/LayoutScope";
 
 import {
@@ -24,13 +26,16 @@ import {
 import classes from "./Browser.module.css";
 
 export interface BrowserViewerProps {
+  /** The conversation or thread the browser was opened from: its tabs come first, and a tab it
+   * shares with others is reached through it. */
   kind: BrowserScopeKind;
   id: string;
   /** The computer whose tab is being watched. */
   device: Cell<DeviceId>;
-  tabs: Cell<BrowserTab[]>;
+  /** Every tab of that computer's one browser. */
+  tabs: Cell<SharedBrowserTab[]>;
   error: Cell<string | null>;
-  onTabsChange: (tabs: BrowserTab[]) => void;
+  onTabsChange: (tabs: SharedBrowserTab[]) => void;
   onRefresh: () => Promise<void>;
   onClose: () => void;
   onViewportChange?: (size: Size) => void;
@@ -61,23 +66,10 @@ const FORWARDED_KEYS = new Set([
 ]);
 // Host-browser shortcuts we must not steal from Squire's window.
 const HOST_RESERVED_PRIMARY = new Set(["q", "w", "t", "n", "tab", "+", "-", "=", "0"]);
-interface UAData {
-  platform?: string;
-}
-interface UADataNavigator extends Navigator {
-  userAgentData?: UAData;
-}
 interface UnknownSize {
   width: unknown;
   height: unknown;
 }
-const IS_MAC_CLIENT =
-  typeof navigator !== "undefined" &&
-  /mac|iphone|ipad|ipod/i.test(
-    (navigator as UADataNavigator).userAgentData?.platform ??
-      navigator.platform ??
-      navigator.userAgent,
-  );
 const BUTTON_NAMES: PointerButton[] = ["left", "middle", "right", "back", "forward"];
 const CLEAR_CONTROL_TYPES = new Set(["back", "forward", "reload", "resize"]);
 const PRIMARY_SHORTCUTS: Record<string, Record<string, unknown>> = {
@@ -187,12 +179,17 @@ export function useBrowserViewer(props: BrowserViewerProps) {
   // One image surface; the worker session owns the canvas inside it.
   const surface = Cell.source<HTMLDivElement | null>(null);
   const keyboard = Cell.source<HTMLTextAreaElement | null>(null);
-  const selected = Cell.source(props.tabs.get()[0]?.tab ?? "");
+  const home = { kind: props.kind, id: props.id };
+  /** The first tab of the conversation or thread this was opened from, else any tab. */
+  const homeTab = (list: SharedBrowserTab[]) =>
+    (list.find((item) => ownsTab(item, home.kind, home.id)) ?? list[0])?.tab ?? "";
+  const selected = Cell.source(homeTab(props.tabs.get()));
   const state = Cell.source<TransportState>("connecting");
   // Avoid flashing a full-screen loading scrim during fast local tab changes.
   const connectionStatusVisible = Cell.source(false);
   const status = Cell.source<string | null>(null);
-  const overview = Cell.source(false);
+  /** Whether the Tabs popover is open. */
+  const tabList = Cell.source(false);
   const zoom = Cell.source(false);
   const actualSize = Cell.source(false);
   const exactDetail = Cell.source(false);
@@ -202,7 +199,9 @@ export function useBrowserViewer(props: BrowserViewerProps) {
   const reducedDetail = Cell.source(false);
   const activeControl = Cell.source<BrowserControl | null>(null);
   const pixelWidth = Cell.source(0);
-  const viewport = Cell.source<Size>(props.tabs.get()[0]?.viewport ?? PRESETS.laptop);
+  const viewport = Cell.source<Size>(
+    props.tabs.get().find((item) => item.tab === selected.get())?.viewport ?? PRESETS.laptop,
+  );
   // Tab metadata is available before any stream starts. Retain the latest
   // reported dimensions independently for each tab, including after resizing.
   const knownViewports = new Map(
@@ -220,6 +219,9 @@ export function useBrowserViewer(props: BrowserViewerProps) {
   let disposed = false;
   let touchY = 0;
   let touchX = 0;
+  /** The surface's top-left in window coordinates, measured ahead of input (see `refreshOrigin`). */
+  let surfaceOrigin: Point | null = null;
+  let originRequest = 0;
   let lastPointerType = "mouse";
   let dragging: PointerButton | null = null;
   let composing = false;
@@ -253,8 +255,10 @@ export function useBrowserViewer(props: BrowserViewerProps) {
     const fit = Math.min(1, width / size.width, height / size.height);
     return fit * (zoom.get() ? 1.8 : 1);
   });
-  const surfaceWidth = Cell.derived(() => `${viewport.get().width * viewScale.get()}px`);
-  const surfaceHeight = Cell.derived(() => `${viewport.get().height * viewScale.get()}px`);
+  const surfacePxWidth = Cell.derived(() => viewport.get().width * viewScale.get());
+  const surfacePxHeight = Cell.derived(() => viewport.get().height * viewScale.get());
+  const surfaceWidth = Cell.derived(() => `${surfacePxWidth.get()}px`);
+  const surfaceHeight = Cell.derived(() => `${surfacePxHeight.get()}px`);
   const canInput = Cell.derived(() => state.get() === "live" && hasFrame.get() && !paused.get());
   const cannotInput = Cell.derived(() => !canInput.get());
   const otherController = Cell.derived(() => inputOwner.get() === "other");
@@ -307,13 +311,11 @@ export function useBrowserViewer(props: BrowserViewerProps) {
       }
       status.set(null);
       if (typeof outcome.clipboardText === "string" && outcome.clipboardText.length > 0) {
-        if (navigator.clipboard?.writeText) {
-          void navigator.clipboard.writeText(outcome.clipboardText).catch(() => {
-            if (!disposed) {
-              status.set("Copied on the remote page; browser blocked local clipboard access.");
-            }
-          });
-        }
+        void copyToClipboard(outcome.clipboardText).then((ok) => {
+          if (!ok && !disposed) {
+            status.set("Copied on the remote page; browser blocked local clipboard access.");
+          }
+        });
       }
       if (isSize(outcome.viewport)) {
         knownViewports.set(selected.get(), outcome.viewport);
@@ -381,7 +383,9 @@ export function useBrowserViewer(props: BrowserViewerProps) {
     connectionStatusTimer = setTimeout(() => {
       if (!disposed && state.get() !== "live") connectionStatusVisible.set(true);
     }, 300);
-    session.connect(props.device.get(), props.kind, props.id, tabId, display(), exactDetail.get());
+    const entry = props.tabs.get().find((item) => item.tab === tabId);
+    const owner = entry ? tabOwner(entry, home) : home;
+    session.connect(props.device.get(), owner.kind, owner.id, tabId, display(), exactDetail.get());
   };
 
   const send = (input: Record<string, unknown>) => {
@@ -407,14 +411,14 @@ export function useBrowserViewer(props: BrowserViewerProps) {
 
   const changeTab = (id: string) => {
     if (selected.get() === id) {
-      overview.set(false);
+      tabList.set(false);
       return;
     }
     Cell.batch(() => {
       selected.set(id);
       zoom.set(false);
       actualSize.set(false);
-      overview.set(false);
+      tabList.set(false);
       status.set(null);
       activeControl.set(null);
     });
@@ -429,16 +433,15 @@ export function useBrowserViewer(props: BrowserViewerProps) {
     connect(id);
   };
 
-  /** css = (pointer - surfaceOrigin) / displayedScale; points outside the
-   * actual image rectangle are rejected unless clamped for a drag. */
-  const coordinate = (clientX: number, clientY: number, clamp = false): Point | null => {
-    const element = surface.get();
+  /** Map surface-local pixels into remote CSS coordinates; points outside the
+   * actual image rectangle are rejected unless clamped for a drag or scroll. */
+  const pointFromLocal = (localX: number, localY: number, clamp = false): Point | null => {
     const geometry = presented;
-    if (!element || !geometry) return null;
-    const r = element.getBoundingClientRect();
-    if (r.width < 1 || r.height < 1) return null;
-    let x = ((clientX - r.left) * geometry.cssWidth) / r.width;
-    let y = ((clientY - r.top) * geometry.cssHeight) / r.height;
+    const width = surfacePxWidth.peek();
+    const height = surfacePxHeight.peek();
+    if (!geometry || width < 1 || height < 1) return null;
+    let x = (localX * geometry.cssWidth) / width;
+    let y = (localY * geometry.cssHeight) / height;
     if (clamp) {
       x = Math.max(0, Math.min(geometry.cssWidth - 0.01, x));
       y = Math.max(0, Math.min(geometry.cssHeight - 0.01, y));
@@ -446,11 +449,30 @@ export function useBrowserViewer(props: BrowserViewerProps) {
     if (x < 0 || y < 0 || x >= geometry.cssWidth || y >= geometry.cssHeight) return null;
     return { x, y };
   };
+  /** Map window coordinates through the measured surface origin. */
+  const pointFromClient = (clientX: number, clientY: number, clamp = false): Point | null => {
+    const origin = surfaceOrigin;
+    if (origin === null) return null;
+    return pointFromLocal(clientX - origin.x, clientY - origin.y, clamp);
+  };
+  /**
+   * Re-measure the surface's origin whenever layout may have moved it (mount, stage resize or
+   * scroll, view scale, the pointer arriving), so input handlers never read layout. Measurement
+   * is asynchronous; a newer request supersedes an older one.
+   */
+  const refreshOrigin = () => {
+    const element = surface.peek();
+    if (element === null) return;
+    const request = ++originRequest;
+    void measureElement(element).then((rect) => {
+      if (request === originRequest && !disposed) surfaceOrigin = { x: rect.x, y: rect.y };
+    });
+  };
   const pointerDown = (event: PointerEvent) => {
     lastPointerType = event.pointerType;
     if (event.pointerType === "touch" || zoom.get() || !canInput.get()) return;
     const button = BUTTON_NAMES[event.button];
-    const point = coordinate(event.clientX, event.clientY);
+    const point = pointFromClient(event.clientX, event.clientY);
     if (!button || !point) return;
     event.preventDefault();
     (event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId);
@@ -482,7 +504,7 @@ export function useBrowserViewer(props: BrowserViewerProps) {
   );
   const pointerMove = (event: PointerEvent) => {
     if (event.pointerType === "touch" || !canInput.get()) return;
-    const point = coordinate(event.clientX, event.clientY, dragging !== null);
+    const point = pointFromClient(event.clientX, event.clientY, dragging !== null);
     if (!point) return;
     moveCoalescer.push({ ...point, buttons: event.buttons, modifiers: modifiers(event) });
   };
@@ -491,7 +513,7 @@ export function useBrowserViewer(props: BrowserViewerProps) {
     const button = dragging;
     dragging = null;
     moveCoalescer.flushNow();
-    const point = coordinate(event.clientX, event.clientY, true);
+    const point = pointFromClient(event.clientX, event.clientY, true);
     if (!point) return;
     send({
       type: "pointerUp",
@@ -508,7 +530,7 @@ export function useBrowserViewer(props: BrowserViewerProps) {
   // Touch taps use balanced click compatibility.
   const click = (event: MouseEvent) => {
     if (lastPointerType !== "touch") return;
-    const point = coordinate(event.clientX, event.clientY);
+    const point = pointFromClient(event.clientX, event.clientY);
     if (!point) return;
     send({ type: "click", ...point });
     if (!isCoarsePointer.peek()) keyboard.get()?.focus({ preventScroll: true });
@@ -518,7 +540,7 @@ export function useBrowserViewer(props: BrowserViewerProps) {
   const wheel = (event: WheelEvent) => {
     if (zoom.get() || actualSize.get() || !canInput.get()) return;
     if (activeControl.get() !== null) activeControl.set(null);
-    const point = coordinate(event.clientX, event.clientY, true);
+    const point = pointFromClient(event.clientX, event.clientY, true);
     if (!point) return;
     event.preventDefault();
     queueWheel(point, event.deltaX, event.deltaY);
@@ -543,7 +565,7 @@ export function useBrowserViewer(props: BrowserViewerProps) {
       dy = (touchY - y) * 1.7;
     touchX = x;
     touchY = y;
-    const coords = coordinate(x, y, true);
+    const coords = pointFromClient(x, y, true);
     if (!coords || !canInput.get()) return;
     event.preventDefault();
     queueWheel(coords, dx, dy);
@@ -580,7 +602,7 @@ export function useBrowserViewer(props: BrowserViewerProps) {
   };
   const isPrimaryShortcut = (event: KeyboardEvent) => {
     if (event.getModifierState("AltGraph")) return false;
-    return IS_MAC_CLIENT ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+    return isMacOS() ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
   };
   const forwardKeyEvent = (event: KeyboardEvent, fromField: boolean) => {
     if (
@@ -604,7 +626,7 @@ export function useBrowserViewer(props: BrowserViewerProps) {
         code: event.code || undefined,
         modifiers: mods,
         ...(withPrimary ? { primary: true } : {}),
-        mac: IS_MAC_CLIENT,
+        mac: isMacOS(),
       });
     };
 
@@ -636,7 +658,7 @@ export function useBrowserViewer(props: BrowserViewerProps) {
     if (hasNonShiftMod && isSingleChar) {
       // On macOS, Option+printable keys produce accented characters via the hidden textarea
       // (handled by `fieldInput`). Only intercept Ctrl/Meta combos here.
-      const isMacAltChar = IS_MAC_CLIENT && event.altKey && !event.ctrlKey && !event.metaKey;
+      const isMacAltChar = isMacOS() && event.altKey && !event.ctrlKey && !event.metaKey;
       if (!isMacAltChar) {
         dispatchKey(true);
         return;
@@ -731,9 +753,11 @@ export function useBrowserViewer(props: BrowserViewerProps) {
     status.set(null);
   };
   const closing = Cell.task(async (id: string) => {
-    await closeBrowserTab(props.device.get(), props.kind, props.id, id);
-    // Update the tab strip immediately; a subsequent refresh reconciles popups.
-    props.onTabsChange(props.tabs.get().filter((entry) => entry.tab !== id));
+    const entry = props.tabs.get().find((item) => item.tab === id);
+    const owner = entry ? tabOwner(entry, home) : home;
+    await closeBrowserTab(props.device.get(), owner.kind, owner.id, id);
+    // Update the tab list immediately; a subsequent refresh reconciles popups.
+    props.onTabsChange(props.tabs.get().filter((item) => item.tab !== id));
     await props.onRefresh();
   });
   const remove = (id: string) => closing.runWith(id);
@@ -764,14 +788,14 @@ export function useBrowserViewer(props: BrowserViewerProps) {
       if (item.tab === selected.get() && !hasFrame.get()) updateViewport(item.viewport);
     }
     if (latest.length && !ids.has(selected.get())) {
-      changeTab(latest[0].tab);
+      changeTab(homeTab(latest));
     } else if (!latest.length) {
       closeTransport();
       selected.set("");
       props.onClose();
     }
   });
-  overview.listen((open) => {
+  tabList.listen((open) => {
     if (open) activeControl.set(null);
   });
   zoom.listen(() => {
@@ -802,18 +826,23 @@ export function useBrowserViewer(props: BrowserViewerProps) {
         availableHeight.set(element.clientHeight);
       });
       scheduleViewportSync();
+      refreshOrigin();
     }
   });
+  onConnected(surface, refreshOrigin);
+  surfacePxWidth.listen(refreshOrigin);
+  surfacePxHeight.listen(refreshOrigin);
 
   return {
     stage,
     surface,
+    refreshOrigin,
     keyboard,
     selected,
     state,
     connectionStatusVisible,
     status,
-    overview,
+    tabList,
     zoom,
     exactDetail,
     hasFrame,

@@ -548,22 +548,9 @@ impl BrowserService {
     }
 
     /// Desktop presence is a projection of the same tab/scope registry that
-    /// authorizes cached thumbnails; never query Node for it again.
+    /// authorizes viewers; never query Node for it again.
     pub(crate) fn viewer_presence(&self) -> Value {
         browser_presence(&self.frames)
-    }
-
-    pub(crate) fn viewer_thumbnail(
-        &self,
-        scope: &str,
-        tab: &str,
-    ) -> Option<Arc<crate::browser_media::MediaFrame>> {
-        let channels = self.frames.lock().expect("browser frames");
-        let entry = channels.get(tab)?;
-        entry
-            .scopes
-            .contains(scope)
-            .then(|| entry.latest.borrow().clone())?
     }
 
     /// One provisioner for each asset: concurrent invocations subscribe to

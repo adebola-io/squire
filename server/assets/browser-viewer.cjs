@@ -1595,12 +1595,17 @@ class BrowserViewer {
       return {};
     }
     if (action === "list") {
+      // `all` lists every tab some conversation or thread owns, with its owners,
+      // for the one shared browser; Rust resolves and validates each owner.
+      const all = request.all === true;
       return {
         tabs: await Promise.all(
           this.tabs
             .list()
-            .filter((r) => r.scopes.has(scope))
+            .filter((r) => (all ? r.scopes.size > 0 : r.scopes.has(scope)))
             .map(async (r) => ({
+              ...(all ? { scopes: [...r.scopes] } : {}),
+              working: r.working === true,
               tab: r.tab,
               title: await r.page.title().catch(() => ""),
               url: r.page.url(),

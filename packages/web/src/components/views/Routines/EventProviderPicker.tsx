@@ -4,6 +4,7 @@ import { Button, FadeScroll, SearchInput } from "squire-ui";
 import { pluginIconUrl } from "@/platform/desktopClient";
 import type { EventSourceView } from "@/platform/desktopEvents";
 import type { DeviceId } from "@/platform/deviceScope";
+import { useColorScheme } from "@/scopes/ColorSchemeScope";
 
 import { SheetHeader } from "./RoutineParts";
 
@@ -31,14 +32,58 @@ function filterSources(list: EventSourceView[], rawQuery: string): EventSourceVi
   );
 }
 
+interface EventPluginRowProps {
+  device: DeviceId;
+  source: EventSourceView;
+  onSelect: (source: EventSourceView) => void;
+}
+
+/** One plugin in the picker: its icon for the current color scheme, name and events. */
+function EventPluginRow(props: EventPluginRowProps) {
+  const { device, source, onSelect } = props;
+  const colorScheme = useColorScheme();
+  const iconSrc = Cell.derived(() => pluginIconUrl(device, source.pluginId, colorScheme.get()));
+  const detail = source.enabled
+    ? source.events.map((ev) => ev.name).join(", ")
+    : "Plugin is disabled";
+  const handleSelect = () => onSelect(source);
+
+  return (
+    <li>
+      <Button
+        variant="ghost"
+        disabled={!source.enabled}
+        class={classes.pluginButton}
+        onClick={handleSelect}
+      >
+        <img src={iconSrc} alt="" class={classes.brandIcon} />
+        <span class={classes.choiceCopy}>
+          <span title={source.pluginName} class={classes.choiceName}>
+            {source.pluginName}
+          </span>
+          <span title={detail} class={classes.choiceDetail}>
+            {detail}
+          </span>
+        </span>
+      </Button>
+    </li>
+  );
+}
+
 /** "Add plugin event": the installed plugins that publish events, searchable. */
 export function EventProviderPicker(props: EventProviderPickerProps) {
   const { device, sources, loading, error, backLabel, onBack, onClose, onRetry, onSelect } = props;
   const query = Cell.source("");
   const filtered = Cell.derived(() => filterSources(sources.get(), query.get()));
-  const settled = Cell.derived(() => !loading.get() && error.get() === null);
-  const isEmpty = Cell.derived(() => settled.get() && filtered.get().length === 0);
-  const showList = Cell.derived(() => settled.get() && filtered.get().length > 0);
+  // Plugins already listed stay on screen while the list refreshes; the note shows only when
+  // there is nothing to show yet.
+  const hasSources = Cell.derived(() => sources.get().length > 0);
+  const firstLoad = Cell.derived(() => loading.get() && !hasSources.get());
+  const ready = Cell.derived(
+    () => (!loading.get() && error.get() === null) || (loading.get() && hasSources.get()),
+  );
+  const isEmpty = Cell.derived(() => ready.get() && filtered.get().length === 0);
+  const showList = Cell.derived(() => ready.get() && filtered.get().length > 0);
   const emptyText = Cell.derived(() =>
     sources.get().length === 0
       ? "No installed plugins publish events yet. Install an event-capable MCP or WASM plugin to trigger routines on events."
@@ -61,7 +106,7 @@ export function EventProviderPicker(props: EventProviderPickerProps) {
           class={classes.searchField}
         />
         <div class={classes.pickerBody}>
-          {If(loading, () => (
+          {If(firstLoad, () => (
             <p role="status" class={classes.pickerNote}>
               Checking installed plugins for events…
             </p>
@@ -78,36 +123,13 @@ export function EventProviderPicker(props: EventProviderPickerProps) {
             <p class={classes.pickerNote}>{emptyText}</p>
           ))}
           {If(showList, () => (
-            <FadeScroll class={classes.choiceScroll}>
+            <FadeScroll class={[classes.choiceScroll, classes.pluginScroll]}>
               <ul aria-label="Event plugins" class={classes.pluginList}>
                 {For(
                   filtered,
-                  (source) => {
-                    const detail = source.enabled
-                      ? source.events.map((ev) => ev.name).join(", ")
-                      : "Plugin is disabled";
-                    const handleSelect = () => onSelect(source);
-                    return (
-                      <li>
-                        <Button
-                          variant="ghost"
-                          disabled={!source.enabled}
-                          class={classes.pluginButton}
-                          onClick={handleSelect}
-                        >
-                          <img
-                            src={pluginIconUrl(device, source.pluginId)}
-                            alt=""
-                            class={classes.brandIcon}
-                          />
-                          <span class={classes.choiceCopy}>
-                            <span class={classes.choiceName}>{source.pluginName}</span>
-                            <span class={[classes.choiceDetail, classes.ellipsis]}>{detail}</span>
-                          </span>
-                        </Button>
-                      </li>
-                    );
-                  },
+                  (source) => (
+                    <EventPluginRow device={device} source={source} onSelect={onSelect} />
+                  ),
                   { key: "pluginId" },
                 )}
               </ul>

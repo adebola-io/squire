@@ -20,17 +20,9 @@ function outcomeTone(run: ConversationRun): "running" | "finished" | "failed" | 
   return run.outcome ?? "running";
 }
 
-function scrollToWakeMessage(wakeMessageId: string | null) {
-  if (!wakeMessageId) return;
-  const target = document.querySelector(`[data-message-id="${CSS.escape(wakeMessageId)}"]`);
-  if (target instanceof HTMLElement) {
-    target.scrollIntoView({ behavior: "smooth", block: "start" });
-  }
-}
-
 interface RoutineRunListProps {
   runs: Cell<ConversationRun[]>;
-  onSelect: () => void;
+  onSelect: (wakeMessageId: string | null) => void;
 }
 
 function RoutineRunList(props: RoutineRunListProps) {
@@ -41,8 +33,7 @@ function RoutineRunList(props: RoutineRunListProps) {
         runs,
         (run) => {
           const handleSelect = () => {
-            onSelect();
-            scrollToWakeMessage(run.wakeMessageId);
+            onSelect(run.wakeMessageId);
           };
           return (
             <li>
@@ -56,7 +47,7 @@ function RoutineRunList(props: RoutineRunListProps) {
                   <span title={run.whatFired} class={classes.routineRunFired}>
                     {run.whatFired}
                   </span>
-                  <time dateTime={run.startedAt} class={classes.routineRunTime}>
+                  <time {...{ datetime: run.startedAt }} class={classes.routineRunTime}>
                     {formatDateRelative(run.startedAt)}
                   </time>
                 </span>
@@ -75,7 +66,7 @@ function RoutineRunList(props: RoutineRunListProps) {
 
 /** An ongoing routine's runs, newest first; choosing one scrolls to its bubble. */
 export function RoutineRunsMenu() {
-  const { selected } = useChat();
+  const { selected, scrollToMessage } = useChat();
   const runsOpen = Cell.source(false);
   const runs = Cell.source<ConversationRun[]>([]);
   const runsError = Cell.source<string | null>(null);
@@ -97,6 +88,10 @@ export function RoutineRunsMenu() {
   const handleRunsOpenChange = (next: boolean) => {
     runsOpen.set(next);
     if (next) void loadRuns.runWith(null);
+  };
+  const handleSelectRun = (wakeMessageId: string | null) => {
+    runsOpen.set(false);
+    if (wakeMessageId) scrollToMessage(wakeMessageId);
   };
 
   return (
@@ -132,9 +127,7 @@ export function RoutineRunsMenu() {
                   false: () =>
                     If(hasNoRuns, {
                       true: () => <p class={classes.routineRunsEmpty}>No runs recorded yet.</p>,
-                      false: () => (
-                        <RoutineRunList runs={runs} onSelect={() => runsOpen.set(false)} />
-                      ),
+                      false: () => <RoutineRunList runs={runs} onSelect={handleSelectRun} />,
                     }),
                 }),
             })}

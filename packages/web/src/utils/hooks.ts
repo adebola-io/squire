@@ -126,9 +126,9 @@ interface ResizeLimits {
 }
 
 interface EdgeResizeOptions {
-  /** The element whose width follows the pointer. */
-  target: Cell<HTMLElement | null>;
-  /** The side of `target` the handle sits on; the opposite side stays put. */
+  /** Current width in pixels of the panel being resized, read when a drag starts. */
+  currentWidth: () => number;
+  /** The side of the panel the handle sits on; the opposite side stays put. */
   edge: "left" | "right";
   /** Width bounds in pixels, read when a drag starts. */
   limits: () => ResizeLimits;
@@ -140,15 +140,14 @@ interface EdgeResizeOptions {
 
 /** Pointer handlers for a drag handle that resizes a panel from one of its edges. */
 export function useEdgeResize(options: EdgeResizeOptions) {
-  const { target, edge, limits, onResize, resizing } = options;
-  let anchor = 0;
+  const { currentWidth, edge, limits, onResize, resizing } = options;
+  let startX = 0;
+  let startWidth = 0;
   let bounds: ResizeLimits = { min: 0, max: 0 };
 
   const onPointerDown = (event: PointerEvent) => {
-    const element = target.get();
-    if (element === null) return;
-    const rect = element.getBoundingClientRect();
-    anchor = edge === "right" ? rect.left : rect.right;
+    startX = event.clientX;
+    startWidth = currentWidth();
     bounds = limits();
     (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
     resizing.set(true);
@@ -156,7 +155,8 @@ export function useEdgeResize(options: EdgeResizeOptions) {
 
   const onPointerMove = (event: PointerEvent) => {
     if (!resizing.peek()) return;
-    const width = edge === "right" ? event.clientX - anchor : anchor - event.clientX;
+    const dx = event.clientX - startX;
+    const width = edge === "right" ? startWidth + dx : startWidth - dx;
     onResize(Math.round(Math.min(Math.max(width, bounds.min), bounds.max)));
   };
 

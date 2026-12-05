@@ -2,7 +2,6 @@ import { Textarea } from "squire-ui";
 
 import { BrowserFooter } from "./BrowserFooter";
 import { BrowserStage } from "./BrowserStage";
-import { BrowserTabs } from "./BrowserTabs";
 import { BrowserToolbar } from "./BrowserToolbar";
 import { BrowserViewportNotice } from "./BrowserViewportNotice";
 import { useBrowserViewer, type BrowserViewerProps } from "./useBrowserViewer";
@@ -10,35 +9,16 @@ import { useBrowserViewer, type BrowserViewerProps } from "./useBrowserViewer";
 import classes from "./Browser.module.css";
 
 export function BrowserViewer(props: BrowserViewerProps) {
-  const { kind, id, device, tabs, onClose, error } = props;
+  const { kind, id, tabs, onClose, error } = props;
   const view = useBrowserViewer(props);
-  const {
-    selected,
-    overview,
-    keyboard,
-    fieldInput,
-    fieldKeyDown,
-    fieldCompositionStart,
-    fieldCompositionEnd,
-    paste,
-    changeTab,
-    remove,
-  } = view;
+  const { keyboard, fieldInput, fieldKeyDown, fieldCompositionStart, fieldCompositionEnd, paste } =
+    view;
 
   return (
     <div class={classes.viewer}>
-      <BrowserTabs
-        tabs={tabs}
-        selected={selected}
-        overview={overview}
-        onSelect={changeTab}
-        onRemove={remove}
-        onOverview={() => overview.set(!overview.get())}
-        onClose={onClose}
-      />
-      <BrowserToolbar view={view} />
+      <BrowserToolbar view={view} kind={kind} id={id} tabs={tabs} onClose={onClose} />
       <BrowserViewportNotice view={view} />
-      <BrowserStage view={view} kind={kind} id={id} device={device} tabs={tabs} onClose={onClose} />
+      <BrowserStage view={view} onClose={onClose} />
       <BrowserFooter view={view} error={error} />
       <Textarea
         ref={keyboard}

@@ -1,9 +1,11 @@
 import { Cell, For, If, Switch } from "retend";
 import { Button, FadeScroll, Icon, isIconName } from "squire-ui";
 
+import { AppLink } from "@/components/ui/AppLink";
 import { ChatGPTConnection } from "@/components/views/Settings/ChatGPTConnection";
 import { ProfileForm } from "@/components/views/Settings/ProfileForm";
 import { initialLetter } from "@/components/views/Settings/ProviderMark";
+import { providerPath } from "@/components/views/Settings/settingsDevice";
 import { SettingsProvider } from "@/components/views/Settings/SettingsScope";
 import type { DesktopProviderProfile } from "@/platform/desktopClient";
 import { LOCAL_DEVICE, type DeviceId } from "@/platform/deviceScope";
@@ -46,7 +48,9 @@ function useProviderSteps(next: () => void) {
     const current = selected.get();
     if (current === null) return "list";
     if (current.type === "custom") return "custom";
-    return current.profile.kind === "chatgpt" ? "chatgpt" : "key";
+    if (current.profile.kind === "chatgpt") return "chatgpt";
+    // A provider the user signs in to themselves has no key to paste here.
+    return current.profile.takesApiKey ? "key" : "settings";
   });
   const chosen = () => {
     const current = selected.get();
@@ -133,6 +137,39 @@ function useProviderSteps(next: () => void) {
             </span>
           </div>
           <KeyForm profile={profile} done={back} />
+        </>
+      );
+    },
+    settings: () => {
+      const profile = chosen();
+      if (profile === null) return null;
+      const mark = isIconName(profile.icon) ? (
+        <Icon name={profile.icon} />
+      ) : (
+        initialLetter(profile.displayName)
+      );
+      return (
+        <>
+          {backLink()}
+          <h1>{profile.displayName}</h1>
+          <p>{profile.displayName} signs in with your own account, so it is set up in Settings.</p>
+          <div class={classes.selectedProvider}>
+            <span aria-hidden="true" class={classes.customMark}>
+              {mark}
+            </span>
+            <span class={classes.rowText}>
+              <strong>{profile.displayName}</strong>
+              <span>Account connection</span>
+            </span>
+          </div>
+          <AppLink href={providerPath(profile.id, LOCAL_DEVICE)} class={classes.docLink}>
+            Open Settings
+          </AppLink>
+          <div class={classes.actions}>
+            <Button variant="outline" onClick={next}>
+              Continue
+            </Button>
+          </div>
         </>
       );
     },

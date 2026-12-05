@@ -168,6 +168,17 @@ async fn handle_rpc(
     Json(response).into_response()
 }
 
+/// Claude Code saves a tool result over 50,000 characters to a file and shows
+/// the agent a preview. Claude's built-in tools are off here, so it could not
+/// open that file: each tool raises the threshold through this documented
+/// annotation, in line with `MAX_MCP_OUTPUT_TOKENS` in the Claude launch.
+/// Agents that don't know the key ignore it.
+const MAX_RESULT_SIZE_CHARS: u32 = 200_000;
+
+fn tool_meta() -> Value {
+    json!({ "anthropic/maxResultSizeChars": MAX_RESULT_SIZE_CHARS })
+}
+
 fn tool_schemas() -> Vec<Value> {
     let native = AGENT_NATIVE_TOOLS.iter().map(|name| {
         let def = tools::definition(name).expect("every agent-native tool is defined");
@@ -175,6 +186,7 @@ fn tool_schemas() -> Vec<Value> {
             "name": def.name,
             "description": def.description(),
             "inputSchema": Value::Object(def.agent_schema()),
+            "_meta": tool_meta(),
         })
     });
     std::iter::once(json!({
@@ -186,7 +198,8 @@ fn tool_schemas() -> Vec<Value> {
                 "task": { "type": "string", "description": "Optional summary of the current task, used to rank Plugin Actions." }
             },
             "required": []
-        }
+        },
+        "_meta": tool_meta()
     }))
     .chain(native)
     .collect()
@@ -216,9 +229,20 @@ async fn call_tool(state: &AppState, route: &McpRoute, params: &Value) -> Value 
     if turn.cancel.is_cancelled() {
         return mcp_text("The user stopped this turn.", true);
     }
-    match run_tool(state, &route.conversation_id, &turn, name, args).await {
-        Ok(result) => result,
-        Err(error) => mcp_text(&format!("{error:#}"), true),
+    // Agents drop the HTTP request when the user stops the turn (Antigravity
+    // does within a second), which would drop this handler mid-call. Running
+    // the call in its own task lets a started call finish and be recorded,
+    // as native calls are.
+    let task = tokio::spawn({
+        let state = state.clone();
+        let conversation_id = route.conversation_id.clone();
+        let name = name.to_string();
+        async move { run_tool(&state, &conversation_id, &turn, &name, args).await }
+    });
+    match task.await {
+        Ok(Ok(result)) => result,
+        Ok(Err(error)) => mcp_text(&format!("{error:#}"), true),
+        Err(error) => mcp_text(&format!("The tool call failed: {error}"), true),
     }
 }
 
@@ -288,10 +312,62 @@ async fn run_tool(
     let prepared = recorder.finish(state, produced, started.elapsed().as_millis() as i64)?;
     events::conversation_updated(state, conversation_id);
     let is_error = crate::connections::result_error(&prepared.result).is_some();
-    Ok(mcp_text(
-        &agent_tools::render_for_model(&prepared.result),
-        is_error,
-    ))
+    let mut text = agent_tools::render_for_model(&prepared.result);
+    // Name each stored attachment with a read-only path, as native replay
+    // does, so the agent can pass a result image or file to another tool.
+    // A promoted call's notice has no stored attachments, hence no hash.
+    for (index, attachment) in prepared.attachments.iter().enumerate() {
+        let Some(hash) = prepared.result["attachments"][index]["hash"].as_str() else {
+            continue;
+        };
+        let bytes = attachment.data.len();
+        let path_note = state.store.blobs.materialized_path_note(
+            hash,
+            &attachment.name,
+            &attachment.mime,
+            bytes as u64,
+        );
+        text.push_str(&attachment_note(
+            &attachment.name,
+            &attachment.mime,
+            bytes,
+            hash,
+            &path_note,
+        ));
+    }
+    let mut result = mcp_text(&text, is_error);
+    result["content"]
+        .as_array_mut()
+        .expect("mcp_text builds a content array")
+        .extend(image_blocks(&prepared.attachments));
+    Ok(result)
+}
+
+/// The line native replay adds for each result attachment
+/// (`conversations::load_context_in`), in the same words.
+fn attachment_note(name: &str, mime: &str, bytes: usize, hash: &str, path_note: &str) -> String {
+    format!("\n[result attachment: {name}, {mime}, {bytes} bytes, id {hash}{path_note}]")
+}
+
+/// MCP image blocks for a result's images, so the agent sees what a tool
+/// such as `vision.view_image` returned rather than only its description.
+/// Truncated images are left out, as in native replay: an agent's provider
+/// would reject the whole request.
+fn image_blocks(attachments: &[crate::connections::PreparedAttachment]) -> Vec<Value> {
+    attachments
+        .iter()
+        .filter(|a| {
+            conversations::is_inline_image(&a.mime)
+                && conversations::valid_inline_image(&a.mime, &a.data)
+        })
+        .map(|a| {
+            json!({
+                "type": "image",
+                "data": base64::engine::general_purpose::STANDARD.encode(&a.data),
+                "mimeType": a.mime,
+            })
+        })
+        .collect()
 }
 
 /// Message parts for output the agent produced: its reasoning, then its text.
@@ -322,4 +398,46 @@ fn rpc_result(id: Value, result: Value) -> Value {
 
 fn rpc_error(id: Value, code: i32, message: String) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::connections::PreparedAttachment;
+
+    fn attachment(mime: &str, data: &[u8]) -> PreparedAttachment {
+        PreparedAttachment {
+            name: "shot".into(),
+            mime: mime.into(),
+            data: data.to_vec(),
+            width: None,
+            height: None,
+        }
+    }
+
+    #[test]
+    fn attachment_note_matches_native_replay() {
+        assert_eq!(
+            attachment_note("shot.png", "image/png", 42, "abc", ", read-only path /tmp/shot.png"),
+            "\n[result attachment: shot.png, image/png, 42 bytes, id abc, read-only path /tmp/shot.png]"
+        );
+    }
+
+    #[test]
+    fn result_images_become_image_blocks() {
+        let png = b"\x89PNG\r\n\x1a\n....\0\0\0\0IEND\xaeB`\x82";
+        let blocks = image_blocks(&[
+            attachment("image/png", png),
+            // Truncated: no IEND marker.
+            attachment("image/png", b"\x89PNG\r\n\x1a\n...."),
+            attachment("application/pdf", b"%PDF-1.7"),
+        ]);
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0]["type"], "image");
+        assert_eq!(blocks[0]["mimeType"], "image/png");
+        assert_eq!(
+            blocks[0]["data"],
+            base64::engine::general_purpose::STANDARD.encode(png)
+        );
+    }
 }

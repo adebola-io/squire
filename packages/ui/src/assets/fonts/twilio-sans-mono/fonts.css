@@ -1,0 +1,17 @@
+/* Twilio Sans Mono, self-hosted from the Twilio release; SIL Open Font License 1.1. */
+
+@font-face {
+  font-family: "Twilio Sans Mono";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url(./twilio-sans-mono-regular.woff2) format("woff2");
+}
+
+@font-face {
+  font-family: "Twilio Sans Mono";
+  font-style: italic;
+  font-weight: 400;
+  font-display: swap;
+  src: url(./twilio-sans-mono-regular-italic.woff2) format("woff2");
+}

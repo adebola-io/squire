@@ -22,6 +22,7 @@ interface SelectRowProps {
   row: SelectRow;
   selectedIndex: number;
   highlighted: Cell<number>;
+  onOptionElement: (index: number, element: HTMLElement | null) => void;
   onHighlight: (index: number) => void;
   onSelect: (index: number) => void;
 }
@@ -55,8 +56,8 @@ function findInitialIndex(control: BrowserControl, options: BrowserSelectOption[
   return options.findIndex((o) => !o.disabled);
 }
 
-function scrollOptionIntoView(container: HTMLDivElement | null, index: number) {
-  container?.querySelector(`[data-option-index="${index}"]`)?.scrollIntoView({
+function scrollOptionIntoView(optionElements: Map<number, HTMLElement>, index: number) {
+  optionElements.get(index)?.scrollIntoView({
     block: "nearest",
   });
 }
@@ -64,7 +65,7 @@ function scrollOptionIntoView(container: HTMLDivElement | null, index: number) {
 function createSelectKeyHandler(
   options: BrowserSelectOption[],
   highlighted: SourceCell<number>,
-  listRef: SourceCell<HTMLDivElement | null>,
+  optionElements: Map<number, HTMLElement>,
   onSelect: (index: number) => void,
   onDismiss: () => void,
 ) {
@@ -73,7 +74,7 @@ function createSelectKeyHandler(
 
   const focusOption = (idx: number) => {
     highlighted.set(idx);
-    scrollOptionIntoView(listRef.get(), idx);
+    scrollOptionIntoView(optionElements, idx);
   };
 
   const move = (delta: 1 | -1) => {
@@ -137,7 +138,8 @@ function createSelectKeyHandler(
 }
 
 function SelectRowItem(props: SelectRowProps) {
-  const { row, selectedIndex, highlighted, onHighlight, onSelect } = props;
+  const { row, selectedIndex, highlighted, onOptionElement, onHighlight, onSelect } = props;
+  const optionRef = Cell.source<HTMLButtonElement | null>(null);
   const opt = row.option;
   const optionIndex = opt?.index ?? -1;
   const isSelected = optionIndex >= 0 && optionIndex === selectedIndex;
@@ -156,15 +158,18 @@ function SelectRowItem(props: SelectRowProps) {
     if (!opt.disabled) onSelect(opt.index);
   };
 
+  optionRef.listen((element) => onOptionElement(opt.index, element));
+  onSetup(() => () => onOptionElement(opt.index, null));
+
   return (
     <button
+      ref={optionRef}
       type="button"
       role="option"
       disabled={opt.disabled}
       aria-selected={isSelected}
       data-selected={selectedAttr}
       data-highlighted={isHighlighted}
-      data-option-index={opt.index}
       class={classes.controlOption}
       onPointerEnter={handlePointerEnter}
       onClick={handleClick}
@@ -189,7 +194,12 @@ export function BrowserSelectControl(props: SelectControlProps) {
   const initialIndex = findInitialIndex(control, options);
   const highlighted = Cell.source(initialIndex);
   const listRef = Cell.source<HTMLDivElement | null>(null);
-  const keyNav = createSelectKeyHandler(options, highlighted, listRef, onSelect, onDismiss);
+  const optionElements = new Map<number, HTMLElement>();
+  const registerOption = (index: number, element: HTMLElement | null) => {
+    if (element === null) optionElements.delete(index);
+    else optionElements.set(index, element);
+  };
+  const keyNav = createSelectKeyHandler(options, highlighted, optionElements, onSelect, onDismiss);
 
   const handleBackdropDown = (event: PointerEvent) => {
     event.preventDefault();
@@ -205,7 +215,7 @@ export function BrowserSelectControl(props: SelectControlProps) {
       const el = listRef.get();
       if (!el) return;
       el.focus({ preventScroll: true });
-      if (initialIndex >= 0) scrollOptionIntoView(el, initialIndex);
+      if (initialIndex >= 0) scrollOptionIntoView(optionElements, initialIndex);
     });
     return () => keyNav.dispose();
   });
@@ -242,6 +252,7 @@ export function BrowserSelectControl(props: SelectControlProps) {
                 row={row}
                 selectedIndex={selectedIndex}
                 highlighted={highlighted}
+                onOptionElement={registerOption}
                 onHighlight={(index) => highlighted.set(index)}
                 onSelect={onSelect}
               />

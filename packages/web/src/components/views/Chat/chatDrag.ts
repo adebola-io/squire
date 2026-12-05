@@ -1,16 +1,20 @@
 import { Cell } from "retend";
-import { useWindowEventListener } from "retend-utils/hooks";
+import { useWindowEventListener, useWindowSize } from "retend-utils/hooks";
 
 import { pinConversation } from "@/platform/desktopClient";
 import type { DesktopConversation } from "@/platform/desktopEvents";
 import { refKey, type ConversationRef } from "@/platform/deviceScope";
 import type { ConversationRow } from "@/scopes/conversationSync";
+import { useLayout } from "@/scopes/LayoutScope";
 import { MAX_SPLIT_PANES, type SplitGroup } from "@/scopes/splitChatStore";
 
 import { plainPreview } from "./chatModel";
 
 const DRAG_THRESHOLD_PX = 6;
-const RETURN_FALLBACK_MS = 420;
+/** Approximate vertical extent of the pinned section heading and each pinned row for visibility. */
+const PINNED_HEADING_HEIGHT_PX = 28;
+const PINNED_ROW_HEIGHT_PX = 54;
+const PINNED_VISIBLE_SLACK_PX = 24;
 
 export type DraggedItem =
   | {
@@ -34,9 +38,10 @@ export interface FloatingDrag {
   title: string;
   preview: string;
   selected: boolean;
-  x: number;
-  y: number;
-  width: number;
+  /** How far the pointer has moved since the press. CSS anchors the preview to the dragged row
+   * and translates it by this; a cancelled drag eases it back to zero. */
+  dx: number;
+  dy: number;
   returning: boolean;
 }
 
@@ -50,7 +55,6 @@ type PendingPress =
       kind: "conversation";
       pointerId: number;
       row: ConversationRow;
-      element: HTMLElement;
       selected: boolean;
       startX: number;
       startY: number;
@@ -61,7 +65,6 @@ type PendingPress =
       group: SplitGroup;
       title: string;
       subtitle: string;
-      element: HTMLElement;
       selected: boolean;
       startX: number;
       startY: number;
@@ -69,10 +72,8 @@ type PendingPress =
 
 interface ActiveDrag {
   pointerId: number;
-  element: HTMLElement;
-  grabX: number;
-  grabY: number;
-  width: number;
+  startX: number;
+  startY: number;
 }
 
 interface PinInput {
@@ -80,8 +81,14 @@ interface PinInput {
   pinned: boolean;
 }
 
+/** A pin or unpin sent but not yet confirmed: the sidebar shows the row there meanwhile. */
+export interface PendingPin {
+  key: string;
+  pinnedAt: string | null;
+}
+
 export interface ChatDragOptions {
-  hasPinnedGroup: Cell<boolean>;
+  pinnedCount: Cell<number>;
   /** Currently open single conversation, or null on New Chat / split route. */
   routeSelected: Cell<ConversationRef | null>;
   /** Currently open split group, or null when not on a split route. */
@@ -93,25 +100,6 @@ export interface ChatDragOptions {
 
 export type ChatDragController = ReturnType<typeof useChatDrag>;
 
-function pointInRect(x: number, y: number, rect: DOMRect | undefined) {
-  return (
-    rect !== undefined && x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom
-  );
-}
-
-function isPinnedGroupVisible(scrollEl: HTMLElement | null, pinnedEl: HTMLElement | null) {
-  if (scrollEl === null || pinnedEl === null) return false;
-  const scrollRect = scrollEl.getBoundingClientRect();
-  const pinnedRect = pinnedEl.getBoundingClientRect();
-  return pinnedRect.bottom > scrollRect.top + 24 && pinnedRect.top < scrollRect.bottom;
-}
-
-function prefersReducedMotion() {
-  return (
-    typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches
-  );
-}
-
 function splitRowKey(splitId: string) {
   return `split:${splitId}`;
 }
@@ -120,72 +108,86 @@ function splitRowKey(splitId: string) {
  * or drag a chat into the workspace to open it or snap it into a split. */
 export function useChatDrag(options: ChatDragOptions) {
   const {
-    hasPinnedGroup,
+    pinnedCount,
     routeSelected,
     activeSplit,
     conversationUpdated,
     setSplitPinned,
     onSnapDrop,
   } = options;
+  const { sidebarIsOpen, effectiveSidebarWidth, dockedSidebarWidth, prefersReducedMotion } =
+    useLayout();
+  const { width: windowWidth, height: windowHeight } = useWindowSize();
+
+  const hasPinnedGroup = Cell.derived(() => pinnedCount.get() > 0);
 
   const dragging = Cell.source<DraggedItem | null>(null);
   const hiddenKey = Cell.source<string | null>(null);
   const floating = Cell.source<FloatingDrag | null>(null);
   const overZone = Cell.source<DropZone | null>(null);
   const snapTarget = Cell.source<SnapTarget | null>(null);
-  const isOverWorkspace = Cell.source(false);
   const pinnedVisible = Cell.source(false);
-
-  const sidebarRef = Cell.source<HTMLElement | null>(null);
-  const workspaceRef = Cell.source<HTMLElement | null>(null);
-  const scrollRef = Cell.source<HTMLElement | null>(null);
-  const pinnedRef = Cell.source<HTMLElement | null>(null);
-  const pinBannerRef = Cell.source<HTMLElement | null>(null);
-  const unpinBannerRef = Cell.source<HTMLElement | null>(null);
 
   let pending: PendingPress | null = null;
   let active: ActiveDrag | null = null;
+  let historyScrollTop = 0;
+  let pointerOverHistoryScroll = false;
+  let pointerOverPinnedGroup = false;
+  let pointerOverDropBanner = false;
+  let lastPointerX = 0;
+  let lastPointerY = 0;
+  /** Mounted chat workspaces; drops into the main area only count while one is on screen. */
+  let workspaceMounts = 0;
+  /** Swallow the click that follows releasing a drag; the next press clears it if none came. */
   let suppressClick = false;
-  let suppressTimer: ReturnType<typeof setTimeout> | undefined;
-  let returnTimer: ReturnType<typeof setTimeout> | undefined;
-  let returnFrame: number | undefined;
 
+  const pendingPin = Cell.source<PendingPin | null>(null);
+  // The row moves as soon as it is dropped (`pendingPin`), so it never shows in its old place
+  // while the request is in flight. The confirmed conversation replaces it in the same update; a
+  // failure drops it, putting the row back.
   const pinTask = Cell.task(async ({ ref, pinned }: PinInput) => {
-    const updated = await pinConversation(ref.device, ref.id, pinned);
-    conversationUpdated(ref, updated);
+    try {
+      const updated = await pinConversation(ref.device, ref.id, pinned);
+      Cell.batch(() => {
+        conversationUpdated(ref, updated);
+        pendingPin.set(null);
+      });
+    } catch (error) {
+      pendingPin.set(null);
+      throw error;
+    }
   });
 
-  const draggingUnpinned = Cell.derived(
-    () => dragging.get()?.pinned === false && !isOverWorkspace.get(),
+  // Drop targets stay up for the whole drag, wherever the pointer is, so the sidebar does not
+  // shift as the pointer crosses into the workspace and back. One banner serves both directions:
+  // "Drop here to pin" for an unpinned chat, "Drop here to unpin" for a pinned one.
+  const draggingUnpinned = Cell.derived(() => dragging.get()?.pinned === false);
+  const dropBannerUnpins = Cell.derived(() => dragging.get()?.pinned === true);
+  const showDropBanner = Cell.derived(
+    () =>
+      dropBannerUnpins.get() ||
+      (draggingUnpinned.get() && (!hasPinnedGroup.get() || !pinnedVisible.get())),
   );
-  const draggingPinned = Cell.derived(
-    () => dragging.get()?.pinned === true && !isOverWorkspace.get(),
-  );
-  const showPinBanner = Cell.derived(
-    () => draggingUnpinned.get() && (!hasPinnedGroup.get() || !pinnedVisible.get()),
+  const isOverDropBanner = Cell.derived(
+    () => overZone.get() === (dropBannerUnpins.get() ? "unpin" : "pin"),
   );
   const showPinnedGroupTarget = Cell.derived(
     () => draggingUnpinned.get() && hasPinnedGroup.get() && pinnedVisible.get(),
   );
-  const showUnpinBanner = draggingPinned;
   const isOverPin = Cell.derived(() => overZone.get() === "pin");
-  const isOverUnpin = Cell.derived(() => overZone.get() === "unpin");
   const isDraggingAny = Cell.derived(() => dragging.get() !== null);
   const pinError = Cell.derived(() => pinTask.error.get()?.message ?? null);
 
-  const clearReturnTimers = () => {
-    if (returnFrame !== undefined) {
-      cancelAnimationFrame(returnFrame);
-      returnFrame = undefined;
-    }
-    if (returnTimer !== undefined) {
-      clearTimeout(returnTimer);
-      returnTimer = undefined;
-    }
+  const clearBannerHover = () => {
+    pointerOverDropBanner = false;
   };
 
+  hasPinnedGroup.listen((has) => {
+    if (!has) pointerOverPinnedGroup = false;
+  });
+
+  /** Called when the preview's return transition ends or is interrupted. */
   const finishReturn = () => {
-    clearReturnTimers();
     if (dragging.peek() !== null) return;
     Cell.batch(() => {
       floating.set(null);
@@ -193,36 +195,32 @@ export function useChatDrag(options: ChatDragOptions) {
     });
   };
 
-  const suppressNextClick = () => {
-    suppressClick = true;
-    clearTimeout(suppressTimer);
-    suppressTimer = setTimeout(() => {
-      suppressClick = false;
-    }, 0);
+  const isPinnedSectionInView = () => {
+    const count = pinnedCount.peek();
+    if (count <= 0) return false;
+    const pinnedHeight = PINNED_HEADING_HEIGHT_PX + count * PINNED_ROW_HEIGHT_PX;
+    return historyScrollTop < pinnedHeight - PINNED_VISIBLE_SLACK_PX;
   };
 
-  const hitTestPinZone = (x: number, y: number, current: DraggedItem): DropZone | null => {
+  const resolvePinZone = (current: DraggedItem): DropZone | null => {
     if (!current.pinned) {
       if (!hasPinnedGroup.peek() || !pinnedVisible.peek()) {
-        return pointInRect(x, y, pinBannerRef.peek()?.getBoundingClientRect()) ? "pin" : null;
+        return pointerOverDropBanner ? "pin" : null;
       }
-      return pointInRect(x, y, pinnedRef.peek()?.getBoundingClientRect()) ? "pin" : null;
+      return pointerOverPinnedGroup ? "pin" : null;
     }
-    if (pointInRect(x, y, unpinBannerRef.peek()?.getBoundingClientRect())) {
-      return "unpin";
-    }
-    const scrollRect = scrollRef.peek()?.getBoundingClientRect();
-    const pinnedRect = pinnedRef.peek()?.getBoundingClientRect();
-    if (pointInRect(x, y, scrollRect) && pinnedRect !== undefined && y > pinnedRect.bottom) {
-      return "unpin";
-    }
+    if (pointerOverDropBanner) return "unpin";
+    if (pointerOverHistoryScroll && !pointerOverPinnedGroup) return "unpin";
     return null;
   };
 
-  const hitTestSnap = (x: number, y: number, current: DraggedItem): SnapTarget | null => {
+  const hitTestSnap = (
+    x: number,
+    workspaceLeft: number,
+    workspaceW: number,
+    current: DraggedItem,
+  ): SnapTarget | null => {
     if (current.kind !== "conversation") return null;
-    const workspaceRect = workspaceRef.peek()?.getBoundingClientRect();
-    if (!pointInRect(x, y, workspaceRect) || workspaceRect === undefined) return null;
 
     const split = activeSplit.peek();
     const draggedKey = refKey(current.ref);
@@ -230,7 +228,7 @@ export function useChatDrag(options: ChatDragOptions) {
     if (split !== null) {
       if (split.refs.length >= MAX_SPLIT_PANES) return null;
       if (split.refs.some((existing) => refKey(existing) === draggedKey)) return null;
-      const ratio = workspaceRect.width > 0 ? (x - workspaceRect.left) / workspaceRect.width : 0.5;
+      const ratio = workspaceW > 0 ? (x - workspaceLeft) / workspaceW : 0.5;
       const total = split.refs.length + 1;
       const slot = Math.min(total - 1, Math.max(0, Math.floor(ratio * total)));
       return { kind: "snap", slot, total };
@@ -242,46 +240,97 @@ export function useChatDrag(options: ChatDragOptions) {
       return { kind: "open" };
     }
     if (refKey(openRef) === draggedKey) return null;
-    const midX = workspaceRect.left + workspaceRect.width / 2;
+    const midX = workspaceLeft + workspaceW / 2;
     return { kind: "snap", slot: x < midX ? 0 : 1, total: 2 };
   };
 
   const evaluatePointer = (x: number, y: number) => {
+    lastPointerX = x;
+    lastPointerY = y;
     const current = dragging.peek();
     if (current === null) return;
-    const sidebarRect = sidebarRef.peek()?.getBoundingClientRect();
-    const workspaceRect = workspaceRef.peek()?.getBoundingClientRect();
-    const inSidebar = pointInRect(x, y, sidebarRect);
+    const viewW = windowWidth.peek();
+    const viewH = windowHeight.peek();
+    const inViewportY = y >= 0 && y <= viewH;
+    const sidebarRight = sidebarIsOpen.peek() ? effectiveSidebarWidth.peek() : 0;
+    const workspaceLeft = dockedSidebarWidth.peek();
+    const workspaceW = Math.max(0, viewW - workspaceLeft);
+    const inSidebar = inViewportY && x >= 0 && x <= sidebarRight;
     const inWorkspace =
-      current.kind === "conversation" && !inSidebar && pointInRect(x, y, workspaceRect);
+      current.kind === "conversation" &&
+      workspaceMounts > 0 &&
+      !inSidebar &&
+      inViewportY &&
+      x >= workspaceLeft &&
+      x <= viewW;
 
     if (inWorkspace) {
-      const nextSnap = hitTestSnap(x, y, current);
+      const nextSnap = hitTestSnap(x, workspaceLeft, workspaceW, current);
       Cell.batch(() => {
-        if (!isOverWorkspace.peek()) isOverWorkspace.set(true);
         if (overZone.peek() !== null) overZone.set(null);
         snapTarget.set(nextSnap);
       });
       return;
     }
 
-    const nextZone = hitTestPinZone(x, y, current);
+    const nextZone = resolvePinZone(current);
     Cell.batch(() => {
-      if (isOverWorkspace.peek()) isOverWorkspace.set(false);
       if (snapTarget.peek() !== null) snapTarget.set(null);
       if (overZone.peek() !== nextZone) overZone.set(nextZone);
     });
+  };
+
+  const refreshActiveZone = () => {
+    if (active !== null) evaluatePointer(lastPointerX, lastPointerY);
+  };
+
+  /** Register the chat workspace as a drop area; call the returned function on unmount. */
+  const mountWorkspace = () => {
+    workspaceMounts += 1;
+    refreshActiveZone();
+    return () => {
+      workspaceMounts = Math.max(0, workspaceMounts - 1);
+      refreshActiveZone();
+    };
+  };
+
+  const setHistoryScrollTop = (scrollTop: number) => {
+    historyScrollTop = scrollTop;
+  };
+  const onHistoryScrollEnter = () => {
+    pointerOverHistoryScroll = true;
+    refreshActiveZone();
+  };
+  const onHistoryScrollLeave = () => {
+    pointerOverHistoryScroll = false;
+    refreshActiveZone();
+  };
+  const onPinnedGroupEnter = () => {
+    pointerOverPinnedGroup = true;
+    refreshActiveZone();
+  };
+  const onPinnedGroupLeave = () => {
+    pointerOverPinnedGroup = false;
+    refreshActiveZone();
+  };
+  const onDropBannerEnter = () => {
+    pointerOverDropBanner = true;
+    refreshActiveZone();
+  };
+  const onDropBannerLeave = () => {
+    pointerOverDropBanner = false;
+    refreshActiveZone();
   };
 
   const cancelDrag = (animate: boolean) => {
     pending = null;
     const ended = active;
     active = null;
+    clearBannerHover();
     const preview = floating.peek();
     Cell.batch(() => {
       overZone.set(null);
       snapTarget.set(null);
-      isOverWorkspace.set(false);
       dragging.set(null);
     });
 
@@ -289,36 +338,15 @@ export function useChatDrag(options: ChatDragOptions) {
       finishReturn();
       return;
     }
-    if (!animate || prefersReducedMotion() || !ended.element.isConnected) {
+    if (!animate || prefersReducedMotion.peek()) {
       finishReturn();
       return;
     }
-    const slot = ended.element.getBoundingClientRect();
-    if (Math.hypot(slot.left - preview.x, slot.top - preview.y) < 1) {
+    if (Math.hypot(preview.dx, preview.dy) < 1) {
       finishReturn();
       return;
     }
-    // Enable the return transition at the release point first, then glide to the slot on the next
-    // frame so the browser always animates the full return instead of jumping.
-    clearReturnTimers();
-    floating.set({
-      ...preview,
-      returning: true,
-    });
-    returnFrame = requestAnimationFrame(() => {
-      returnFrame = undefined;
-      const current = floating.peek();
-      if (current === null || !current.returning) return;
-      const target = ended.element.isConnected ? ended.element.getBoundingClientRect() : slot;
-      floating.set({
-        ...current,
-        x: target.left,
-        y: target.top,
-        width: target.width,
-        returning: true,
-      });
-    });
-    returnTimer = setTimeout(finishReturn, RETURN_FALLBACK_MS);
+    floating.set({ ...preview, dx: 0, dy: 0, returning: true });
   };
 
   const onRowPointerDown = (row: ConversationRow, selected: boolean, event: PointerEvent) => {
@@ -328,7 +356,6 @@ export function useChatDrag(options: ChatDragOptions) {
       kind: "conversation",
       pointerId: event.pointerId,
       row,
-      element: event.currentTarget as HTMLElement,
       selected,
       startX: event.clientX,
       startY: event.clientY,
@@ -350,7 +377,6 @@ export function useChatDrag(options: ChatDragOptions) {
       group,
       title,
       subtitle,
-      element: event.currentTarget as HTMLElement,
       selected,
       startX: event.clientX,
       startY: event.clientY,
@@ -364,8 +390,8 @@ export function useChatDrag(options: ChatDragOptions) {
       if (preview !== null) {
         floating.set({
           ...preview,
-          x: event.clientX - active.grabX,
-          y: event.clientY - active.grabY,
+          dx: event.clientX - active.startX,
+          dy: event.clientY - active.startY,
         });
       }
       evaluatePointer(event.clientX, event.clientY);
@@ -377,16 +403,9 @@ export function useChatDrag(options: ChatDragOptions) {
 
     const press = pending;
     pending = null;
-    const rect = press.element.getBoundingClientRect();
-    const grabX = press.startX - rect.left;
-    const grabY = press.startY - rect.top;
-    active = {
-      pointerId: press.pointerId,
-      element: press.element,
-      grabX,
-      grabY,
-      width: rect.width,
-    };
+    active = { pointerId: press.pointerId, startX: press.startX, startY: press.startY };
+    const dx = event.clientX - press.startX;
+    const dy = event.clientY - press.startY;
 
     const nextItem: DraggedItem =
       press.kind === "conversation"
@@ -412,9 +431,8 @@ export function useChatDrag(options: ChatDragOptions) {
             title: press.row.conversation.title || "New Chat",
             preview: plainPreview(press.row.conversation.preview ?? ""),
             selected: press.selected,
-            x: event.clientX - grabX,
-            y: event.clientY - grabY,
-            width: rect.width,
+            dx,
+            dy,
             returning: false,
           }
         : {
@@ -424,15 +442,14 @@ export function useChatDrag(options: ChatDragOptions) {
             title: press.title,
             preview: press.subtitle,
             selected: press.selected,
-            x: event.clientX - grabX,
-            y: event.clientY - grabY,
-            width: rect.width,
+            dx,
+            dy,
             returning: false,
           };
 
     Cell.batch(() => {
       pinTask.error.set(null);
-      pinnedVisible.set(isPinnedGroupVisible(scrollRef.peek(), pinnedRef.peek()));
+      pinnedVisible.set(isPinnedSectionInView());
       dragging.set(nextItem);
       hiddenKey.set(nextItem.key);
       floating.set(nextFloating);
@@ -446,7 +463,7 @@ export function useChatDrag(options: ChatDragOptions) {
       return;
     }
     if (active === null || event.pointerId !== active.pointerId) return;
-    suppressNextClick();
+    suppressClick = true;
     evaluatePointer(event.clientX, event.clientY);
     const current = dragging.peek();
     const target = snapTarget.peek();
@@ -454,10 +471,10 @@ export function useChatDrag(options: ChatDragOptions) {
 
     if (current !== null && target !== null && current.kind === "conversation") {
       active = null;
+      clearBannerHover();
       Cell.batch(() => {
         overZone.set(null);
         snapTarget.set(null);
-        isOverWorkspace.set(false);
         dragging.set(null);
         floating.set(null);
         hiddenKey.set(null);
@@ -468,21 +485,28 @@ export function useChatDrag(options: ChatDragOptions) {
 
     if (current !== null && zone !== null) {
       const nextPinned = zone === "pin";
+      const changes = current.pinned !== nextPinned;
+      const sendPin = changes && current.kind === "conversation" && !pinTask.pending.peek();
       active = null;
+      clearBannerHover();
+      // Reveal the row and move it in one update, so it never flashes in its old place.
       Cell.batch(() => {
         overZone.set(null);
         snapTarget.set(null);
-        isOverWorkspace.set(false);
         dragging.set(null);
         floating.set(null);
         hiddenKey.set(null);
-      });
-      if (current.kind === "conversation") {
-        if (current.pinned !== nextPinned && !pinTask.pending.get()) {
-          void pinTask.runWith({ ref: current.ref, pinned: nextPinned });
+        if (sendPin) {
+          pendingPin.set({
+            key: current.key,
+            pinnedAt: nextPinned ? new Date().toISOString() : null,
+          });
+        } else if (changes && current.kind === "split") {
+          setSplitPinned(current.splitId, nextPinned);
         }
-      } else if (current.pinned !== nextPinned) {
-        setSplitPinned(current.splitId, nextPinned);
+      });
+      if (sendPin && current.kind === "conversation") {
+        void pinTask.runWith({ ref: current.ref, pinned: nextPinned });
       }
       return;
     }
@@ -512,6 +536,14 @@ export function useChatDrag(options: ChatDragOptions) {
   });
 
   useWindowEventListener(
+    "pointerdown",
+    () => {
+      suppressClick = false;
+    },
+    { capture: true },
+  );
+
+  useWindowEventListener(
     "click",
     (event) => {
       if (!suppressClick) return;
@@ -527,20 +559,22 @@ export function useChatDrag(options: ChatDragOptions) {
     hiddenKey,
     floating,
     snapTarget,
-    isOverWorkspace,
     isDraggingAny,
-    sidebarRef,
-    workspaceRef,
-    scrollRef,
-    pinnedRef,
-    pinBannerRef,
-    unpinBannerRef,
-    showPinBanner,
+    showDropBanner,
+    dropBannerUnpins,
+    isOverDropBanner,
     showPinnedGroupTarget,
-    showUnpinBanner,
     isOverPin,
-    isOverUnpin,
     pinError,
+    pendingPin,
+    mountWorkspace,
+    setHistoryScrollTop,
+    onHistoryScrollEnter,
+    onHistoryScrollLeave,
+    onPinnedGroupEnter,
+    onPinnedGroupLeave,
+    onDropBannerEnter,
+    onDropBannerLeave,
     onRowPointerDown,
     onSplitPointerDown,
     finishReturn,

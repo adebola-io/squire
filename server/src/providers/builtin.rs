@@ -22,6 +22,9 @@ pub struct BuiltinProvider {
     pub doc_url: &'static str,
     /// Icon name in the shared set.
     pub icon: &'static str,
+    /// Whether usage is billed to the user's own subscription rather than an
+    /// API account, so Squire records tokens and shows no price.
+    pub subscription_billed: bool,
 }
 
 pub const BUILTINS: &[BuiltinProvider] = &[
@@ -35,6 +38,7 @@ pub const BUILTINS: &[BuiltinProvider] = &[
         key_placeholder: "sk-ant-…",
         doc_url: "https://console.anthropic.com",
         icon: "anthropic",
+        subscription_billed: false,
     },
     BuiltinProvider {
         id: "openai",
@@ -46,6 +50,7 @@ pub const BUILTINS: &[BuiltinProvider] = &[
         key_placeholder: "sk-…",
         doc_url: "https://platform.openai.com",
         icon: "openai",
+        subscription_billed: false,
     },
     BuiltinProvider {
         id: "chatgpt",
@@ -57,6 +62,7 @@ pub const BUILTINS: &[BuiltinProvider] = &[
         key_placeholder: "",
         doc_url: "https://chatgpt.com",
         icon: "openai",
+        subscription_billed: true,
     },
     BuiltinProvider {
         id: "openai-responses",
@@ -68,6 +74,7 @@ pub const BUILTINS: &[BuiltinProvider] = &[
         key_placeholder: "sk-…",
         doc_url: "https://platform.openai.com",
         icon: "openai",
+        subscription_billed: false,
     },
     BuiltinProvider {
         id: "google",
@@ -79,6 +86,7 @@ pub const BUILTINS: &[BuiltinProvider] = &[
         key_placeholder: "AIza…",
         doc_url: "https://ai.google.dev",
         icon: "google",
+        subscription_billed: false,
     },
     BuiltinProvider {
         id: crate::acp::types::ANTIGRAVITY,
@@ -90,6 +98,21 @@ pub const BUILTINS: &[BuiltinProvider] = &[
         key_placeholder: "",
         doc_url: "https://antigravity.google/docs/cli/acp",
         icon: "google",
+        subscription_billed: false,
+    },
+    BuiltinProvider {
+        id: crate::acp::types::CLAUDE_AGENT,
+        display_name: "Claude Code (ACP)",
+        kind: "acp",
+        base_url: "acp://claude",
+        session_header: None,
+        key_label: "Claude account (sign in with Claude Code)",
+        key_placeholder: "",
+        doc_url: "https://github.com/agentclientprotocol/claude-agent-acp",
+        // The owner chose the brand mark over the letter tile on 2026-12-01,
+        // knowing plan 048's D9 question 6 is still open with Anthropic.
+        icon: "claude",
+        subscription_billed: true,
     },
     BuiltinProvider {
         id: "xai",
@@ -101,6 +124,7 @@ pub const BUILTINS: &[BuiltinProvider] = &[
         key_placeholder: "xai-…",
         doc_url: "https://docs.x.ai",
         icon: "xai",
+        subscription_billed: false,
     },
     BuiltinProvider {
         id: "deepseek",
@@ -112,6 +136,7 @@ pub const BUILTINS: &[BuiltinProvider] = &[
         key_placeholder: "sk-…",
         doc_url: "https://platform.deepseek.com",
         icon: "deepseek",
+        subscription_billed: false,
     },
     BuiltinProvider {
         id: "zai",
@@ -123,6 +148,7 @@ pub const BUILTINS: &[BuiltinProvider] = &[
         key_placeholder: "…",
         doc_url: "https://docs.z.ai",
         icon: "zai",
+        subscription_billed: false,
     },
     BuiltinProvider {
         id: "meta",
@@ -134,6 +160,7 @@ pub const BUILTINS: &[BuiltinProvider] = &[
         key_placeholder: "…",
         doc_url: "https://dev.meta.ai/docs",
         icon: "meta",
+        subscription_billed: false,
     },
     BuiltinProvider {
         id: "openrouter",
@@ -145,6 +172,7 @@ pub const BUILTINS: &[BuiltinProvider] = &[
         key_placeholder: "sk-or-…",
         doc_url: "https://openrouter.ai",
         icon: "openrouter",
+        subscription_billed: false,
     },
     BuiltinProvider {
         id: "opencode-zen",
@@ -156,6 +184,7 @@ pub const BUILTINS: &[BuiltinProvider] = &[
         key_placeholder: "oc_sk_…",
         doc_url: "https://opencode.ai/docs/zen",
         icon: "opencode",
+        subscription_billed: false,
     },
     BuiltinProvider {
         id: "opencode-go",
@@ -167,5 +196,14 @@ pub const BUILTINS: &[BuiltinProvider] = &[
         key_placeholder: "oc_sk_…",
         doc_url: "https://opencode.ai",
         icon: "opencode",
+        subscription_billed: false,
     },
 ];
+
+/// Whether this profile's usage is billed to the user's own subscription, so
+/// Squire records tokens and never a price.
+pub fn subscription_billed(profile_id: &str) -> bool {
+    BUILTINS
+        .iter()
+        .any(|builtin| builtin.id == profile_id && builtin.subscription_billed)
+}

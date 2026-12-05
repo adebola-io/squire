@@ -43,6 +43,10 @@ export function BrowserSettingsForm(props: FormProps) {
             value={selection}
             disabled={browserDisabled}
             placeholder="No compatible browser installed"
+            onPointerDown={(event) =>
+              model.rememberSelectTrigger(event.currentTarget as HTMLElement)
+            }
+            onFocus={(event) => model.rememberSelectTrigger(event.currentTarget as HTMLElement)}
             onChange={chooseBrowser}
           >
             {For(

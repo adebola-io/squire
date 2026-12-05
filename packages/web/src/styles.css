@@ -184,6 +184,14 @@ textarea {
   --chat-collapse-height: calc(var(--squire-space-17) * 2.25);
   --chat-motion-easing: cubic-bezier(0.2, 0, 0, 1);
   --chat-picker-shadow: 0 var(--squire-space-half) var(--squire-space-2) #0002;
+  /*
+   * The new chat's backdrop: the welcome painting, toned so the greeting reads against its sky.
+   * It fades out once the pane holds a conversation.
+   */
+  --chat-ambience-scrim: linear-gradient(rgb(21 21 21 / 0.74), rgb(21 21 21 / 0.74));
+  /* The backdrop settles in from slightly enlarged on first paint. */
+  --chat-ambience-reveal-duration: 800ms;
+  --chat-ambience-reveal-scale: 1.065;
   /* The window's top row. The sidebar's header buttons, its floating toggle, and every pane
      header line up on it, so the header is as tall as the buttons plus this inset each side. */
   --app-header-inset: var(--squire-space-1);
@@ -277,6 +285,9 @@ textarea {
   --chat-routine-accent: #8a6128;
 
   --chat-composer-rule: #3a3a3aff;
+
+  /* Wash the same painting toward paper, so its sky reads as a pale mist over the light canvas. */
+  --chat-ambience-light-glow: linear-gradient(to bottom, #d9e8f7 0%, #e8f1fa 38%, #f2f7fc 72%);
 }
 
 /* Animate dialogs and automatic popovers; exclude manual overlays. */
@@ -370,4 +381,10 @@ dialog,
   [popover="auto"]:not([data-native-popover]) {
     animation: none;
   }
+}
+
+/* Secret inputs are text inputs masked here, so browsers and password managers do not treat them
+   as login fields. See `utils/secretField.ts`. */
+input[data-secret-masked="true"] {
+  -webkit-text-security: disc;
 }

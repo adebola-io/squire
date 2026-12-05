@@ -107,17 +107,7 @@ export function ScheduleEditorForm(props: ScheduleEditorFormProps) {
 
   return (
     <form class={classes.sheetForm} onSubmit--prevent={handleSubmit}>
-      <SheetHeader
-        title={
-          <>
-            <Icon name="clock" aria-hidden="true" />
-            <span>Schedule</span>
-          </>
-        }
-        backLabel={backLabel}
-        onBack={onBack}
-        onClose={onClose}
-      />
+      <SheetHeader title="Schedule" backLabel={backLabel} onBack={onBack} onClose={onClose} />
       <FadeScroll class={classes.stepScroll}>
         <section aria-labelledby="schedule-repeat-heading" class={classes.stepSection}>
           <h2 id="schedule-repeat-heading" class={classes.sectionHeading}>

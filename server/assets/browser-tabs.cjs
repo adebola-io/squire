@@ -2,6 +2,9 @@
 const { randomBytes } = require("node:crypto");
 
 const IDLE_MS = (process.env.SQUIRE_LOW_RAM === "1" ? 5 : 30) * 60 * 1000;
+// An agent acts in bursts with pauses to think between steps; a tab reads as
+// "working" from its first step until this long after its last one.
+const WORKING_GRACE_MS = 6000;
 function failure(code) {
   return Object.assign(
     new Error(
@@ -79,6 +82,9 @@ class TabRegistry {
       active: 0,
       // Exclusive agent operations in progress; human discrete input is refused.
       exclusive: 0,
+      // True while an agent is acting in this tab, through WORKING_GRACE_MS.
+      working: false,
+      workingTimer: undefined,
       scopes: new Set(parent?.scopes ?? []),
       tail: Promise.resolve(),
     };
@@ -154,14 +160,33 @@ class TabRegistry {
     return this.run(tab, async (record) => {
       if (record.viewOnly) throw failure("tab_not_found");
       record.exclusive++;
+      this.markWorking(record);
       try {
         await this.agent.enter(record);
         return await operation(record);
       } finally {
         record.exclusive--;
         this.agent.leave(record);
+        if (record.exclusive === 0 && this.live.has(record.tab)) this.settleWorking(record);
       }
     });
+  }
+  markWorking(record) {
+    clearTimeout(record.workingTimer);
+    record.workingTimer = undefined;
+    if (record.working) return;
+    record.working = true;
+    this.refreshMetadata(record);
+  }
+  settleWorking(record) {
+    clearTimeout(record.workingTimer);
+    record.workingTimer = setTimeout(() => {
+      record.workingTimer = undefined;
+      if (record.exclusive > 0 || !record.working) return;
+      record.working = false;
+      this.refreshMetadata(record);
+    }, WORKING_GRACE_MS);
+    record.workingTimer.unref?.();
   }
   resolve(tab) {
     const record = this.live.get(tab);
@@ -170,6 +195,8 @@ class TabRegistry {
   }
   remove(record, code) {
     if (!this.live.delete(record.tab)) return;
+    clearTimeout(record.workingTimer);
+    record.workingTimer = undefined;
     this.invalid.set(record.tab, code);
     if (this.invalid.size > 4096) this.invalid.delete(this.invalid.keys().next().value);
     this.contexts.get(record.context)?.tabs.delete(record.tab);

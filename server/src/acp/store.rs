@@ -1,6 +1,6 @@
 //! SQLite persistence for `acp_runtimes` and `acp_sessions`.
 
-use super::types::{AcpRuntimeConfig, UpdateAcpConfigInput, API_KEY_ENV};
+use super::types::{AcpDriver, AcpRuntimeConfig, UpdateAcpConfigInput, API_KEY_ENV};
 use crate::store::{secrets::Secrets, Store};
 use anyhow::Result;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -9,23 +9,28 @@ fn api_key_secret_name(profile_id: &str) -> String {
     format!("acp:{profile_id}:{API_KEY_ENV}")
 }
 
+/// Whether Squire may keep a key for this profile at all. Agents the user
+/// signs in to themselves keep none.
+fn signs_in_here(profile_id: &str) -> bool {
+    AcpDriver::for_profile(profile_id).is_none_or(AcpDriver::signs_in_here)
+}
+
 fn get_config_in(db: &Connection, profile_id: &str) -> Result<AcpRuntimeConfig> {
     let row = db
         .query_row(
-            "SELECT command, args_json, default_cwd, preferred_auth \
+            "SELECT command, args_json, preferred_auth \
              FROM acp_runtimes WHERE profile_id = ?1",
             [profile_id],
-            |r| Ok((r.get(0)?, r.get::<_, String>(1)?, r.get(2)?, r.get(3)?)),
+            |r| Ok((r.get(0)?, r.get::<_, String>(1)?, r.get(2)?)),
         )
         .optional()?;
-    let Some((command, args, default_cwd, preferred_auth)) = row else {
+    let Some((command, args, preferred_auth)) = row else {
         return Ok(AcpRuntimeConfig::default_for(profile_id));
     };
     Ok(AcpRuntimeConfig {
         profile_id: profile_id.to_string(),
         command,
         args: serde_json::from_str(&args)?,
-        default_cwd,
         preferred_auth,
     })
 }
@@ -75,10 +80,15 @@ pub fn update_config(store: &Store, profile_id: &str, input: UpdateAcpConfigInpu
         if cfg.command.is_none() {
             cfg.args.clear();
         }
-        if let Some(cwd) = input.default_cwd {
-            cfg.default_cwd = cwd.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-        }
         if let Some(key) = input.api_key {
+            // An agent the user signs in to themselves never takes a key here;
+            // this is the server's check, so a direct call is refused too.
+            if !signs_in_here(&cfg.profile_id) {
+                anyhow::bail!(
+                    "{} does not take an API key in Squire. Sign in to it yourself.",
+                    cfg.profile_id
+                );
+            }
             let name = api_key_secret_name(&cfg.profile_id);
             match key.trim() {
                 "" => Secrets::delete_in(db, &name)?,
@@ -101,19 +111,17 @@ pub fn set_preferred_auth(store: &Store, profile_id: &str, method: Option<&str>)
 fn upsert_config_in(db: &Connection, cfg: &AcpRuntimeConfig) -> Result<()> {
     db.execute(
         "INSERT INTO acp_runtimes (
-            profile_id, command, args_json, default_cwd, preferred_auth, updated_at
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            profile_id, command, args_json, preferred_auth, updated_at
+        ) VALUES (?1, ?2, ?3, ?4, ?5)
         ON CONFLICT(profile_id) DO UPDATE SET
             command = excluded.command,
             args_json = excluded.args_json,
-            default_cwd = excluded.default_cwd,
             preferred_auth = excluded.preferred_auth,
             updated_at = excluded.updated_at",
         params![
             cfg.profile_id,
             cfg.command,
             serde_json::to_string(&cfg.args)?,
-            cfg.default_cwd,
             cfg.preferred_auth,
             chrono::Utc::now().timestamp_millis(),
         ],
@@ -121,17 +129,36 @@ fn upsert_config_in(db: &Connection, cfg: &AcpRuntimeConfig) -> Result<()> {
     Ok(())
 }
 
-/// Whether this host has ever set up or chatted with the provider, which is
+/// Whether this host has ever set up or chatted with this provider, which is
 /// when a startup check is worth launching its runtime for.
 pub fn has_history(store: &Store, profile_id: &str) -> Result<bool> {
     let profile_id = profile_id.to_string();
     store.read_blocking(move |db| {
         Ok(db.query_row(
             "SELECT EXISTS(SELECT 1 FROM acp_runtimes WHERE profile_id = ?1) \
-             OR EXISTS(SELECT 1 FROM acp_sessions)",
+             OR EXISTS(SELECT 1 FROM acp_sessions s \
+                       JOIN conversations c ON c.id = s.conversation_id \
+                       JOIN provider_profiles p ON p.id = c.model_profile_id \
+                       WHERE p.public_id = ?1)",
             [&profile_id],
             |r| r.get(0),
         )?)
+    })
+}
+
+/// The ACP profile a Conversation runs on, if it runs on one.
+pub fn conversation_profile(store: &Store, conversation_id: &str) -> Result<Option<String>> {
+    let conversation_id = conversation_id.to_string();
+    store.read_blocking(move |db| {
+        Ok(db
+            .query_row(
+                "SELECT p.public_id FROM conversations c \
+                 JOIN provider_profiles p ON p.id = c.model_profile_id \
+                 WHERE c.id = ?1 AND p.kind = 'acp'",
+                [&conversation_id],
+                |r| r.get(0),
+            )
+            .optional()?)
     })
 }
 

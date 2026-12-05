@@ -32,6 +32,10 @@ interface ChatPaneProps {
   first: Cell<boolean>;
   /** Flex share CSS variable in split mode. */
   flexGrow?: Cell<string>;
+  /** Derived pane inline width in pixels for deciding side-panel vs bottom-sheet presentation. */
+  paneWidth?: Cell<number>;
+  /** Temporary min-inline-size on the inner content column while a split pane animates open. */
+  mainMinWidth?: Cell<string | undefined>;
   /** Called when this pane mounts or unmounts for layout resize animations. */
   onPaneElement?: (element: HTMLElement | null) => void;
   /** Called when the user interacts with or focuses this pane. */
@@ -52,6 +56,7 @@ function useChatPaneState(props: ChatPaneProps) {
     unreachable,
     refreshProviders,
     paneFocused,
+    paneDragEvents,
   } = useChat();
   const paneRef = Cell.source<HTMLElement | null>(null);
   const keyboardHeight = Cell.source(0);
@@ -107,6 +112,7 @@ function useChatPaneState(props: ChatPaneProps) {
   return {
     paneRef,
     paneFocused,
+    paneDragEvents,
     paneTitle,
     hasHeader,
     clearToggle,
@@ -144,9 +150,10 @@ function ChatSetup() {
  * the pane (docked on the right when it is >= 58rem wide, a pane-scoped bottom sheet otherwise).
  */
 export function ChatPane(props: ChatPaneProps) {
-  const { showHeader, flexGrow, onActivate, onRemoveFromSplit } = props;
+  const { showHeader, flexGrow, paneWidth, mainMinWidth, onActivate, onRemoveFromSplit } = props;
   const state = useChatPaneState(props);
   const paneStyle = flexGrow !== undefined ? { "--pane-flex": flexGrow } : undefined;
+  const mainStyle = mainMinWidth !== undefined ? { minInlineSize: mainMinWidth } : undefined;
 
   return (
     <div
@@ -157,9 +164,13 @@ export function ChatPane(props: ChatPaneProps) {
       class={classes.chatPane}
       onPointerDown={onActivate}
       onFocusIn={onActivate}
+      onDragEnter={state.paneDragEvents.onDragEnter}
+      onDragOver={state.paneDragEvents.onDragOver}
+      onDragLeave={state.paneDragEvents.onDragLeave}
+      onDrop={state.paneDragEvents.onDrop}
       style={paneStyle}
     >
-      <div data-chat-pane-main class={classes.chatPaneMain}>
+      <div data-chat-pane-main class={classes.chatPaneMain} style={mainStyle}>
         {If(state.hasHeader, () => (
           <ChatPaneHeader
             title={state.paneTitle}
@@ -214,7 +225,7 @@ export function ChatPane(props: ChatPaneProps) {
       </div>
       <SidePanel
         content={state.inspector.content}
-        container={state.paneRef}
+        containerWidth={paneWidth}
         scoped={showHeader}
         active={state.paneFocused}
         onClose={state.inspector.close}

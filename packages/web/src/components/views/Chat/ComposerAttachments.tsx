@@ -4,8 +4,9 @@ import { FadeScroll, Icon, Skeleton } from "squire-ui";
 
 import { DevicePicker } from "@/components/ui/Device/DevicePicker";
 import { DeviceIcon } from "@/components/ui/DeviceIcon/DeviceIcon";
+import { useImageZoom, ZoomImage, zoomImageId } from "@/components/ui/ImageZoom/ImageZoom";
 import { LOCAL_DEVICE } from "@/platform/deviceScope";
-import { pickFiles } from "@/platform/host";
+import { pickFiles, revokeObjectUrl } from "@/platform/host";
 import { useChat } from "@/scopes/ChatScope";
 import { useDevices } from "@/scopes/DevicesScope";
 
@@ -25,7 +26,7 @@ export interface StagedAttachment {
 
 export function revokeStagedAttachments(items: readonly StagedAttachment[]) {
   for (const item of items) {
-    if (item.previewUrl !== "") URL.revokeObjectURL(item.previewUrl);
+    if (item.previewUrl !== "") revokeObjectUrl(item.previewUrl);
   }
 }
 
@@ -60,10 +61,11 @@ const fileKind = (file: Pick<StagedAttachment, "name" | "mimeType">) => {
 
 /**
  * Preview staged attachments above the composer. Use image or file tiles with remove controls
- * and placeholders while loading.
+ * and placeholders while loading. Clicking an image tile zooms it.
  */
 export function ComposerAttachments(props: ComposerAttachmentsProps) {
   const { attachments, disabled, reading, uploading, onRemove } = props;
+  const openZoom = useImageZoom();
   const uploadItems = Cell.derived(() => {
     return attachments.get().map((file) => {
       const image = file.mimeType.startsWith("image/");
@@ -84,14 +86,25 @@ export function ComposerAttachments(props: ComposerAttachmentsProps) {
           uploadItems,
           (item) => {
             const label = `Remove ${item.file.name}`;
+            // One zoom identity per staged file, so the thumbnail and the viewer share an image.
+            const zoomId = zoomImageId();
+            const zoom = () => {
+              if (item.preview === "") return;
+              openZoom({ id: zoomId, src: item.preview, alt: item.file.name });
+            };
             return (
               <li data-kind={item.kind} title={item.file.name} class={classes.attachThumb}>
                 {If(item.image, {
                   true: () => {
                     return (
-                      <span class={classes.attachPreview}>
-                        <img src={item.preview} alt={item.file.name} />
-                      </span>
+                      <button
+                        type="button"
+                        aria-label={`View ${item.file.name}`}
+                        class={[classes.attachPreview, classes.attachZoom]}
+                        onClick={zoom}
+                      >
+                        <ZoomImage id={zoomId} src={item.preview} alt={item.file.name} />
+                      </button>
                     );
                   },
                   false: () => {

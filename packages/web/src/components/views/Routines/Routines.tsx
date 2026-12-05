@@ -15,7 +15,7 @@ function RoutinesContent() {
   const { actionError, openById } = useRoutines();
   const route = useCurrentRoute();
 
-  // Open a routine's sheet automatically when navigated to `/routines/:routineId`.
+  // Open a routine's sheet automatically when navigated to `/settings/routines/:routineId`.
   const syncRouteTarget = () => {
     const current = route.get();
     const rawId = current.params.get("routineId");
@@ -38,7 +38,7 @@ function RoutinesContent() {
   );
 }
 
-/** Route-scoped Routines view: mounts `RoutinesProvider` only when `/routines` is active. */
+/** The Routines section of Settings: mounts `RoutinesProvider` only while it is shown. */
 export function Routines() {
   return (
     <RoutinesProvider>

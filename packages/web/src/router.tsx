@@ -6,7 +6,6 @@ import { defineRoutes, Outlet, Router, RouterProvider } from "retend/router";
 import { Connections } from "@/components/views/Activity/Activity";
 import { Chat } from "@/components/views/Chat/Chat";
 import { Plugins } from "@/components/views/Plugins/Plugins";
-import { Routines } from "@/components/views/Routines/Routines";
 import { Settings } from "@/components/views/Settings/Settings";
 import { SETTINGS_SECTIONS } from "@/components/views/Settings/SettingsSections";
 import { Shell } from "@/Shell";
@@ -14,6 +13,21 @@ import { Shell } from "@/Shell";
 /** Parameter-only leaf routes keep parent views mounted when selection IDs change. */
 function RouteParams(): JSX.Template {
   return [];
+}
+
+/** Settings sections whose pages open one item by path parameter. */
+const SETTINGS_DETAIL_PARAMS: Record<string, string> = {
+  "/settings/providers": ":providerId",
+  "/settings/routines": ":routineId",
+};
+
+function settingsDetailParam(sectionPath: string) {
+  const param = SETTINGS_DETAIL_PARAMS[sectionPath];
+  if (param === undefined) return [];
+  return [
+    { path: "", component: RouteParams },
+    { path: param, component: RouteParams },
+  ];
 }
 
 /**
@@ -71,15 +85,6 @@ export const routes = defineRoutes([
           },
         ],
       },
-      {
-        path: "routines",
-        title: "Routines · Squire",
-        component: Routines,
-        children: [
-          { path: "", component: RouteParams },
-          { path: ":routineId", component: RouteParams },
-        ],
-      },
       { path: "connections", title: "Connections · Squire", component: Connections },
       {
         path: "plugins",
@@ -97,13 +102,7 @@ export const routes = defineRoutes([
           path: section.path === "/settings" ? "" : section.path.slice("/settings/".length),
           title: `${section.name} · Squire`,
           component: RouteParams,
-          children:
-            section.path === "/settings/providers"
-              ? [
-                  { path: "", component: RouteParams },
-                  { path: ":providerId", component: RouteParams },
-                ]
-              : [],
+          children: settingsDetailParam(section.path),
         })),
       },
     ],

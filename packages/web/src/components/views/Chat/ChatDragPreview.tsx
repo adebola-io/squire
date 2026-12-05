@@ -25,16 +25,13 @@ export function ChatDragPreview(props: ChatDragPreviewProps) {
   const preview = Cell.derived(() => drag.floating.get()?.preview ?? "");
   const selected = Cell.derived(() => drag.floating.get()?.selected ?? false);
   const returning = Cell.derived(() => drag.floating.get()?.returning ?? false);
-  const width = Cell.derived(() => {
-    const current = drag.floating.get();
-    return current === null ? undefined : `${current.width}px`;
-  });
+  // CSS anchors the preview to the dragged row; this only moves it by the pointer's travel.
   const transform = Cell.derived(() => {
     const current = drag.floating.get();
-    return current === null ? undefined : `translate3d(${current.x}px, ${current.y}px, 0)`;
+    return current === null ? undefined : `translate(${current.dx}px, ${current.dy}px)`;
   });
   const portalTarget = () => (sidebarIsModal.peek() ? "#squire-navigation" : "body");
-  const handleTransitionEnd = (event: TransitionEvent) => {
+  const handleTransitionDone = (event: TransitionEvent) => {
     if (event.propertyName === "transform" && drag.floating.peek()?.returning) {
       drag.finishReturn();
     }
@@ -47,8 +44,9 @@ export function ChatDragPreview(props: ChatDragPreviewProps) {
         data-returning={returning}
         aria-hidden="true"
         class={[classes.historyButton, classes.dragPreview]}
-        onTransitionEnd={handleTransitionEnd}
-        style={{ width, transform }}
+        onTransitionEnd={handleTransitionDone}
+        onTransitionCancel={handleTransitionDone}
+        style={{ transform }}
       >
         <span class={classes.historyTitle}>
           {If(isSplit, () => (

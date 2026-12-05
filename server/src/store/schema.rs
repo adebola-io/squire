@@ -98,6 +98,7 @@ pub fn setup(db: &mut Connection) -> Result<()> {
     ));
     migrations.push(M::up(include_str!("schema/drop_model_call_commitment.sql")));
     migrations.push(M::up(include_str!("schema/drop_trigger_event_type.sql")));
+    migrations.push(M::up(include_str!("schema/drop_acp_default_cwd.sql")));
     Migrations::new(migrations).to_latest(db)?;
     Ok(())
 }

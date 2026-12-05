@@ -809,7 +809,7 @@ async fn model_step(
         response.usage,
         Some(model_started_at.elapsed().as_millis() as u64),
         response.usage.and_then(|usage| {
-            (model.profile_id != "chatgpt")
+            (!crate::providers::builtin::subscription_billed(&model.profile_id))
                 .then(|| metadata.estimated_cost_usd(usage))
                 .flatten()
         }),

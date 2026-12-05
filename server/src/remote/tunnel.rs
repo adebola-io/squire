@@ -8,6 +8,7 @@ use crate::{
     desktop, remote::pairing_string::fingerprint, state::AppState, store::paired_devices as pairing,
 };
 use anyhow::{anyhow, bail, ensure, Context, Result};
+use aws_lc_rs::kem::{Ciphertext, DecapsulationKey, EncapsulationKey, ML_KEM_768};
 use bytes::Bytes;
 use futures_util::{future::poll_fn, SinkExt, StreamExt};
 use hkdf::Hkdf;
@@ -38,14 +39,17 @@ use uuid::Uuid;
 
 pub(crate) use crate::remote::pairing_string::PublicKey;
 
-/// Bound into the Noise prologue together with the preamble.
-pub(crate) const PROLOGUE: &[u8] = b"squire/paired-device/v1";
-const PAIR_PATTERN: &str = "Noise_KXpsk2_25519_ChaChaPoly_SHA256";
-const PINNED_PATTERN: &str = "Noise_KK_25519_ChaChaPoly_SHA256";
-const PSK_INFO: &[u8] = b"pairing/Noise_KXpsk2/psk2";
+/// Bound into the Noise prologue together with the preamble and ML-KEM ciphertext.
+pub(crate) const PROLOGUE: &[u8] = b"squire/paired-device/v2";
+const PAIR_PATTERN: &str = "Noise_KXpsk0_25519_ChaChaPoly_SHA256";
+const PINNED_PATTERN: &str = "Noise_KKpsk0_25519_ChaChaPoly_SHA256";
+const PAIR_PSK_INFO: &[u8] = b"squire/paired-device/v2/pair-psk0";
+const PINNED_PSK_INFO: &[u8] = b"squire/paired-device/v2/pinned-psk0";
 const CONTROLLER_READY: &[u8] = b"squire-paired/controller-ready";
-const VERSION: u8 = 1;
-const PREAMBLE_LEN: usize = 34;
+const VERSION: u8 = 2;
+const MLKEM_EK_LEN: usize = 1184;
+const MLKEM_CT_LEN: usize = 1088;
+const PREAMBLE_LEN: usize = 2 + 32 + MLKEM_EK_LEN;
 /// Handshake and transport message cap, from the relay protocol.
 pub(crate) const NOISE_LIMIT: usize = 65_535;
 /// One Noise record: what fits in a single outer binary frame.
@@ -93,25 +97,32 @@ impl Mode {
     }
 }
 
-/// The exact 34-byte cleartext message sent before the first Noise message.
+/// The exact cleartext message sent before the ML-KEM ciphertext and Noise
+/// handshake: version (1), mode (1), controller X25519 key (32), and ephemeral
+/// ML-KEM-768 encapsulation key (1184).
 /// Lookup selects a candidate key; it does not authenticate it.
 pub(crate) struct Preamble {
-    bytes: [u8; PREAMBLE_LEN],
+    bytes: Vec<u8>,
     pub(crate) mode: Mode,
     pub(crate) controller: PublicKey,
 }
 
 impl Preamble {
-    pub(crate) fn new(mode: Mode, controller: PublicKey) -> Self {
-        let mut bytes = [0; PREAMBLE_LEN];
-        bytes[0] = VERSION;
-        bytes[1] = mode.byte();
-        bytes[2..].copy_from_slice(&controller);
-        Self {
+    pub(crate) fn new(mode: Mode, controller: PublicKey, mlkem_ek: &[u8]) -> Result<Self> {
+        ensure!(
+            mlkem_ek.len() == MLKEM_EK_LEN,
+            "ML-KEM encapsulation key must be exactly {MLKEM_EK_LEN} bytes"
+        );
+        let mut bytes = Vec::with_capacity(PREAMBLE_LEN);
+        bytes.push(VERSION);
+        bytes.push(mode.byte());
+        bytes.extend_from_slice(&controller);
+        bytes.extend_from_slice(mlkem_ek);
+        Ok(Self {
             bytes,
             mode,
             controller,
-        }
+        })
     }
 
     pub(crate) fn parse(bytes: &[u8]) -> Result<Self> {
@@ -125,11 +136,19 @@ impl Preamble {
             1 => Mode::Pinned,
             _ => bail!("unsupported tunnel preamble mode"),
         };
-        Ok(Self::new(mode, bytes[2..].try_into()?))
+        Self::new(mode, bytes[2..34].try_into()?, &bytes[34..])
     }
 
-    fn prologue(&self) -> Vec<u8> {
-        [PROLOGUE, self.bytes.as_slice()].concat()
+    fn mlkem_ek(&self) -> &[u8] {
+        &self.bytes[34..]
+    }
+
+    fn prologue(&self, mlkem_ct: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(PROLOGUE.len() + self.bytes.len() + mlkem_ct.len());
+        out.extend_from_slice(PROLOGUE);
+        out.extend_from_slice(&self.bytes);
+        out.extend_from_slice(mlkem_ct);
+        out
     }
 }
 
@@ -300,24 +319,38 @@ fn handshake(
     private: &[u8; 32],
     peer: Option<&PublicKey>,
     secret: Option<&[u8; 16]>,
+    mlkem_secret: &[u8],
+    mlkem_ct: &[u8],
     preamble: &Preamble,
     initiator: bool,
 ) -> Result<HandshakeState> {
-    let prologue = preamble.prologue();
+    let prologue = preamble.prologue(mlkem_ct);
     let mut builder = NoiseBuilder::new(preamble.mode.pattern().parse()?)
         .prologue(&prologue)?
         .local_private_key(private)?;
     if !initiator || preamble.mode == Mode::Pinned {
         builder = builder.remote_public_key(peer.context("missing selected peer")?)?;
     }
-    // The builder borrows the key until it is built, so it outlives this block.
+    // Mix the ephemeral ML-KEM-768 shared secret (plus the pairing secret on
+    // first-time pairing) into Noise `psk0` so session keys are hybrid PQ.
     let mut psk = [0; 32];
-    if preamble.mode == Mode::Pair {
-        Hkdf::<Sha256>::new(Some(PROLOGUE), secret.context("pairing secret is gone")?)
-            .expand(PSK_INFO, &mut psk)
-            .map_err(|_| anyhow!("invalid HKDF length"))?;
-        builder = builder.psk(2, &psk)?;
+    match preamble.mode {
+        Mode::Pinned => {
+            Hkdf::<Sha256>::new(Some(PROLOGUE), mlkem_secret)
+                .expand(PINNED_PSK_INFO, &mut psk)
+                .map_err(|_| anyhow!("invalid HKDF length"))?;
+        }
+        Mode::Pair => {
+            let pairing_secret = secret.context("pairing secret is gone")?;
+            let mut ikm = Vec::with_capacity(mlkem_secret.len() + pairing_secret.len());
+            ikm.extend_from_slice(mlkem_secret);
+            ikm.extend_from_slice(pairing_secret);
+            Hkdf::<Sha256>::new(Some(PROLOGUE), &ikm)
+                .expand(PAIR_PSK_INFO, &mut psk)
+                .map_err(|_| anyhow!("invalid HKDF length"))?;
+        }
     }
+    builder = builder.psk(0, &psk)?;
     Ok(if initiator {
         builder.build_initiator()?
     } else {
@@ -606,10 +639,21 @@ async fn authenticate_target(
         ),
     };
     let private = pairing::private_key(store)?;
+    let ek = EncapsulationKey::new(&ML_KEM_768, preamble.mlkem_ek())
+        .map_err(|_| anyhow!("invalid ML-KEM-768 encapsulation key"))?;
+    let (ct, mlkem_secret) = ek
+        .encapsulate()
+        .map_err(|_| anyhow!("ML-KEM-768 encapsulation failed"))?;
+    frames
+        .sink
+        .send(Bytes::copy_from_slice(ct.as_ref()))
+        .await?;
     let noise = handshake(
         &private,
         Some(&preamble.controller),
         pending.as_ref().map(|(_, secret)| secret),
+        mlkem_secret.as_ref(),
+        ct.as_ref(),
         &preamble,
         false,
     )?;
@@ -683,12 +727,37 @@ pub(crate) async fn authenticate_controller(
     secret: Option<&[u8; 16]>,
     mode: Mode,
 ) -> Result<(TransportState, PublicKey, TargetReady)> {
-    let preamble = Preamble::new(mode, public);
+    let dk = DecapsulationKey::generate(&ML_KEM_768)
+        .map_err(|_| anyhow!("failed to generate ML-KEM-768 key"))?;
+    let ek = dk
+        .encapsulation_key()
+        .map_err(|_| anyhow!("failed to derive ML-KEM-768 public key"))?
+        .key_bytes()
+        .map_err(|_| anyhow!("failed to encode ML-KEM-768 public key"))?;
+    let preamble = Preamble::new(mode, public, ek.as_ref())?;
     frames
         .sink
         .send(Bytes::copy_from_slice(&preamble.bytes))
         .await?;
-    let noise = handshake(private, peer, secret, &preamble, true)?;
+    let ct = timeout(HANDSHAKE_DEADLINE, frames.source.recv())
+        .await
+        .context("ML-KEM ciphertext did not arrive")??;
+    ensure!(
+        ct.len() == MLKEM_CT_LEN,
+        "ML-KEM ciphertext must be exactly {MLKEM_CT_LEN} bytes"
+    );
+    let mlkem_secret = dk
+        .decapsulate(Ciphertext::from(ct.as_ref()))
+        .map_err(|_| anyhow!("ML-KEM-768 decapsulation failed"))?;
+    let noise = handshake(
+        private,
+        peer,
+        secret,
+        mlkem_secret.as_ref(),
+        &ct,
+        &preamble,
+        true,
+    )?;
     let (mut transport, remote) = exchange(frames, noise).await?;
     if let Some(peer) = peer {
         ensure!(peer == &remote, "the target key changed");

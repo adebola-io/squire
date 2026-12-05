@@ -65,8 +65,53 @@
   padding-inline: var(--squire-space-2);
 }
 
-.chatView[data-mode="conversation"] {
-  padding-block-start: var(--squire-space-2);
+/*
+ * A new chat's backdrop: the welcome painting, cropped into its sky and dissolved into the canvas
+ * above the composer, so the input sits on the plain surface. It belongs to the pane rather than
+ * the content column, which shrinks when a conversation's header appears, so the painting stays
+ * put and only fades. `cover` keeps its proportions at any width, and its feathered border is
+ * trimmed off in the asset, which would otherwise show as a torn edge.
+ */
+.chatPaneMain::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  pointer-events: none;
+  background-image:
+    var(--chat-ambience-scrim), url("../../../assets/backdrops-optimized/Midnight Crossing.webp");
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+  mask-image: linear-gradient(to bottom, #000 0%, #000 55%, transparent 100%);
+  transition: opacity var(--squire-duration-enter) var(--chat-motion-easing);
+  /* It settles in from slightly enlarged, as the site's illustrations do. */
+  animation: chat-ambience-settle var(--chat-ambience-reveal-duration) var(--squire-easing-entrance);
+}
+
+@keyframes chat-ambience-settle {
+  from {
+    opacity: 0;
+    transform: scale(var(--chat-ambience-reveal-scale));
+  }
+}
+
+/* The light theme shows no painting: a pale blue sky that lightens into the canvas. */
+:global(:root[data-color-scheme="light"]) .chatPaneMain::before {
+  background-image: var(--chat-ambience-light-glow);
+}
+
+/* Opening a conversation settles the backdrop into the canvas. */
+.chatPaneMain:has(> .chatView[data-mode="conversation"])::before {
+  opacity: 0;
+  transition: opacity var(--squire-duration-enter) var(--chat-motion-easing);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chatPaneMain::before {
+    animation: none;
+    transition: none;
+  }
 }
 
 .homeIntro {
@@ -284,6 +329,15 @@
   );
   margin-inline: calc(-1 * var(--chat-clip-room));
   padding-inline: var(--chat-clip-room);
+  /* The transcript sizes the reply room against this box (see `.turn[data-reserve]`). */
+  container-type: size;
+  /* Fade only the end, under the composer. The header's rule already closes the top, and a top
+     fade dimmed the message a send scrolls up to sit there. */
+  mask-image: linear-gradient(
+    to bottom,
+    #000 calc(100% - var(--fade-scroll-size, 10%)),
+    rgb(0 0 0 / calc(1 - var(--innate-fade-scroll-end, 0)))
+  );
 }
 
 .transcript {
@@ -351,6 +405,16 @@
 /* Space messages apart. */
 .turn + .turn {
   padding-block-start: var(--squire-space-1);
+}
+
+/* The newest turn sent from this view fills the visible transcript, less the list's own padding,
+   so its reply grows into room that is already laid out instead of pushing the page up (see
+   `Transcript`). */
+.turn[data-reserve="true"] {
+  box-sizing: border-box;
+  min-block-size: calc(
+    100cqb - var(--squire-space-2) - var(--chat-pill-height) - var(--squire-space-1)
+  );
 }
 
 /* Turns the summary stands in for read quieter than the conversation that follows the line. */
@@ -449,7 +513,6 @@
 /* Space assistant replies and queued messages the same way. */
 .turn > .reply,
 .turn > .userMessage {
-  margin-block-start: var(--squire-space-1);
   padding-block-start: var(--squire-space-1);
 }
 
@@ -622,7 +685,6 @@
   min-inline-size: 0;
 
   align-items: center;
-  gap: var(--chat-action-gap);
   block-size: var(--chat-actions-height);
   opacity: 0;
   pointer-events: none;
@@ -912,8 +974,8 @@
   }
 
   & a {
-    color: light-dark(#1a5fb4, #9bc2ff);
-    text-decoration: underline;
+    color: light-dark(#485574, #9faec5);
+    text-decoration: underline dashed;
     text-underline-offset: 0.3em;
     text-decoration-color: color-mix(in srgb, currentColor, transparent 70%);
 
@@ -923,20 +985,30 @@
     }
   }
 
-  /* Mark web links without changing app routes, local files, or link text. */
+  /*
+   * Mark web links without changing app routes, local files, or link text.
+   * The mark must never wrap away from the last word. An inline-block would be an atomic
+   * inline, which browsers may break before, so this stays a plain inline box holding a
+   * word joiner (U+2060), which forbids a break on either side. The padding is the box's
+   * width: 0.18em of gap, then the 0.7em mark masked into its end. A zero line height keeps
+   * the box from growing the line.
+   */
   & a[href][target="_blank"]::after {
-    content: "";
+    content: "\2060";
     position: static;
     inset: auto;
-    display: inline-block;
-    inline-size: 0.7em;
-    block-size: 0.7em;
-    margin-inline-start: 0.18em;
-    vertical-align: -0.02em;
+    display: inline;
+    padding-inline-start: 0.88em;
+    line-height: 0;
     background-color: currentColor;
     opacity: 0.55;
     mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M15 3h6v6'/%3E%3Cpath d='m10 14 11-11'/%3E%3Cpath d='M21 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h6'/%3E%3C/svg%3E")
-      center / contain no-repeat;
+      right 0 top calc(50% + 0.06em) / 0.7em 0.7em no-repeat;
+  }
+
+  /* In right-to-left text the padding sits on the other side, so the mark moves with it. */
+  & a[href][target="_blank"]:dir(rtl)::after {
+    mask-position: left 0 top calc(50% + 0.06em);
   }
 
   /* Show unresolved relative paths as plain text. */
@@ -976,7 +1048,7 @@
     font: var(--log-font);
     padding-block: 0.1em;
     padding-inline: 0.3em;
-    background-color: light-dark(#0000000d, #ffffff21);
+    background-color: light-dark(#0000000d, #ffffff10);
     border-radius: var(--squire-round-xs);
     box-decoration-break: clone;
     -webkit-box-decoration-break: clone;
@@ -1083,11 +1155,20 @@
     }
   }
 
-  /* Use a stronger header divider and omit the last body divider. */
+  /*
+   * Frame the table and grid its cells with one stroke, mixed from the text colour so it
+   * reads clearly in both schemes. The frame closes the last row, so its divider is omitted.
+   * Separate borders let the frame take rounded corners.
+   */
   & table {
+    --table-stroke: color-mix(in srgb, var(--base) 28%, transparent);
+
     min-inline-size: max(100%, 38rem);
     inline-size: 100%;
-    border-collapse: collapse;
+    border: 1px solid var(--table-stroke);
+    border-radius: var(--squire-round-md);
+    border-collapse: separate;
+    border-spacing: 0;
     font-variant-numeric: tabular-nums;
   }
 
@@ -1095,21 +1176,25 @@
   & td {
     padding-block: var(--squire-space-1);
     padding-inline: var(--squire-space-1);
-    border-block-end: 1px solid var(--fainter-stroke);
+    border-block-end: 1px solid var(--table-stroke);
     text-align: start;
     vertical-align: top;
   }
 
+  & :where(th, td) + :where(th, td) {
+    border-inline-start: 1px solid var(--table-stroke);
+  }
+
+  /* Inset the outer columns from the frame. */
   & :where(th, td):first-child {
-    padding-inline-start: 0;
+    padding-inline-start: calc(var(--squire-space-1) * 1.5);
   }
 
   & :where(th, td):last-child {
-    padding-inline-end: 0;
+    padding-inline-end: calc(var(--squire-space-1) * 1.5);
   }
 
   & th {
-    border-block-end-color: var(--line-highlight);
     color: var(--shallow);
     font: var(--text-small);
     font-weight: 600;
@@ -1537,7 +1622,7 @@
   flex-direction: row;
   min-inline-size: 0;
   align-items: center;
-  padding-top: 0.75rem;
+  padding-top: var(--squire-space-half);
   gap: var(--squire-space-2);
 }
 
@@ -1759,10 +1844,18 @@
   }
 }
 
+/* The dragged row is the anchor; the preview sits on it and is translated by the pointer. */
+.historyItem[data-dragging="true"] {
+  anchor-name: --chat-drag-row;
+}
+
 .dragPreview {
   position: fixed;
-  inset-block-start: 0;
-  inset-inline-start: 0;
+  position-anchor: --chat-drag-row;
+  position-visibility: always;
+  top: anchor(top);
+  left: anchor(left);
+  inline-size: anchor-size(width);
   z-index: var(--squire-z-overlay);
   background-color: var(--innate-color-control);
   box-shadow: var(--innate-shadow-popover);
@@ -2140,8 +2233,7 @@
   min-width: 2ch;
   min-inline-size: 2ch;
   padding: 0;
-  font: var(--text-answer);
-  /* Match the displayed message's line height while editing. */
+  font: var(--text-body);
   line-height: var(--squire-leading-prose);
   color: var(--base);
   white-space: pre-wrap;
@@ -2244,13 +2336,38 @@
 .historyMenuTrigger {
   min-inline-size: 0;
   inline-size: 100%;
+
+  &[data-menu-anchor="true"] {
+    anchor-name: --history-actions-anchor;
+  }
 }
 
-/* The history context menu wears the shared options menu's look; this places it, at the pointer,
- * and in the modal sidebar on mobile. */
+/* Zero-size fixed anchor placed at the pointer for right-click / long-press menus. */
+.historyMenuPointAnchor {
+  position: fixed;
+  inline-size: 0;
+  block-size: 0;
+  pointer-events: none;
+  anchor-name: --history-actions-anchor;
+}
+
+/* The history context menu wears the shared options menu's look; CSS anchors it to either the
+ * pointer or the focused row and flips it inside the viewport automatically. */
 .historyActionsMenu {
   position: fixed;
+  position-anchor: --history-actions-anchor;
   inset: auto;
+  top: anchor(bottom);
+  left: anchor(left);
+  position-try-fallbacks:
+    flip-block,
+    flip-inline,
+    flip-block flip-inline;
+  /* Keep a gap from the window edge: end margins count toward overflow but do not move the menu
+   * off its anchor, and flip with it. */
+  margin: 0;
+  margin-block-end: var(--squire-space-1);
+  margin-inline-end: var(--squire-space-1);
   z-index: var(--squire-z-overlay);
   max-inline-size: calc(100dvw - var(--squire-space-2));
   overflow: visible;
@@ -2585,6 +2702,12 @@
   }
 }
 
+/* Staged images open in the image viewer, like sent ones. */
+.attachZoom {
+  padding: 0;
+  cursor: zoom-in;
+}
+
 /* Keep file metadata on one line and truncate the name beside the file-type icon. */
 .attachFile {
   flex-direction: row;
@@ -2821,7 +2944,6 @@
   text-overflow: ellipsis;
 }
 .modelOptions {
-  min-inline-size: var(--squire-space-17);
   margin-inline-start: auto;
   font: var(--text-small);
 }
@@ -2899,10 +3021,11 @@
   inline-size: min(var(--squire-space-17), 100%);
   block-size: 0.75em;
 }
+/* Sized to its mark and name, so a short name leaves no empty space at the end; a long one
+   truncates at the maximum width. The loading skeleton sets its own width. */
 .modelTrigger {
   display: inline-flex;
   flex-direction: row;
-  min-inline-size: var(--squire-space-17);
   /* One height while loading and loaded, so the skeleton never shifts what is around it. */
   min-block-size: calc(max(1lh, var(--squire-space-2)) + 2 * var(--squire-click-pad-block));
   & > :nth-child(2) {
@@ -3326,6 +3449,7 @@
 }
 
 .chatPaneMain {
+  position: relative;
   display: flex;
   flex-direction: column;
   flex: 1 1 0;
@@ -3469,7 +3593,12 @@
   margin-inline: calc(var(--squire-space-half) * -1);
   padding: var(--squire-space-quarter) var(--squire-space-half);
   overflow: hidden;
+  border: 0;
   border-radius: var(--squire-round-sm);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
   text-overflow: ellipsis;
   white-space: nowrap;
   cursor: text;
@@ -3481,10 +3610,39 @@
   }
 
   /* Editing looks like the sidebar's rename: the stronger hover surface, no outline. */
-  &:focus {
+  &:focus-visible,
+  &.paneBarTitleInput {
     text-overflow: clip;
     background-color: var(--hover-state);
   }
+}
+
+/*
+ * Size the title field to its text, like the title it replaces: a hidden copy of the draft shares
+ * the input's grid cell and sets the column's width, up to the space the header has.
+ */
+.paneBarTitleSizer {
+  display: inline-grid;
+  grid-template-columns: minmax(0, max-content);
+  min-inline-size: 0;
+  margin-inline: calc(var(--squire-space-half) * -1);
+
+  &::after {
+    content: attr(data-value) " ";
+    grid-area: 1 / 1;
+    block-size: 0;
+    padding-inline: var(--squire-space-half);
+    overflow: hidden;
+    font: inherit;
+    white-space: pre;
+    visibility: hidden;
+  }
+}
+
+.paneBarTitleInput {
+  grid-area: 1 / 1;
+  inline-size: 100%;
+  margin-inline: 0;
 }
 
 .paneFocusDot {
@@ -4062,4 +4220,21 @@
   &:focus-visible {
     background-color: var(--hover-state-lighter);
   }
+}
+
+/* A message's time, after its actions: muted, and never squeezed by the buttons. */
+.messageTime {
+  flex: none;
+  padding-inline: var(--squire-space-half);
+  font: var(--text-small);
+  color: var(--chat-text-muted);
+  white-space: nowrap;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* The user row is shifted out so its last icon meets the bubble's edge; pull the time back in
+   so its text, now the last item, meets that edge instead. */
+.userMessage > .messageActions > .messageTime {
+  margin-inline-end: var(--squire-click-pad-block);
 }

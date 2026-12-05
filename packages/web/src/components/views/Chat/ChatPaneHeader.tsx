@@ -1,4 +1,4 @@
-import { Cell, If, onSetup } from "retend";
+import { Cell, If, onConnected } from "retend";
 import { Icon } from "squire-ui";
 
 import { AppLink } from "@/components/ui/AppLink";
@@ -7,6 +7,8 @@ import { renameConversation } from "@/platform/desktopClient";
 import { LOCAL_DEVICE } from "@/platform/deviceScope";
 import { useChat } from "@/scopes/ChatScope";
 import { routinePath } from "@/scopes/RoutinesScope";
+import { useAutoFocus } from "@/utils/hooks";
+import { renameFieldKeyDown } from "@/utils/renameField";
 
 import { RoutineRunsMenu } from "./RoutineRunsMenu";
 
@@ -18,80 +20,98 @@ interface HeaderTitleProps {
 
 /**
  * The conversation's title, edited in place: click to edit, and leaving the field saves. Enter
- * saves, Escape restores, and an empty title keeps the old one. The text is set by hand rather
- * than bound, so an edit in progress is never overwritten.
+ * saves, Escape restores, and an empty title keeps the old one.
  */
 function HeaderTitle(props: HeaderTitleProps) {
   const { title } = props;
   const { selected, conversationUpdated } = useChat();
-  const field = Cell.source<HTMLElement | null>(null);
+  const inputRef = Cell.source<HTMLInputElement | null>(null);
+  const buttonRef = Cell.source<HTMLButtonElement | null>(null);
+  const editing = Cell.source(false);
+  const draft = Cell.source("");
   const rename = Cell.task(async (next: string) => {
     const ref = selected.peek();
     if (ref === null) return;
     const updated = await renameConversation(ref.device, ref.id, next);
     conversationUpdated(ref, updated);
   });
+  const buttonLabel = Cell.derived(() => `Rename chat: ${title.get()}`);
+  // Enter or Escape ends the edit from the keyboard: put focus back on the title, not the page.
+  let refocusTitle = false;
 
-  const show = (text: string) => {
-    const element = field.peek();
-    if (element !== null && element !== document.activeElement) element.textContent = text;
-  };
-  // Like the sidebar's rename: the whole title is selected, ready to type over. A frame later, so
-  // the click that focused the field does not collapse the selection to a caret.
-  const handleFocus = (event: FocusEvent) => {
-    const element = event.currentTarget as HTMLElement;
-    requestAnimationFrame(() => {
-      if (document.activeElement !== element) return;
-      const range = document.createRange();
-      range.selectNodeContents(element);
-      const selection = getSelection();
-      selection?.removeAllRanges();
-      selection?.addRange(range);
+  const startEdit = () => {
+    Cell.batch(() => {
+      draft.set(title.peek());
+      editing.set(true);
     });
   };
-  const handleBlur = (event: FocusEvent) => {
-    const element = event.currentTarget as HTMLElement;
-    const next = (element.textContent ?? "").trim();
-    element.scrollLeft = 0;
-    if (next === "" || next === title.peek()) {
-      element.textContent = title.peek();
-      return;
-    }
-    element.textContent = next;
+  const cancelEdit = () => {
+    editing.set(false);
+  };
+  const saveEdit = () => {
+    if (!editing.peek()) return;
+    const next = draft.peek().trim();
+    editing.set(false);
+    if (next === "" || next === title.peek()) return;
     void rename.runWith(next);
   };
-  const handleKeyDown = (event: KeyboardEvent) => {
-    const element = event.currentTarget as HTMLElement;
-    if (event.key === "Enter") {
-      event.preventDefault();
-      element.blur();
-    } else if (event.key === "Escape") {
-      event.preventDefault();
-      event.stopPropagation();
-      element.textContent = title.peek();
-      element.blur();
-    }
+  const handleInput = (event: Event) => {
+    draft.set((event.currentTarget as HTMLInputElement).value);
   };
+  // The sidebar rename's keys: Enter saves, Escape cancels.
+  const handleKeyDown = renameFieldKeyDown({
+    onCommit: () => {
+      refocusTitle = true;
+      saveEdit();
+    },
+    onCancel: () => {
+      refocusTitle = true;
+      cancelEdit();
+    },
+  });
 
-  title.listen(show);
-  field.listen(() => show(title.peek()));
-  onSetup(() => show(title.peek()));
+  useAutoFocus(inputRef, { selection: "all" });
+  onConnected(buttonRef, (button) => {
+    if (!refocusTitle) return;
+    refocusTitle = false;
+    button.focus();
+  });
+  selected.listen(() => {
+    if (editing.peek()) editing.set(false);
+  });
 
   return (
     <>
       <ErrorToast error={rename.error} />
-      <span
-        ref={field}
-        role="textbox"
-        aria-label="Chat title"
-        title={title}
-        contenteditable="plaintext-only"
-        spellcheck={false}
-        class={classes.paneBarTitleText}
-        onFocus={handleFocus}
-        onBlur={handleBlur}
-        onKeyDown={handleKeyDown}
-      />
+      {If(editing, {
+        true: () => (
+          <span data-value={draft} class={classes.paneBarTitleSizer}>
+            <input
+              ref={inputRef}
+              type="text"
+              aria-label="Chat title"
+              value={draft}
+              spellcheck={false}
+              class={[classes.paneBarTitleText, classes.paneBarTitleInput]}
+              onInput={handleInput}
+              onBlur={saveEdit}
+              onKeyDown={handleKeyDown}
+            />
+          </span>
+        ),
+        false: () => (
+          <button
+            ref={buttonRef}
+            type="button"
+            aria-label={buttonLabel}
+            title={title}
+            class={classes.paneBarTitleText}
+            onClick={startEdit}
+          >
+            {title}
+          </button>
+        ),
+      })}
     </>
   );
 }

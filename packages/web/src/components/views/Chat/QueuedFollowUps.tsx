@@ -47,7 +47,7 @@ function QueuedRow(props: QueuedRowProps) {
     return list.length > 0 && list[list.length - 1].id === message.id;
   });
   const remove = () => void removeQueued(message.id);
-  const actions = (
+  const actions = () => (
     <>
       <button
         type="button"

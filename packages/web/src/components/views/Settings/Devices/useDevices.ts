@@ -136,9 +136,23 @@ export function useDevices() {
   const rowError = Cell.derived(() => failure(unpairTask.error.get() ?? endTask.error.get()));
   const failed = Cell.derived(() => (rowError.get() === null ? null : attempt.get()));
 
+  // While Add device is open, a string close to expiring is replaced in place.
   renewDue.listen((due) => {
     if (due && !issueTask.pending.get()) void issueTask.runWith(null);
   });
+
+  /**
+   * Have a usable pairing string before Add device opens, so the dialog opens complete. Null
+   * when the current string is still good, so the dialog can open at once. A failure is left
+   * in `inviteError` for the dialog to show.
+   */
+  const prepare = (): Promise<void> | null => {
+    if (invitationLeft.get() >= RENEW_BEFORE_MS) return null;
+    return issueTask.runWith(null).then(
+      () => {},
+      () => {},
+    );
+  };
 
   const pair = (value: string) => {
     if (pairTask.pending.get()) return;
@@ -165,8 +179,8 @@ export function useDevices() {
     loadError,
     retry: () => snapshot.revalidate(),
     showing,
+    prepare,
     pairingString,
-    invitationLeft,
     inviteError,
     pairText,
     pairTask,

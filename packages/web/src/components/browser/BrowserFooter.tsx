@@ -12,7 +12,7 @@ interface BrowserFooterProps {
 
 export function BrowserFooter(props: BrowserFooterProps) {
   const { view, error } = props;
-  const { status, detachError, otherController, reducedDetail, claimControl, overview } = view;
+  const { status, detachError, otherController, reducedDetail, claimControl } = view;
   const feedback = Cell.derived(() => detachError.get() ?? error.get() ?? status.get());
   // Ownership and sustained reduced detail are reflected in status.
   const notice = Cell.derived(() =>
@@ -22,9 +22,7 @@ export function BrowserFooter(props: BrowserFooterProps) {
         ? "Showing reduced detail to keep the stream responsive."
         : null,
   );
-  const message = Cell.derived(() =>
-    overview.get() ? (detachError.get() ?? error.get()) : (feedback.get() ?? notice.get()),
-  );
+  const message = Cell.derived(() => feedback.get() ?? notice.get());
   return If(message, (text) => (
     <footer role="status" class={classes.footer}>
       {text}

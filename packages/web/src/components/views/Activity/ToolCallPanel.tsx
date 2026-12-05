@@ -312,7 +312,7 @@ export function ToolCallPanel(props: ToolCallPanelProps) {
             <Icon name="bolt" class={classes.toolCallPanelIcon} />
             {s.duration}
             <Icon name="clock" class={classes.toolCallPanelIcon} />
-            <time dateTime={s.startedAt}>{s.dateRan}</time>
+            <time {...{ datetime: s.startedAt }}>{s.dateRan}</time>
           </p>
         </div>
         <section class={classes.toolCallPanelSection}>

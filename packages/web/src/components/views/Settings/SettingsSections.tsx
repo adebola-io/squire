@@ -21,6 +21,12 @@ export const SETTINGS_SECTIONS = [
     exact: false,
   },
   {
+    path: "/settings/routines",
+    name: "Routines",
+    icon: "routine",
+    exact: false,
+  },
+  {
     path: "/settings/devices",
     name: "Devices",
     icon: "computer",

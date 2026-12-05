@@ -103,12 +103,6 @@
   }
 }
 
-/* How long the string keeps working: sits right under it. */
-.validity {
-  font: var(--text-small);
-  color: var(--chat-text-muted);
-}
-
 .actionRow {
   display: flex;
   flex-direction: row;
@@ -160,16 +154,43 @@
   }
 }
 
-/* Widest label ("Copied") plus its icon, gap and padding: every action label shares an axis. */
+/* Icon-only actions (copy, pair): square, as tall as the field beside them. */
 .action:is(.action) {
   flex: none;
-  inline-size: var(--squire-space-15);
+  inline-size: var(--squire-space-6);
+  block-size: var(--squire-space-6);
+  padding: 0;
   justify-content: center;
-  gap: var(--squire-space-1);
 }
 
 .actionIcon {
   flex: none;
   inline-size: var(--squire-space-2);
   block-size: var(--squire-space-2);
+}
+
+/* An icon that becomes a spinner in place while its button's work runs. */
+.triggerIcon[data-spinning="true"] {
+  animation: devices-spin 0.8s linear infinite;
+}
+
+@keyframes devices-spin {
+  to {
+    rotate: 1turn;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .triggerIcon[data-spinning="true"] {
+    animation-duration: 2.4s;
+  }
+}
+
+.srOnly {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }

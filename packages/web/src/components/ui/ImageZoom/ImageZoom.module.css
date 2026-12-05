@@ -1,6 +1,4 @@
 .frame {
-  --image-zoom-duration: 320ms;
-
   display: block;
   inline-size: 100%;
   block-size: 100%;
@@ -26,12 +24,6 @@
   border-radius: var(--squire-round-lg);
   /* Crop the original image without stretching its pixels during the viewport resize. */
   overflow: clip;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .frame {
-    --image-zoom-duration: 1ms;
-  }
 }
 
 .dialog {

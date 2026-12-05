@@ -1,4 +1,4 @@
-import type { Cell, SourceCell } from "retend";
+import { Cell, type SourceCell } from "retend";
 
 const EDGE_WIDTH = 36;
 const DRAG_SLOP = 12;
@@ -8,9 +8,14 @@ const FLING_VELOCITY = 0.45;
 export interface SidebarRuntimeOptions {
   element: HTMLDialogElement;
   panel: HTMLElement;
+  drawerWidth: Cell<number>;
   sidebarIsOpen: SourceCell<boolean>;
   isNarrow: Cell<boolean>;
   prefersReducedMotion: Cell<boolean>;
+  swiping: SourceCell<boolean>;
+  contentHidden: SourceCell<boolean>;
+  progress: SourceCell<string | undefined>;
+  panelTransform: SourceCell<string | undefined>;
   subscribeRoute: (listener: () => void) => () => void;
 }
 
@@ -36,28 +41,36 @@ function findTouch(touches: TouchList, id: number): Touch | undefined {
 
 /** Mount mobile gestures and synchronize the native modal with the shared sidebar cell. */
 export function mountSidebar(options: SidebarRuntimeOptions) {
-  const { element, panel, sidebarIsOpen, isNarrow, prefersReducedMotion, subscribeRoute } = options;
+  const {
+    element,
+    panel,
+    drawerWidth,
+    sidebarIsOpen,
+    isNarrow,
+    prefersReducedMotion,
+    swiping,
+    contentHidden,
+    progress: progressStyle,
+    panelTransform,
+    subscribeRoute,
+  } = options;
   let gesture: Gesture | null = null;
   // Tracks the last open state `sync` handled, so it can tell a real toggle (which animates)
   // from a sync caused by a layout change (which does not).
   let wasOpen = sidebarIsOpen.peek();
 
   const clearStyles = () => {
-    panel.style.removeProperty("transform");
-    element.style.removeProperty("--sidebar-progress");
-    delete element.dataset.swiping;
+    Cell.batch(() => {
+      panelTransform.set(undefined);
+      progressStyle.set(undefined);
+      swiping.set(false);
+    });
   };
   // Skip rendering and focusability only when the sidebar is fully closed. Flipping `inert`
   // here instead would restyle the entire chat list on every toggle, before the animation
   // starts; `content-visibility` does not inherit and is a one-element change.
   const setContentHidden = (hidden: boolean) => {
-    if (hidden) {
-      if (!element.hasAttribute("data-sidebar-hidden")) {
-        element.setAttribute("data-sidebar-hidden", "");
-      }
-    } else if (element.hasAttribute("data-sidebar-hidden")) {
-      element.removeAttribute("data-sidebar-hidden");
-    }
+    if (contentHidden.peek() !== hidden) contentHidden.set(hidden);
   };
   const finishTransition = () => {
     if (sidebarIsOpen.get()) {
@@ -73,8 +86,10 @@ export function mountSidebar(options: SidebarRuntimeOptions) {
     if (event.target === panel && event.propertyName === "transform") finishTransition();
   };
   const animateTo = (open: boolean) => {
-    panel.style.transform = open ? "translate3d(0, 0, 0)" : "translate3d(-100%, 0, 0)";
-    element.style.setProperty("--sidebar-progress", open ? "1" : "0");
+    Cell.batch(() => {
+      panelTransform.set(open ? "translateX(0)" : "translateX(-100%)");
+      progressStyle.set(open ? "1" : "0");
+    });
   };
 
   const stopTracking = () => {
@@ -86,7 +101,7 @@ export function mountSidebar(options: SidebarRuntimeOptions) {
   const settle = (open: boolean) => {
     const progress = gesture?.progress ?? (sidebarIsOpen.get() ? 1 : 0);
     stopTracking();
-    delete element.dataset.swiping;
+    swiping.set(false);
     animateTo(open);
     if (sidebarIsOpen.get() !== open) sidebarIsOpen.set(open);
     if (prefersReducedMotion.peek() || Math.abs(progress - Number(open)) < 0.001) {
@@ -118,21 +133,24 @@ export function mountSidebar(options: SidebarRuntimeOptions) {
         return;
 
       current.dragging = true;
-      element.dataset.swiping = "";
+      swiping.set(true);
       if (!current.wasOpen) {
-        panel.style.transform = "translate3d(-100%, 0, 0)";
-        element.style.setProperty("--sidebar-progress", "0");
+        Cell.batch(() => {
+          panelTransform.set("translateX(-100%)");
+          progressStyle.set("0");
+        });
         element.showModal();
       }
-      current.width = panel.getBoundingClientRect().width;
+      current.width = Math.max(1, drawerWidth.peek());
     }
 
     if (event.cancelable) event.preventDefault();
     const progress = Math.max(0, Math.min(1, (current.wasOpen ? 1 : 0) + dx / current.width));
     current.progress = progress;
-    // Skip reactivity and layout during the drag: only composite transform and opacity.
-    panel.style.transform = "translate3d(" + (progress - 1) * current.width + "px, 0, 0)";
-    element.style.setProperty("--sidebar-progress", String(progress));
+    Cell.batch(() => {
+      panelTransform.set(`translateX(${(progress - 1) * current.width}px)`);
+      progressStyle.set(String(progress));
+    });
 
     if (event.timeStamp - current.sampleTime >= 40) {
       current.sampleX = current.lastX;

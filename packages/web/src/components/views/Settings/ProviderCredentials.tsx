@@ -37,10 +37,9 @@ export function ProviderCredentials(props: ProviderCredentialsProps) {
           <input
             ref={secretRef}
             id="provider-api-key-control"
-            type={visibility.inputType}
+            {...visibility.attributes}
             value={secret}
             aria-describedby="provider-api-key-description"
-            {...{ autocomplete: "new-password" }}
             placeholder={placeholder}
             onInput={(event) => {
               secret.set((event.currentTarget as HTMLInputElement).value);

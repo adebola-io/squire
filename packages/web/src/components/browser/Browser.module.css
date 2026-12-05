@@ -116,10 +116,8 @@
   /* Fit the remote viewport within BOTH screen constraints before sizing
      the chrome. Independent width/height caps letterbox the browser surface. */
   --browser-frame-border: calc(2 * var(--squire-browser-rule-width));
-  --browser-chrome-height: calc(
-    var(--squire-browser-tabs-height) + var(--squire-browser-toolbar-height) +
-      var(--browser-frame-border)
-  );
+  --browser-toolbar-height: calc(var(--squire-space-5) + var(--squire-space-half));
+  --browser-chrome-height: calc(var(--browser-toolbar-height) + var(--browser-frame-border));
   --browser-fit-width: min(
     var(--browser-content-width, var(--squire-browser-width)),
     calc(100dvw - var(--squire-space-4) - var(--browser-frame-border)),
@@ -138,7 +136,7 @@
   padding: 0;
   overflow: hidden;
   border: var(--squire-browser-rule-width) solid var(--line-highlight);
-  border-radius: calc(var(--squire-round-lg) + var(--squire-space-1));
+  border-radius: var(--squire-round-md);
   background: var(--background);
   color: var(--base);
   box-shadow: 0 var(--squire-space-3) var(--squire-space-9)
@@ -176,80 +174,6 @@
   overflow: hidden;
 }
 
-/* Desktop browser tab strip: tabs scroll separately from the fixed collapse action. */
-.tabs {
-  display: flex;
-  flex: 0 0 var(--squire-browser-tabs-height);
-  align-items: stretch;
-  min-inline-size: 0;
-  gap: var(--squire-space-quarter);
-  padding-inline: var(--squire-space-half);
-  overflow: hidden;
-  background: color-mix(in srgb, var(--background) 75%, var(--foreground));
-  border-block-end: var(--squire-browser-rule-width) solid var(--fainter-stroke);
-}
-.tabScroller[data-direction="horizontal"] {
-  display: flex;
-  flex: 1 1 0;
-  align-items: end;
-  min-inline-size: 0;
-  width: auto;
-  gap: var(--squire-space-half);
-  overflow-x: auto;
-  overflow-y: hidden;
-  scrollbar-width: none;
-}
-.tabScroller::-webkit-scrollbar {
-  display: none;
-}
-.tab {
-  position: relative;
-  display: flex;
-  flex: 0 1 var(--squire-browser-tab-max-width);
-  align-items: center;
-  min-inline-size: var(--squire-browser-tab-min-width);
-  max-inline-size: var(--squire-browser-tab-max-width);
-  block-size: calc(100% - var(--squire-space-half));
-  border-radius: 0;
-  color: var(--shallow);
-  transition: background var(--squire-duration-fast) var(--squire-easing-standard);
-}
-.tab:first-child {
-  border-start-start-radius: calc(var(--squire-round-lg) + var(--squire-space-half));
-}
-.tab[data-selected] {
-  background: var(--selected-state);
-  color: var(--base);
-}
-.tab:not([data-selected]):hover,
-.tab:not([data-selected]):focus-within {
-  background: var(--hover-state-lighter);
-  color: var(--base);
-}
-.tabSelect:hover,
-.tabSelect:focus-visible {
-  color: var(--base);
-}
-.tabRemove:hover,
-.tabRemove:focus-visible {
-  background: var(--hover-state);
-  border-radius: var(--squire-round-sm);
-  color: var(--base);
-}
-.tabSelect {
-  display: flex;
-  flex: 1 1 0;
-  align-items: center;
-  justify-content: start;
-  gap: var(--squire-space-1);
-  min-inline-size: 0;
-  min-block-size: 0;
-  block-size: 100%;
-  padding-inline: var(--squire-space-1);
-  font: var(--text-small);
-  text-align: start;
-  border-radius: inherit;
-}
 .favicon,
 .faviconFallback {
   flex: none;
@@ -257,79 +181,217 @@
   block-size: var(--squire-space-2);
   object-fit: contain;
 }
-.tabTitle {
+
+/* The Tabs toggle sits at the address bar's far left, open or closed, and looks pressed while
+   its list is showing. */
+.tabListToggle.tabListToggle {
+  display: grid;
+  place-items: center;
+  flex: none;
+  inline-size: var(--squire-space-4);
+  min-inline-size: 0;
+  min-block-size: 0;
+  block-size: var(--squire-space-4);
+  padding: 0;
+  border-radius: var(--squire-round-sm);
+}
+.tabListToggle:hover,
+.tabListToggle:focus-visible {
+  background: var(--hover-state-lighter);
+  color: var(--base);
+}
+.tabListToggle[data-open="true"] {
+  background: var(--selected-state);
+  color: var(--base);
+}
+.tabListToggle svg {
+  inline-size: calc(var(--squire-space-2) + var(--squire-browser-rule-width));
+  block-size: calc(var(--squire-space-2) + var(--squire-browser-rule-width));
+}
+
+/* The Tabs list floats beneath its toggle, over the page, so the page never resizes. It uses the
+   shared popover's elevation and radius, tinted to match the browser chrome. */
+.tabList.tabList {
+  --browser-working: light-dark(#c57b00, #e2a541);
+  --browser-tab-indent: calc(
+    var(--squire-space-2) + var(--squire-space-1) - var(--squire-space-quarter)
+  );
+  display: flex;
+  flex-direction: column;
+  inline-size: calc(var(--squire-space-17) * 2);
+  max-inline-size: calc(100dvw - var(--squire-space-4));
+  max-block-size: min(70dvh, calc(var(--squire-space-17) * 4));
+  overflow-x: hidden;
+  overflow-y: auto;
+  /* The "Tabs" heading's row leaves room above; the end gets as much below. */
+  padding-block-end: calc(var(--squire-space-2) + var(--squire-space-half));
+  padding-inline-end: calc(var(--squire-space-1) + var(--squire-space-half));
+  background: var(--foreground);
+  color: var(--base);
+}
+.tabListHeading {
+  display: flex;
+  align-items: center;
+  block-size: calc(var(--squire-space-3) + var(--squire-space-1) - var(--squire-space-quarter));
+  margin: 0;
+  padding-inline: var(--squire-space-1);
+  font: var(--text-small);
+  font-weight: 500;
+}
+.tabGroup {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--squire-space-quarter);
+}
+/* A thin guide joins an owner's tabs to its heading. */
+.tabGroup::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: calc(var(--squire-space-2) - var(--squire-browser-rule-width));
+  inset-block: calc(var(--squire-space-4)) calc(var(--squire-space-2));
+  inline-size: var(--squire-browser-rule-width);
+  background: var(--line-highlight);
+}
+.tabGroupHeading {
+  display: flex;
+  align-items: center;
+  gap: var(--squire-space-1);
+  min-inline-size: 0;
+  block-size: calc(var(--squire-space-3) + var(--squire-space-half));
+  margin: 0;
+  padding-inline: var(--squire-space-1);
+  color: var(--shallow);
+  font: var(--text-small);
+  font-weight: 500;
+}
+.tabGroupIcon {
+  flex: none;
+  inline-size: calc(var(--squire-space-2) - var(--squire-space-quarter));
+  block-size: calc(var(--squire-space-2) - var(--squire-space-quarter));
+}
+.tabGroupTitle,
+.tabRowTitle {
+  flex: 0 1 auto;
   min-inline-size: 0;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-.tabRemove {
-  display: grid;
-  place-items: center;
-  flex: 0 0 var(--squire-space-3);
+.tabGroupRows {
+  display: flex;
+  flex-direction: column;
+  gap: var(--squire-space-quarter);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.tabRow {
+  display: flex;
+  align-items: center;
+  margin-inline-start: var(--browser-tab-indent);
+  block-size: var(--squire-space-4);
+  border-radius: var(--squire-round-sm);
+  color: var(--base);
+}
+.tabRow[data-selected] {
+  background: var(--selected-state);
+}
+.tabRow:not([data-selected]):hover,
+.tabRow:not([data-selected]):focus-within {
+  background: var(--hover-state-lighter);
+}
+.tabRowSelect.tabRowSelect {
+  display: flex;
+  flex: 1 1 0;
+  align-items: center;
+  justify-content: start;
+  gap: calc(var(--squire-space-1) + var(--squire-space-quarter));
   min-inline-size: 0;
   min-block-size: 0;
   block-size: 100%;
-  padding: 0;
-  opacity: 0;
+  padding-inline: var(--squire-space-1) var(--squire-space-half);
+  border-radius: inherit;
+  color: inherit;
+  font: var(--text-small);
+  text-align: start;
 }
-.tabRemove svg {
-  inline-size: var(--squire-space-2);
-  block-size: var(--squire-space-2);
-}
-.tab[data-selected] .tabRemove,
-.tab:hover .tabRemove,
-.tab:focus-within .tabRemove {
-  opacity: 1;
-}
-.tabActions {
-  display: flex;
-  align-items: center;
+/* An agent acting in the tab now. */
+.tabRowWorking {
   flex: none;
-  gap: var(--squire-space-half);
-  min-inline-size: 0;
+  inline-size: calc(var(--squire-space-1) - var(--squire-space-quarter));
+  block-size: calc(var(--squire-space-1) - var(--squire-space-quarter));
+  border-radius: var(--squire-round-full);
+  background: var(--browser-working);
+  animation: browser-working-pulse 2.4s ease-in-out infinite;
 }
-.tabCollapse,
-.mobileTabCount {
+@keyframes browser-working-pulse {
+  0%,
+  100% {
+    opacity: 0.5;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+.tabRowRemove.tabRowRemove {
   display: grid;
   place-items: center;
   flex: none;
-  min-inline-size: var(--squire-space-4);
-  min-block-size: var(--squire-space-4);
+  inline-size: calc(var(--squire-space-2) + var(--squire-space-half));
+  min-inline-size: 0;
+  min-block-size: 0;
+  block-size: calc(var(--squire-space-2) + var(--squire-space-half));
+  margin-inline-end: var(--squire-space-half);
+  padding: 0;
+  border-radius: var(--squire-round-sm);
+  color: var(--shallow);
+  opacity: 0;
+}
+.tabRowRemove svg {
+  inline-size: var(--squire-space-2);
+  block-size: var(--squire-space-2);
+}
+.tabRow[data-selected] .tabRowRemove,
+.tabRow:hover .tabRowRemove,
+.tabRow:focus-within .tabRowRemove {
+  opacity: 1;
+}
+.tabRowRemove:hover,
+.tabRowRemove:focus-visible {
+  background: var(--hover-state);
+  color: var(--base);
+}
+.collapse.collapse {
+  display: grid;
+  place-items: center;
+  flex: none;
+  inline-size: var(--squire-space-4);
+  min-inline-size: 0;
+  min-block-size: 0;
   block-size: var(--squire-space-4);
   padding: 0;
   border-radius: var(--squire-round-sm);
 }
-.tabCollapse:hover,
-.tabCollapse:focus-visible,
-.mobileTabCount:hover,
-.mobileTabCount:focus-visible {
-  color: var(--base);
+.collapse:hover,
+.collapse:focus-visible {
   background: var(--hover-state-lighter);
+  color: var(--base);
 }
-.tabCollapse svg {
+.collapse svg {
   inline-size: calc(var(--squire-space-2) + var(--squire-space-quarter));
   block-size: calc(var(--squire-space-2) + var(--squire-space-quarter));
-}
-.mobileTabCount {
-  border: var(--squire-browser-rule-width) solid var(--line-highlight);
-  color: var(--base);
-  font: var(--text-small);
-  font-variant-numeric: tabular-nums;
-}
-.mobileTabCount[aria-expanded="true"] {
-  background: var(--hover-state);
 }
 
 /* Navigation and the read-only location. The shared viewport picker is on the right. */
 .toolbar {
   display: flex;
   align-items: center;
-  flex: 0 0 var(--squire-browser-toolbar-height);
+  flex: 0 0 var(--browser-toolbar-height);
   min-inline-size: 0;
-  gap: var(--squire-space-1);
+  gap: var(--squire-space-half);
   padding-inline: var(--squire-space-1);
-  background: color-mix(in srgb, var(--foreground) 75%, var(--line-highlight));
+  background: var(--foreground);
   border-block-end: var(--squire-browser-rule-width) solid var(--fainter-stroke);
   color: var(--shallow);
 }
@@ -337,7 +399,8 @@
   display: grid;
   place-items: center;
   flex: none;
-  min-inline-size: var(--squire-space-3);
+  inline-size: var(--squire-space-4);
+  min-inline-size: 0;
   min-block-size: 0;
   block-size: var(--squire-space-4);
   padding: 0;
@@ -349,27 +412,31 @@
   color: var(--base);
 }
 .iconButton svg {
-  inline-size: var(--squire-space-2);
-  block-size: var(--squire-space-2);
+  inline-size: calc(var(--squire-space-2) + var(--squire-space-quarter));
+  block-size: calc(var(--squire-space-2) + var(--squire-space-quarter));
 }
 .address {
   display: flex;
   flex: 1 1 0;
   align-items: center;
-  gap: var(--squire-space-half);
+  gap: var(--squire-space-1);
   min-inline-size: 0;
-  block-size: var(--squire-browser-url-height);
-  padding-inline: var(--squire-space-1);
-  border: var(--squire-browser-rule-width) solid var(--line-highlight);
+  block-size: var(--squire-space-4);
+  margin-inline: var(--squire-space-half);
+  padding-inline: calc(var(--squire-space-1) + var(--squire-space-half));
   border-radius: var(--squire-round-sm);
-  background: color-mix(in srgb, var(--background) 75%, transparent);
-  color: var(--base);
-  font: var(--text-small);
+  background: var(--background);
+  color: var(--shallow);
+  font: var(--text-body);
 }
 .address svg {
   flex: none;
-  inline-size: calc(var(--squire-space-2) - var(--squire-space-half));
-  block-size: calc(var(--squire-space-2) - var(--squire-space-half));
+  inline-size: calc(var(--squire-space-2) - var(--squire-space-quarter));
+  block-size: calc(var(--squire-space-2) - var(--squire-space-quarter));
+}
+/* Like a browser's own address bar: the site stands out, the rest of the address recedes. */
+.addressHost {
+  color: var(--base);
 }
 .address span {
   overflow: hidden;
@@ -382,10 +449,9 @@
   flex: none;
   gap: var(--squire-space-half);
   inline-size: var(--squire-browser-size-control-width);
-  min-block-size: var(--squire-browser-url-height);
-  block-size: var(--squire-browser-url-height);
-  padding-inline: var(--squire-space-1);
-  border: var(--squire-browser-rule-width) solid var(--line-highlight);
+  min-block-size: var(--squire-space-4);
+  block-size: var(--squire-space-4);
+  padding-inline: calc(var(--squire-space-1) + var(--squire-space-half));
   border-radius: var(--squire-round-sm);
   background: var(--background);
   color: var(--base);
@@ -394,7 +460,6 @@
 .resizeTrigger:hover,
 .resizeTrigger:focus-visible,
 .resizeTrigger[aria-expanded="true"] {
-  border-color: var(--shallow);
   background: var(--hover-state-lighter);
 }
 .resizeTrigger svg {
@@ -535,7 +600,7 @@
   min-block-size: var(--squire-space-5);
   padding: calc(var(--squire-space-1) + var(--squire-space-quarter)) var(--squire-space-2);
   border: var(--squire-browser-rule-width) solid var(--line-highlight);
-  border-radius: var(--squire-round-pill);
+  border-radius: var(--squire-round-sm);
   background: var(--foreground);
   box-shadow: 0 var(--squire-space-1) var(--squire-space-3) var(--background-dim);
   font: var(--text-small);
@@ -636,150 +701,6 @@
   font: var(--text-small);
 }
 
-/* A visual index above the live page; the underlying stream stays mounted. */
-.overview {
-  position: absolute;
-  z-index: var(--squire-z-overlay);
-  inset: 0;
-  padding: var(--squire-space-3);
-  background: var(--background);
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  touch-action: pan-y;
-}
-.overviewHeader {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--squire-space-2);
-  padding-block-end: var(--squire-space-3);
-}
-.overviewHeading {
-  display: flex;
-  align-items: baseline;
-  gap: var(--squire-space-1);
-}
-.overviewHeading h2 {
-  font: var(--text-subheading);
-}
-.overviewHeading > span {
-  color: var(--shallow);
-  font: var(--text-small);
-}
-.overviewDone.overviewDone {
-  min-block-size: var(--squire-space-5);
-  padding-inline: var(--squire-space-2);
-  border-radius: var(--squire-round-sm);
-  color: var(--base);
-  font: var(--text-small);
-}
-.overviewDone:hover,
-.overviewDone:focus-visible {
-  background: var(--hover-state);
-}
-.overviewEmpty {
-  color: var(--shallow);
-  font: var(--text-small);
-}
-.overviewGrid {
-  display: grid;
-  grid-template-columns: repeat(
-    auto-fill,
-    minmax(min(100%, calc(var(--squire-space-17) * 1.4)), 1fr)
-  );
-  gap: var(--squire-space-2);
-  padding: 0;
-  margin: 0;
-  list-style: none;
-}
-.overviewCard {
-  position: relative;
-  min-inline-size: 0;
-  border: var(--squire-browser-rule-width) solid var(--line-highlight);
-  border-radius: var(--squire-round-md);
-  background: var(--foreground);
-  overflow: hidden;
-}
-.overviewCard[data-selected] {
-  border-color: var(--base);
-}
-.overviewSelect.overviewSelect {
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 0;
-  inline-size: 100%;
-  min-inline-size: 0;
-  padding: 0;
-  color: var(--base);
-  text-align: start;
-}
-.overviewSelect:focus-visible,
-.overviewRemove:focus-visible,
-.overviewDone:focus-visible {
-  outline: var(--squire-focus-ring);
-  outline-offset: calc(-1 * var(--squire-space-quarter));
-}
-.overviewPreview {
-  display: grid;
-  place-items: center;
-  inline-size: 100%;
-  aspect-ratio: 16 / 10;
-  overflow: hidden;
-  background: var(--background-dim);
-}
-.overviewPreview > * {
-  grid-area: 1 / 1;
-}
-.overviewPlaceholder {
-  color: var(--shallow);
-  font: var(--text-small);
-}
-.overviewPreview img {
-  inline-size: 100%;
-  block-size: 100%;
-  object-fit: cover;
-  object-position: top;
-}
-.overviewPreview img[hidden] {
-  display: none;
-}
-.overviewLabel {
-  display: flex;
-  align-items: center;
-  gap: var(--squire-space-1);
-  min-inline-size: 0;
-  min-block-size: var(--squire-space-5);
-  padding-inline: var(--squire-space-1) var(--squire-space-6);
-  font: var(--text-small);
-}
-.overviewTitle {
-  min-inline-size: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.overviewRemove.overviewRemove {
-  position: absolute;
-  inset-inline-end: var(--squire-space-half);
-  inset-block-end: var(--squire-space-half);
-  display: grid;
-  place-items: center;
-  min-inline-size: var(--squire-space-4);
-  min-block-size: var(--squire-space-4);
-  padding: 0;
-  border-radius: var(--squire-round-sm);
-  color: var(--shallow);
-}
-.overviewRemove:hover,
-.overviewRemove:focus-visible {
-  background: var(--hover-state);
-  color: var(--base);
-}
-.overviewRemove svg {
-  inline-size: var(--squire-space-2);
-  block-size: var(--squire-space-2);
-}
 .mobileKeyboard {
   position: absolute;
   inset-block-start: 0;
@@ -787,6 +708,8 @@
   inline-size: var(--squire-space-quarter);
   block-size: var(--squire-space-quarter);
   opacity: 0;
+  /* Focused from code only; it must not take clicks meant for the Tabs toggle above it. */
+  pointer-events: none;
 }
 
 /* Native browser control overlays (<select>, date/time/color pickers) anchored
@@ -885,7 +808,6 @@
   border-radius: var(--squire-round-sm);
   background: var(--background);
   color: var(--base);
-  color-scheme: dark;
   font: var(--text-small);
 }
 .controlInput[type="color"] {
@@ -936,36 +858,32 @@
     border-radius: 0;
     box-shadow: none;
   }
-  .tabs {
-    flex-basis: var(--squire-browser-mobile-tabs-height);
-    gap: var(--squire-space-half);
-  }
-  .tabScroller > .tab {
-    flex: 0 0 var(--squire-browser-mobile-active-width);
-    min-inline-size: var(--squire-browser-mobile-active-width);
-    max-inline-size: var(--squire-browser-mobile-active-width);
-    block-size: var(--squire-browser-mobile-tab-height);
-  }
-  .tabSelect {
-    justify-content: flex-start;
-    gap: var(--squire-space-half);
-  }
-  .tabRemove {
-    display: none;
+  /* Touch has no hover: every row keeps its close button. */
+  .tabRowRemove.tabRowRemove {
+    opacity: 1;
   }
   .toolbar {
     flex-basis: var(--squire-browser-mobile-toolbar-height);
-    padding-inline: var(--squire-space-2);
+    padding-inline: var(--squire-space-1);
   }
-  .iconButton {
-    min-inline-size: calc(var(--squire-space-3) - var(--squire-space-quarter));
+  .iconButton.iconButton {
+    inline-size: calc(var(--squire-space-3) - var(--squire-space-quarter));
+    block-size: var(--squire-browser-mobile-toolbar-height);
+  }
+  .tabListToggle.tabListToggle,
+  .collapse.collapse {
+    inline-size: calc(var(--squire-space-3) + var(--squire-space-half));
     block-size: var(--squire-browser-mobile-toolbar-height);
   }
   .address {
     block-size: var(--squire-browser-mobile-url-height);
+    margin-inline: 0;
+    padding-inline: var(--squire-space-1);
   }
   .resizeTrigger.resizeTrigger {
-    inline-size: var(--squire-space-4);
+    inline-size: calc(var(--squire-space-3) + var(--squire-space-half));
+    min-block-size: var(--squire-browser-mobile-toolbar-height);
+    block-size: var(--squire-browser-mobile-toolbar-height);
     justify-content: center;
     padding: 0;
   }
@@ -986,19 +904,6 @@
     inset-inline: var(--squire-space-1);
     inset-block-end: var(--squire-space-1);
   }
-  .overviewGrid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .overviewRemove.overviewRemove {
-    min-inline-size: var(--squire-space-6);
-    min-block-size: var(--squire-space-6);
-    inset-block-end: 0;
-    inset-inline-end: 0;
-  }
-  .overviewDone.overviewDone,
-  .overviewLabel {
-    min-block-size: var(--squire-space-6);
-  }
 }
 @media (min-width: 40.001rem) {
   .viewportNotice {
@@ -1006,10 +911,7 @@
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .tab,
-  .tabRemove {
-    transition: none;
-  }
+  .tabRowWorking,
   .statusSpinner,
   .resourceLabel {
     animation: none;

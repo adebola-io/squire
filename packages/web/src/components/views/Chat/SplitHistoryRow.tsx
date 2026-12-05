@@ -1,5 +1,4 @@
 import { Cell, createUnique, If, onConnected, type SourceCell } from "retend";
-import { useWindowSize } from "retend-utils/hooks";
 import { Teleport } from "retend-web";
 import type { JSX } from "retend/jsx-runtime";
 import { Icon, type IconName } from "squire-ui";
@@ -14,20 +13,16 @@ import { useLayout } from "@/scopes/LayoutScope";
 import type { SplitGroup } from "@/scopes/splitChatStore";
 
 import type { ChatDragController } from "./chatDrag";
+import { MenuPointAnchor, useMenuAnchor, type MenuAnchor } from "./HistoryMenuAnchor";
 
 import classes from "./Chat.module.css";
 
 const LONG_PRESS_MS = 500;
 const LONG_PRESS_SLOP = 10;
-const EDGE_PADDING = 8;
 
 interface Point {
   x: number;
   y: number;
-}
-interface MenuSize {
-  width: number;
-  height: number;
 }
 interface Press extends Point {
   id: number;
@@ -51,23 +46,12 @@ function useSplitMenu(triggerRef: Cell<HTMLElement | null>) {
   const separateButton: MenuItem = Cell.source(null);
   const open = Cell.source(false);
   const sheetOpen = Cell.source(false);
-  const point = Cell.source<Point>({ x: 0, y: 0 });
-  const menuSize = Cell.source<MenuSize>({ width: 0, height: 0 });
+  const { anchor, isRowAnchor, pointAnchor } = useMenuAnchor();
   const { isMobile, sidebarIsModal } = useLayout();
-  const { width: viewportWidth, height: viewportHeight } = useWindowSize();
   let focused: MenuItem = pinButton;
   let press: Press | null = null;
   let pressTimer: ReturnType<typeof setTimeout> | undefined;
   let suppressClick = false;
-
-  const clampPos = (coord: number, viewport: number, size: number) =>
-    `${Math.min(Math.max(coord, EDGE_PADDING), Math.max(EDGE_PADDING, viewport - size - EDGE_PADDING))}px`;
-  const left = Cell.derived(() =>
-    clampPos(point.get().x, viewportWidth.get(), menuSize.get().width),
-  );
-  const top = Cell.derived(() =>
-    clampPos(point.get().y, viewportHeight.get(), menuSize.get().height),
-  );
 
   const stopPress = () => {
     clearTimeout(pressTimer);
@@ -78,22 +62,21 @@ function useSplitMenu(triggerRef: Cell<HTMLElement | null>) {
     Cell.batch(() => {
       open.set(false);
       sheetOpen.set(false);
+      anchor.set(null);
     });
   };
-  const openAt = (x: number, y: number) => {
+  const openMenu = (nextAnchor: MenuAnchor) => {
     if (isMobile.get()) {
       sheetOpen.set(true);
       return;
     }
     Cell.batch(() => {
-      point.set({ x, y });
+      anchor.set(nextAnchor);
       open.set(true);
     });
   };
-  const openAtRow = () => {
-    const rect = row.peek()?.getBoundingClientRect();
-    if (rect) openAt(rect.left, rect.bottom);
-  };
+  const openAt = (x: number, y: number) => openMenu({ kind: "point", x, y });
+  const openAtRow = () => openMenu({ kind: "row" });
   const onContextMenu = (event: MouseEvent) => {
     event.preventDefault();
     stopPress();
@@ -180,7 +163,6 @@ function useSplitMenu(triggerRef: Cell<HTMLElement | null>) {
     };
     menu.addEventListener("toggle", onToggle);
     menu.showPopover();
-    menuSize.set({ width: menu.offsetWidth, height: menu.offsetHeight });
     focusItem(pinButton);
     return () => menu.removeEventListener("toggle", onToggle);
   });
@@ -192,8 +174,8 @@ function useSplitMenu(triggerRef: Cell<HTMLElement | null>) {
     separateButton,
     open,
     sheetOpen,
-    left,
-    top,
+    isRowAnchor,
+    pointAnchor,
     portalTarget: () => (sidebarIsModal.peek() ? "#squire-navigation" : "body"),
     close,
     trackFocus,
@@ -222,6 +204,7 @@ function SplitRowMenu(props: SplitRowMenuProps) {
     <>
       <div
         ref={menu.row}
+        data-menu-anchor={menu.isRowAnchor}
         class={classes.historyMenuTrigger}
         onContextMenu={menu.onContextMenu}
         onKeyDown={menu.onKeyDown}
@@ -234,6 +217,7 @@ function SplitRowMenu(props: SplitRowMenuProps) {
       </div>
       {If(menu.open, () => (
         <Teleport to={menu.portalTarget()}>
+          <MenuPointAnchor point={menu.pointAnchor} />
           <div
             ref={menu.content}
             popover="auto"
@@ -241,7 +225,6 @@ function SplitRowMenu(props: SplitRowMenuProps) {
             aria-label={title}
             class={[optionsMenuClasses.surface, classes.historyActionsMenu]}
             onKeyDown={menu.handleMenuKeys}
-            style={{ left: menu.left, top: menu.top }}
           >
             <button
               ref={menu.pinButton}

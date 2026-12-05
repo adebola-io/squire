@@ -2,8 +2,11 @@
 
 use super::{
     mcp_bridge,
-    policy::PreparedLaunch,
-    types::{AcpAuthMethod, AcpCapabilities, AdapterInfo, DiscoveredAcpModel, DiscoveredOptions},
+    policy::{McpEndpoint, PreparedLaunch},
+    types::{
+        AcpAuthMethod, AcpCapabilities, AcpDriver, AdapterInfo, DiscoveredAcpModel,
+        DiscoveredOptions,
+    },
 };
 use crate::providers::types::Usage;
 use agent_client_protocol::{
@@ -12,10 +15,11 @@ use agent_client_protocol::{
     Agent, ByteStreams, Client, JsonRpcRequest,
 };
 use anyhow::{Context, Result};
+use serde_json::{json, Map, Value};
 use std::{
     collections::VecDeque,
     fmt,
-    path::Path,
+    path::{Path, PathBuf},
     process::Stdio,
     sync::{Arc, Mutex},
     time::Duration,
@@ -33,11 +37,13 @@ use tokio_util::{
 /// JSON-RPC error code ACP defines for "authentication required".
 const AUTH_REQUIRED_CODE: i32 = -32000;
 
-/// An ACP error response, keeping its JSON-RPC code.
+/// An ACP error response, keeping its JSON-RPC code and the agent's own
+/// `data`, whose shape varies by agent.
 #[derive(Debug)]
 pub struct AcpRpcError {
     code: i32,
     message: String,
+    data: Option<Value>,
 }
 
 impl From<agent_client_protocol::Error> for AcpRpcError {
@@ -45,6 +51,7 @@ impl From<agent_client_protocol::Error> for AcpRpcError {
         Self {
             code: i32::from(error.code),
             message: error.to_string(),
+            data: error.data.clone(),
         }
     }
 }
@@ -63,17 +70,82 @@ pub fn is_auth_required(error: &anyhow::Error) -> bool {
         .is_some_and(|rpc| rpc.code == AUTH_REQUIRED_CODE)
 }
 
+/// The agent's own `data` on an ACP error response, when the error was one.
+pub fn error_data(error: &anyhow::Error) -> Option<&Value> {
+    error.downcast_ref::<AcpRpcError>()?.data.as_ref()
+}
+
 pub struct SessionOpened {
     pub session_id: String,
     pub options: DiscoveredOptions,
 }
 
-/// How a session opens: fresh, or picking up a stored agent session.
+/// How a session opens: fresh, picking up a stored agent session, or as a
+/// copy of another one.
 #[derive(Clone, Copy)]
 pub enum SessionOpen<'a> {
     New,
     Resume(&'a str),
     Load(&'a str),
+    Fork(&'a str),
+}
+
+/// What a session is opened with. Antigravity's launch files carry its
+/// configuration, so it takes an empty setup; Claude Code is configured by
+/// the request itself.
+pub struct AcpSessionSetup<'a> {
+    pub driver: AcpDriver,
+    /// What the adapter said it accepts, which decides what is sent.
+    pub capabilities: AcpCapabilities,
+    /// The live session's route; `None` for a probe.
+    pub mcp: Option<McpEndpoint<'a>>,
+    pub additional_directories: Vec<PathBuf>,
+    /// The prompt appended to the agent's own instructions.
+    pub system_prompt: Option<String>,
+}
+
+impl AcpSessionSetup<'_> {
+    fn mcp_servers(&self) -> Vec<schema::McpServer> {
+        let Some(mcp) = &self.mcp else {
+            return Vec::new();
+        };
+        vec![schema::McpServer::Http(
+            schema::McpServerHttp::new("squire", mcp.url).headers(vec![schema::HttpHeader::new(
+                "Authorization",
+                format!("Bearer {}", mcp.token),
+            )]),
+        )]
+    }
+
+    fn system_prompt(&self) -> Option<schema::SystemPrompt> {
+        let text = self.system_prompt.as_deref()?;
+        Some(schema::SystemPrompt::new(vec![schema::ContentBlock::Text(
+            schema::TextContent::new(text),
+        )]))
+    }
+
+    /// Claude Code's isolation (plan 048, D6). The adapter applies these after
+    /// its own defaults, so they win: no built-in tools, no settings files, MCP
+    /// servers only from this session, no plugins or skills, no bypass mode.
+    fn meta(&self) -> Option<schema::Meta> {
+        (self.driver == AcpDriver::ClaudeAgent).then(|| {
+            let mut meta = Map::new();
+            meta.insert(
+                "claudeCode".into(),
+                json!({
+                    "options": {
+                        "tools": [],
+                        "settingSources": [],
+                        "strictMcpConfig": true,
+                        "plugins": [],
+                        "skills": [],
+                        "allowDangerouslySkipPermissions": false
+                    }
+                }),
+            );
+            meta
+        })
+    }
 }
 
 pub struct PromptResult {
@@ -135,12 +207,16 @@ impl AcpClientHandle {
         launch: PreparedLaunch,
         events: mpsc::UnboundedSender<SessionEvent>,
     ) -> Result<Self> {
+        let driver = launch.driver;
         let PreparedLaunch {
             command,
             args,
             env,
+            env_remove,
             cwd,
             session_dir,
+            media_dir,
+            ..
         } = launch;
         let mut cmd = Command::new(&command);
         cmd.args(&args)
@@ -150,6 +226,9 @@ impl AcpClientHandle {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        for name in &env_remove {
+            cmd.env_remove(name);
+        }
         let mut wrap = process_wrap::tokio::CommandWrap::from(cmd);
         #[cfg(unix)]
         wrap.wrap(process_wrap::tokio::ProcessGroup::leader());
@@ -211,7 +290,7 @@ impl AcpClientHandle {
                     async move |request: schema::RequestPermissionRequest,
                                 responder: v1::Responder<schema::RequestPermissionResponse>,
                                 _cx: v1::ConnectionTo<Agent>| {
-                        responder.respond(answer_permission(&request))
+                        responder.respond(answer_permission(driver, media_dir.as_deref(), &request))
                     },
                     agent_client_protocol::on_receive_request!(),
                 )
@@ -288,26 +367,75 @@ impl AcpClientHandle {
         Ok(())
     }
 
-    pub async fn open_session(&self, how: SessionOpen<'_>, cwd: &Path) -> Result<SessionOpened> {
+    /// Opens a session with what `setup` gives the agent. A fresh session
+    /// without a Squire MCP route has no tools at all, which is what a probe
+    /// wants: it learns the models and sign-in state without acting.
+    pub async fn open_session(
+        &self,
+        how: SessionOpen<'_>,
+        cwd: &Path,
+        setup: &AcpSessionSetup<'_>,
+    ) -> Result<SessionOpened> {
         let cwd = cwd.to_path_buf();
+        let mcp_servers = setup.mcp_servers();
+        let additional_directories = if setup.capabilities.additional_directories {
+            setup.additional_directories.clone()
+        } else {
+            Vec::new()
+        };
+        let system_prompt = setup
+            .capabilities
+            .system_prompt
+            .then(|| setup.system_prompt())
+            .flatten();
+        let meta = setup.meta();
         let (session_id, options) = match how {
             SessionOpen::New => {
-                let response = self.request(schema::NewSessionRequest::new(cwd)).await?;
+                let mut request = schema::NewSessionRequest::new(cwd);
+                request.mcp_servers = mcp_servers;
+                request.additional_directories = additional_directories;
+                request.system_prompt = system_prompt;
+                request.meta = meta;
+                let response = self.request(request).await?;
                 (response.session_id.0.to_string(), response.config_options)
             }
             SessionOpen::Resume(id) => {
-                let request = schema::ResumeSessionRequest::new(id.to_string(), cwd);
+                let mut request = schema::ResumeSessionRequest::new(id.to_string(), cwd);
+                request.mcp_servers = mcp_servers;
+                request.additional_directories = additional_directories;
+                request.system_prompt = system_prompt;
+                request.meta = meta;
                 (id.to_string(), self.request(request).await?.config_options)
             }
             SessionOpen::Load(id) => {
-                let request = schema::LoadSessionRequest::new(id.to_string(), cwd);
+                let mut request = schema::LoadSessionRequest::new(id.to_string(), cwd);
+                request.mcp_servers = mcp_servers;
+                request.additional_directories = additional_directories;
+                request.system_prompt = system_prompt;
+                request.meta = meta;
                 (id.to_string(), self.request(request).await?.config_options)
+            }
+            SessionOpen::Fork(id) => {
+                let mut request = schema::ForkSessionRequest::new(id.to_string(), cwd);
+                request.mcp_servers = mcp_servers;
+                request.additional_directories = additional_directories;
+                request.system_prompt = system_prompt;
+                request.meta = meta;
+                let response = self.request(request).await?;
+                (response.session_id.0.to_string(), response.config_options)
             }
         };
         Ok(SessionOpened {
             session_id,
             options: extract_options(options),
         })
+    }
+
+    /// Removes the agent's own stored copy of a session, when it can.
+    pub async fn delete_session(&self, session_id: &str) -> Result<()> {
+        self.request(schema::DeleteSessionRequest::new(session_id.to_string()))
+            .await?;
+        Ok(())
     }
 
     pub async fn set_config_option(
@@ -357,18 +485,29 @@ impl Drop for AcpClientHandle {
 }
 
 /// Antigravity asks before every MCP tool call, Squire's included, even with
-/// `mcp(squire/*)` allowed. A call to one of Squire's own tools is allowed
-/// once; the bridge still checks the session's token and turn. Every other
-/// request is refused.
+/// `mcp(squire/*)` allowed. Claude Code asks before whatever it would run.
+/// A call to one of Squire's own tools is allowed once; the bridge still
+/// checks the session's token and turn. Every other request is refused.
+///
+/// The decision rests on `toolCall.name` alone: the title, `_meta` and raw
+/// input can all be controlled by whatever produced the call.
+///
+/// The one exception is Antigravity reading a tool image it saved because it
+/// was too large to pass inline (`media_dir`): that read is allowed once
+/// when every path the request names resolves to such a file.
 fn answer_permission(
+    driver: AcpDriver,
+    media_dir: Option<&Path>,
     request: &schema::RequestPermissionRequest,
 ) -> schema::RequestPermissionResponse {
-    let ours = request
-        .tool_call
-        .fields
-        .name
-        .as_deref()
-        .is_some_and(is_squire_tool);
+    let name = request.tool_call.fields.name.as_deref();
+    if name.is_none() {
+        tracing::warn!(target: "squire_acp", "Permission request without a tool name: {request:?}");
+    }
+    let ours = name.is_some_and(|name| is_squire_tool(driver, name))
+        || (driver == AcpDriver::Antigravity
+            && matches!(name, Some("read_file" | "view_file"))
+            && media_dir.is_some_and(|dir| reads_offloaded_media(dir, request)));
     let outcome = request
         .options
         .iter()
@@ -391,10 +530,51 @@ fn answer_permission(
     schema::RequestPermissionResponse::new(outcome)
 }
 
-/// Antigravity names an MCP tool `mcp_<server>_<tool>`.
-fn is_squire_tool(name: &str) -> bool {
-    name.strip_prefix("mcp_squire_")
-        .is_some_and(|tool| mcp_bridge::tool_names().contains(&tool))
+/// Whether every path a read request names, as the agent asked for it and as
+/// it resolved it, is a file Antigravity saved for a tool result:
+/// `<media_dir>/<session>/.system_generated/steps/<step>/media_<n>.<ext>`,
+/// after links and `..` are resolved. A path that does not exist is refused.
+fn reads_offloaded_media(media_dir: &Path, request: &schema::RequestPermissionRequest) -> bool {
+    let Ok(root) = media_dir.canonicalize() else {
+        return false;
+    };
+    let fields = &request.tool_call.fields;
+    let mut paths: Vec<PathBuf> = fields
+        .locations
+        .iter()
+        .flatten()
+        .map(|location| location.path.clone())
+        .collect();
+    match fields.raw_input.as_ref().map(|input| input.get("Path")) {
+        Some(Some(Value::String(path))) => paths.push(PathBuf::from(path)),
+        Some(Some(_)) => return false,
+        _ => {}
+    }
+    !paths.is_empty()
+        && paths.iter().all(|path| {
+            let Ok(real) = path.canonicalize() else {
+                return false;
+            };
+            let Ok(rest) = real.strip_prefix(&root) else {
+                return false;
+            };
+            let parts: Vec<&str> = rest.iter().filter_map(|part| part.to_str()).collect();
+            matches!(
+                parts.as_slice(),
+                [_, ".system_generated", "steps", _, file]
+                    if file.starts_with("media_") && rest.iter().count() == 5
+            ) && real.is_file()
+        })
+}
+
+/// Each agent names a server's MCP tool its own way: Antigravity
+/// `mcp_<server>_<tool>`, Claude Code `mcp__<server>__<tool>`.
+fn is_squire_tool(driver: AcpDriver, name: &str) -> bool {
+    let tool = match driver {
+        AcpDriver::Antigravity => name.strip_prefix("mcp_squire_"),
+        AcpDriver::ClaudeAgent => name.strip_prefix("mcp__squire__"),
+    };
+    tool.is_some_and(|tool| mcp_bridge::tool_names().contains(&tool))
 }
 
 fn adapter_info(response: schema::InitializeResponse) -> AdapterInfo {
@@ -404,6 +584,11 @@ fn adapter_info(response: schema::InitializeResponse) -> AdapterInfo {
         resume_session: caps.session_capabilities.resume.is_some(),
         image_prompt: caps.prompt_capabilities.image,
         logout: caps.auth.logout.is_some(),
+        http_mcp: caps.mcp_capabilities.http,
+        system_prompt: caps.session_capabilities.system_prompt.is_some(),
+        additional_directories: caps.session_capabilities.additional_directories.is_some(),
+        delete_session: caps.session_capabilities.delete.is_some(),
+        fork_session: caps.session_capabilities.fork.is_some(),
     };
     let auth_methods = response
         .auth_methods
@@ -624,34 +809,149 @@ mod tests {
         .expect("valid permission request")
     }
 
-    fn answer(request: &schema::RequestPermissionRequest) -> serde_json::Value {
-        serde_json::to_value(answer_permission(request)).unwrap()["outcome"].clone()
+    fn answer(driver: AcpDriver, request: &schema::RequestPermissionRequest) -> serde_json::Value {
+        answer_with_media(driver, None, request)
+    }
+
+    fn answer_with_media(
+        driver: AcpDriver,
+        media_dir: Option<&Path>,
+        request: &schema::RequestPermissionRequest,
+    ) -> serde_json::Value {
+        serde_json::to_value(answer_permission(driver, media_dir, request)).unwrap()["outcome"]
+            .clone()
+    }
+
+    /// The request Antigravity 1.5.25 sends before `view_file`, as captured.
+    fn read_request(path: &Path) -> schema::RequestPermissionRequest {
+        serde_json::from_value(serde_json::json!({
+            "sessionId": "s",
+            "toolCall": {
+                "toolCallId": "c",
+                "name": "read_file",
+                "kind": "read",
+                "status": "pending",
+                "title": "File media_0.png",
+                "locations": [{ "path": path }],
+                "rawInput": { "Path": path },
+            },
+            "options": [
+                { "optionId": "allow", "name": "Allow", "kind": "allow_once" },
+                { "optionId": "deny", "name": "Deny", "kind": "reject_once" }
+            ]
+        }))
+        .expect("valid permission request")
+    }
+
+    #[test]
+    fn only_offloaded_media_can_be_read() {
+        let home = tempfile::tempdir().unwrap();
+        let brain = home.path().join("brain");
+        let steps = brain.join("session-1/.system_generated/steps/7");
+        std::fs::create_dir_all(&steps).unwrap();
+        let media = steps.join("media_0.png");
+        std::fs::write(&media, b"png").unwrap();
+        let outside = home.path().join("secret.txt");
+        std::fs::write(&outside, b"secret").unwrap();
+        let other = steps.join("notes.txt");
+        std::fs::write(&other, b"notes").unwrap();
+        let transcript = brain.join("session-1/.system_generated/logs");
+        std::fs::create_dir_all(&transcript).unwrap();
+        std::fs::write(transcript.join("media_9.png"), b"png").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, steps.join("media_1.png")).unwrap();
+
+        let allowed = |path: &Path, driver| {
+            answer_with_media(driver, Some(&brain), &read_request(path))["optionId"] == "allow"
+        };
+        assert!(allowed(&media, AcpDriver::Antigravity));
+        // Reached through `..`, the same file is still the saved image.
+        assert!(allowed(
+            &steps.join("../7/media_0.png"),
+            AcpDriver::Antigravity
+        ));
+        for refused in [
+            outside.clone(),
+            other,
+            transcript.join("media_9.png"),
+            steps.join("media_missing.png"),
+            steps.join("../../../../../secret.txt"),
+            brain.clone(),
+        ] {
+            assert!(
+                !allowed(&refused, AcpDriver::Antigravity),
+                "{}",
+                refused.display()
+            );
+        }
+        // A link named like a saved image is followed to where it points.
+        #[cfg(unix)]
+        assert!(!allowed(&steps.join("media_1.png"), AcpDriver::Antigravity));
+        // Claude Code keeps no such folder.
+        assert!(!allowed(&media, AcpDriver::ClaudeAgent));
+        // Every path named must qualify, not just one of them.
+        let mut mixed = read_request(&media);
+        mixed.tool_call.fields.raw_input = Some(serde_json::json!({ "Path": outside }));
+        assert_eq!(
+            answer_with_media(AcpDriver::Antigravity, Some(&brain), &mixed)["optionId"],
+            "deny"
+        );
+        // Another tool naming the same file is not a read.
+        let mut command = read_request(&media);
+        command.tool_call.fields.name = Some("run_command".into());
+        assert_eq!(
+            answer_with_media(AcpDriver::Antigravity, Some(&brain), &command)["optionId"],
+            "deny"
+        );
     }
 
     #[test]
     fn squire_tools_are_allowed_once() {
-        let request = permission_request("mcp_squire_squire_context");
-        assert_eq!(answer(&request)["optionId"], "allow");
+        let antigravity = permission_request("mcp_squire_squire_context");
+        assert_eq!(
+            answer(AcpDriver::Antigravity, &antigravity)["optionId"],
+            "allow"
+        );
+        let claude = permission_request("mcp__squire__squire_context");
+        assert_eq!(answer(AcpDriver::ClaudeAgent, &claude)["optionId"], "allow");
     }
 
     #[test]
     fn everything_else_is_refused() {
-        for name in ["mcp_squire_rm", "mcp_other_squire_context", "run_command"] {
-            assert_eq!(
-                answer(&permission_request(name))["optionId"],
-                "deny",
-                "{name}"
-            );
+        for name in [
+            "mcp_squire_rm",
+            "mcp_other_squire_context",
+            "mcp__squire__rm",
+            "mcp__other__squire_context",
+            "run_command",
+        ] {
+            for driver in [AcpDriver::Antigravity, AcpDriver::ClaudeAgent] {
+                assert_eq!(
+                    answer(driver, &permission_request(name))["optionId"],
+                    "deny",
+                    "{name}"
+                );
+            }
         }
+        // Each agent's own naming is not the other's: Antigravity's form is
+        // refused for Claude Code and the other way round.
+        let antigravity_form = permission_request("mcp_squire_squire_context");
+        assert_eq!(
+            answer(AcpDriver::ClaudeAgent, &antigravity_form)["optionId"],
+            "deny"
+        );
         // A title that looks like a Squire tool is not its name.
         let mut titled = permission_request("run_command");
         titled.tool_call.fields.title = Some("mcp_squire_squire_context".into());
-        assert_eq!(answer(&titled)["optionId"], "deny");
+        assert_eq!(answer(AcpDriver::Antigravity, &titled)["optionId"], "deny");
 
         let mut no_reject = permission_request("run_command");
         no_reject
             .options
             .retain(|option| option.option_id.0.as_ref() == "allow");
-        assert_eq!(answer(&no_reject)["outcome"], "cancelled");
+        assert_eq!(
+            answer(AcpDriver::Antigravity, &no_reject)["outcome"],
+            "cancelled"
+        );
     }
 }

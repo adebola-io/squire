@@ -100,7 +100,7 @@ function useModelList(profileId: string) {
     const target = opener;
     opener = null;
     // Restore focus on the frame after the dialog closes.
-    window.requestAnimationFrame(() => {
+    requestAnimationFrame(() => {
       target?.focus();
     });
   };

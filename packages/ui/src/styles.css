@@ -94,20 +94,10 @@
   /* Browser viewer dimensions follow the Doop desktop and phone references. */
   --squire-browser-width: 70rem;
   --squire-browser-height: 44.5rem;
-  --squire-browser-tabs-height: 2.625rem;
-  --squire-browser-tab-height: 2.125rem;
-  --squire-browser-toolbar-height: 2.4375rem;
-  --squire-browser-url-height: 1.6875rem;
-  --squire-browser-mobile-tabs-height: 2.0625rem;
-  --squire-browser-mobile-tab-height: 1.8125rem;
   --squire-browser-mobile-toolbar-height: 2rem;
   --squire-browser-viewport-height: 1.875rem;
   --squire-browser-mobile-url-height: 1.5rem;
-  --squire-browser-tab-max-width: 10.3125rem;
-  --squire-browser-tab-min-width: 5rem;
   --squire-browser-size-control-width: 8.75rem;
-  --squire-browser-mobile-tab-width: 2.4375rem;
-  --squire-browser-mobile-active-width: 6.875rem;
   --squire-browser-rule-width: 1px;
 }
 
@@ -237,7 +227,7 @@
 :root,
 :host {
   --font-family: "Rubik", system-ui, sans-serif;
-  --font-family-mono: "Fragment Mono", ui-monospace, monospace;
+  --font-family-mono: "Twilio Sans Mono", ui-monospace, monospace;
 }
 
 :root,
@@ -245,15 +235,15 @@
   /* Use rem units so text follows the browser's default font size. */
   --log-font: normal 400 0.75rem var(--font-family-mono);
   --log-font-smaller: normal 400 0.6667rem var(--font-family-mono);
-  --text-body: normal 400 0.91rem var(--font-family);
+  --text-body: normal 350 0.87rem var(--font-family);
   /* Use a slightly larger font for assistant replies. */
-  --text-answer: normal 400 0.95rem var(--font-family);
+  --text-answer: normal 350 0.9rem var(--font-family);
   /* Weight carries the hierarchy, since headings and body share one family. */
-  --text-title: normal 500 15pt var(--font-family);
-  --text-heading: normal 500 13pt var(--font-family);
-  --text-subheading: normal 500 10.5pt var(--font-family);
-  --text-small: normal 400 0.75rem var(--font-family);
-  --text-tiny: normal 400 0.6667rem var(--font-family);
+  --text-title: normal 450 15pt var(--font-family);
+  --text-heading: normal 450 13pt var(--font-family);
+  --text-subheading: normal 450 10.5pt var(--font-family);
+  --text-small: normal 350 0.75rem var(--font-family);
+  --text-tiny: normal 350 0.6667rem var(--font-family);
 }
 
 code {
@@ -380,20 +370,17 @@ kbd {
 
 /*
  * Innate's Select and Combobox listboxes: use uniform outer padding and full-width options so
- * app-level `* { margin: 0 }` cannot shift options off-center, and lift the surface so open
- * listboxes separate cleanly from modals as well as the page canvas.
+ * app-level `* { margin: 0 }` cannot shift options off-center. The surface is the menus' own,
+ * so a select's list looks like every other popover.
  */
 [role="listbox"][popover] {
   gap: var(--squire-surface-stroke);
   padding: calc(var(--squire-space-half) + var(--squire-space-quarter));
-  border: var(--squire-surface-stroke) solid var(--line-highlight);
-  border-radius: var(--squire-round-md);
-  background: light-dark(var(--foreground), color-mix(in srgb, var(--base) 5%, var(--foreground)));
-  box-shadow: 0 var(--squire-space-1) var(--squire-space-3)
-    light-dark(
-      color-mix(in srgb, var(--base) 14%, transparent),
-      color-mix(in srgb, var(--background) 75%, transparent)
-    );
+  border: 0;
+  outline: 0;
+  border-radius: var(--innate-radius-md);
+  background: var(--innate-color-control);
+  box-shadow: var(--innate-shadow-popover);
   color: var(--base);
   font: var(--text-small);
 }

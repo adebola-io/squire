@@ -222,11 +222,26 @@ fn event_option_view(plugin: &IndexedPlugin, event: &EventTypeDefinition) -> Eve
     }
 }
 
+/// How long one MCP server may take to advertise its events.
+const EVENT_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How long the event list waits on undiscovered MCP servers before answering
+/// with what the index already knows. Discovery carries on in the background,
+/// so a slow or unreachable server's events appear the next time the list
+/// loads instead of holding every load to its timeout.
+const EVENT_LIST_DISCOVERY_WAIT: Duration = Duration::from_millis(1500);
+
+/// MCP plugins with a background event discovery in flight, so repeated list
+/// loads do not stack connections to the same slow server.
+static DISCOVERING: std::sync::LazyLock<Mutex<HashSet<String>>> =
+    std::sync::LazyLock::new(|| Mutex::new(HashSet::new()));
+
 /// The event-capable installed plugins, from the plugin index. An MCP plugin
-/// whose events were never discovered is connected once to discover them.
+/// whose events were never discovered is connected to discover them; the list
+/// waits for that only briefly (see `EVENT_LIST_DISCOVERY_WAIT`).
 pub async fn list_event_sources(state: &AppState) -> Result<EventSourcesResponse> {
     let catalog = plugins::catalog(state)?;
-    let undiscovered = catalog
+    let undiscovered: Vec<_> = catalog
         .index
         .plugins
         .iter()
@@ -241,24 +256,38 @@ pub async fn list_event_sources(state: &AppState) -> Result<EventSourcesResponse
                 Some((plugin.id.clone(), mcp.mcp.clone()))
             }
             _ => None,
-        });
-    let discoveries = undiscovered.map(|(id, config)| async move {
-        match tokio::time::timeout(
-            Duration::from_secs(5),
-            plugins::connected_mcp_params(state, &id, &config),
-        )
-        .await
-        {
-            Ok(Ok(_)) => {}
-            Ok(Err(error)) => {
-                tracing::warn!(plugin = %id, "MCP event discovery failed: {error:#}");
-            }
-            Err(_) => {
-                tracing::warn!(plugin = %id, "MCP event discovery timed out after 5s");
-            }
-        }
-    });
-    join_all(discoveries).await;
+        })
+        .collect();
+    let discoveries: Vec<_> = undiscovered
+        .into_iter()
+        .filter(|(id, _)| DISCOVERING.lock().unwrap().insert(id.clone()))
+        .map(|(id, config)| {
+            let state = state.clone();
+            tokio::spawn(async move {
+                let outcome = tokio::time::timeout(
+                    EVENT_DISCOVERY_TIMEOUT,
+                    plugins::connected_mcp_params(&state, &id, &config),
+                )
+                .await;
+                DISCOVERING.lock().unwrap().remove(&id);
+                match outcome {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(error)) => {
+                        tracing::warn!(plugin = %id, "MCP event discovery failed: {error:#}");
+                    }
+                    Err(_) => {
+                        tracing::warn!(
+                            plugin = %id,
+                            "MCP event discovery timed out after {}s",
+                            EVENT_DISCOVERY_TIMEOUT.as_secs()
+                        );
+                    }
+                }
+            })
+        })
+        .collect();
+    // Answer once every discovery settles or the wait runs out, whichever is first.
+    let _ = tokio::time::timeout(EVENT_LIST_DISCOVERY_WAIT, join_all(discoveries)).await;
 
     let mut sources: Vec<EventSourceView> = plugins::catalog(state)?
         .index

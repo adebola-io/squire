@@ -56,10 +56,9 @@ export function KeyForm(props: KeyFormProps) {
         <div class={classes.keyField}>
           <input
             id={`${fieldId}-control`}
-            type={visibility.inputType}
+            {...visibility.attributes}
             aria-invalid={invalid}
             aria-describedby={`${fieldId}-description ${fieldId}-error`}
-            {...{ autocomplete: "new-password" }}
             placeholder="Paste your API key"
             onInput={(event: Event) => secret.set((event.currentTarget as HTMLInputElement).value)}
           />

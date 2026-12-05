@@ -57,7 +57,11 @@ pub enum AgentError {
     AcpRewrite,
     AcpProviderSwitch,
     AcpSessionEnded,
-    AcpSendNowWhileRunning,
+    /// Agents copy whole sessions, so an agent chat branches only from its
+    /// latest message, once the agent has answered.
+    AcpBranchLatestOnly,
+    /// The agent cannot copy a session.
+    AcpCannotBranch,
 }
 
 impl std::fmt::Display for AgentError {
@@ -75,21 +79,19 @@ impl std::fmt::Display for AgentError {
             ),
             AgentError::QueueEmpty => write!(f, "There are no queued messages to send."),
             AgentError::AcpNotReady(reason) => write!(f, "{reason}"),
-            AgentError::AcpRewrite => write!(
+            AgentError::AcpRewrite => write!(f, "Messages in an agent chat cannot be edited."),
+            AgentError::AcpBranchLatestOnly => write!(
                 f,
-                "Earlier messages in an Antigravity chat cannot be edited or branched."
+                "An agent chat can only be branched from its latest reply."
             ),
+            AgentError::AcpCannotBranch => write!(f, "This agent cannot branch a chat."),
             AgentError::AcpProviderSwitch => write!(
                 f,
-                "Start a new chat to switch between Antigravity and another provider."
+                "Start a new chat to switch between this agent and another provider."
             ),
             AgentError::AcpSessionEnded => write!(
                 f,
-                "This Antigravity session ended and the agent cannot resume it. Start a new chat."
-            ),
-            AgentError::AcpSendNowWhileRunning => write!(
-                f,
-                "Antigravity sends queued messages when the current turn finishes."
+                "This agent session ended and cannot be resumed. Start a new chat."
             ),
         }
     }
@@ -122,11 +124,11 @@ impl ExecutionHandle {
         &self.cancel
     }
 
-    fn send_now_token(&self) -> CancellationToken {
+    pub(crate) fn send_now_token(&self) -> CancellationToken {
         self.send_now.lock().unwrap().clone()
     }
 
-    fn reset_send_now(&self) {
+    pub(crate) fn reset_send_now(&self) {
         *self.send_now.lock().unwrap() = CancellationToken::new();
     }
 }
@@ -177,8 +179,9 @@ impl Activity {
     }
 
     /// Checks whether `conversation_id` is deletable/switching; if already
-    /// running, preempts it (or errors for ACP) and returns `Ok(true)`.
-    fn check_or_preempt_running(&self, conversation_id: &str, is_acp: bool) -> Result<bool> {
+    /// running, preempts it and returns `Ok(true)`. A native execution drains
+    /// the queue at its next step; an ACP one stops the agent's turn first.
+    fn check_or_preempt_running(&self, conversation_id: &str) -> Result<bool> {
         if self.deleting.contains(conversation_id) {
             return Err(StoreError::NotFound.into());
         }
@@ -186,13 +189,27 @@ impl Activity {
             return Err(StoreError::Busy.into());
         }
         if let Some(handle) = self.executions.get(conversation_id) {
-            if is_acp {
-                return Err(AgentError::AcpSendNowWhileRunning.into());
-            }
             handle.send_now_token().cancel();
             return Ok(true);
         }
         Ok(false)
+    }
+}
+
+/// See [`AgentRuntime::hold`].
+pub(crate) struct Hold<'a> {
+    runtime: &'a AgentRuntime,
+    conversation_id: String,
+}
+
+impl Drop for Hold<'_> {
+    fn drop(&mut self) {
+        self.runtime
+            .activity
+            .lock()
+            .unwrap()
+            .switching
+            .remove(&self.conversation_id);
     }
 }
 
@@ -229,6 +246,20 @@ impl AgentRuntime {
 
     pub(crate) fn forget_discovery(&self, id: &str) {
         self.discovered.lock().expect("discovery cache").remove(id);
+    }
+
+    /// Keeps an idle Conversation from starting an execution until the
+    /// returned guard drops; sends meanwhile are refused as busy.
+    pub(crate) fn hold(&self, conversation_id: &str) -> Result<Hold<'_>> {
+        let mut activity = self.activity.lock().unwrap();
+        activity.ensure_idle(conversation_id)?;
+        if !activity.switching.insert(conversation_id.to_string()) {
+            return Err(StoreError::Busy.into());
+        }
+        Ok(Hold {
+            runtime: self,
+            conversation_id: conversation_id.to_string(),
+        })
     }
 
     pub(crate) fn is_acp_profile(&self, id: &str) -> bool {
@@ -314,6 +345,7 @@ impl AgentRuntime {
                 key_placeholder: String::new(),
                 doc_url: String::new(),
                 icon: String::new(),
+                takes_api_key: true,
             },
             provider,
         );
@@ -915,7 +947,7 @@ pub async fn send_now(state: &AppState, conversation_id: &str) -> Result<()> {
         .activity
         .lock()
         .unwrap()
-        .check_or_preempt_running(conversation_id, is_acp)?
+        .check_or_preempt_running(conversation_id)?
     {
         return Ok(());
     }
@@ -931,7 +963,7 @@ pub async fn send_now(state: &AppState, conversation_id: &str) -> Result<()> {
         && !switching::fits(state, conversation_id, &model, "", &[])?;
     let handle = {
         let mut activity = state.agent.activity.lock().unwrap();
-        if activity.check_or_preempt_running(conversation_id, is_acp)? {
+        if activity.check_or_preempt_running(conversation_id)? {
             return Ok(());
         }
         let handle = ExecutionHandle::new();
@@ -1145,6 +1177,7 @@ pub async fn delete_conversation(state: &AppState, conversation_id: &str) -> Res
         handle.finished.cancelled().await;
     }
     state.acp.close_conversation(conversation_id);
+    state.acp.forget_agent_session(state, conversation_id);
     background_compaction::discard(state, conversation_id);
     let job_state = state.clone();
     let job_owner = conversation_id.to_string();
@@ -1175,7 +1208,17 @@ pub async fn delete_conversation(state: &AppState, conversation_id: &str) -> Res
     deleted
 }
 
-pub fn edit_message(state: &AppState, id: &str, mid: &str, text: &str) -> Result<StoredMessage> {
+/// Rewrites a sent message and reruns the chat from it. `requested` is the model picked in the
+/// composer; the rerun uses it, and the chat keeps it, as a send would. Without one, the chat's
+/// current model reruns.
+pub fn edit_message(
+    state: &AppState,
+    id: &str,
+    mid: &str,
+    text: &str,
+    requested: Option<ModelRef>,
+    options: Value,
+) -> Result<StoredMessage> {
     if crate::acp::store::is_acp_conversation(&state.store, id)? {
         return Err(AgentError::AcpRewrite.into());
     }
@@ -1186,12 +1229,17 @@ pub fn edit_message(state: &AppState, id: &str, mid: &str, text: &str) -> Result
     let mut activity = state.agent.activity.lock().expect("agent activity");
     activity.ensure_idle(id)?;
     let conversation = conversations::get(state, id)?.ok_or(StoreError::NotFound)?;
-    let model = conversation
-        .current_model
+    let model = requested
+        .or(conversation.current_model)
+        .or_else(|| state.agent.default_model())
         .ok_or(AgentError::NoModelConfigured)?;
-    let provider = resolve_provider(state, &model)?;
-    let native_options = state.agent.model_prefs(&model)?.native_options;
-    let message = conversations::remember::edit(state, id, mid, text)?;
+    // An ACP agent keeps its own transcript, so a chat cannot move onto one mid-history.
+    if state.agent.is_acp_profile(&model.profile_id) {
+        return Err(AgentError::AcpProviderSwitch.into());
+    }
+    let (provider, _, native_options) = validate_send_inputs(state, &model, options)?;
+    state.agent.remember_model(&model, &native_options)?;
+    let message = conversations::remember::edit(state, id, mid, text, &model)?;
     background_compaction::discard(state, id);
     let handle = ExecutionHandle::new();
     activity.executions.insert(id.to_string(), handle.clone());

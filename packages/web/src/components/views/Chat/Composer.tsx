@@ -9,6 +9,7 @@ import type { AttachmentInput } from "@/platform/desktopClient";
 import { LOCAL_DEVICE } from "@/platform/deviceScope";
 import {
   blobToBase64,
+  createObjectUrl,
   decodeImageSize,
   isFocused,
   readStorageItem,
@@ -71,8 +72,8 @@ function useComposerForm() {
     acceptedMessageKey,
     paneMode,
     paneFocused,
+    registerPaneDragHandlers,
   } = useChat();
-  const formRef = Cell.source<HTMLFormElement | null>(null);
   const { isMobile } = useLayout();
   // Conversation the composer is drafting for. Drafts are stored per conversation, so switching
   // chats shows that conversation's own text instead of copying one draft between them.
@@ -185,7 +186,7 @@ function useComposerForm() {
       files.map(async (file): Promise<StagedAttachment> => {
         const mimeType = file.type || "application/octet-stream";
         const dimensions = await decodeImageSize(file);
-        const previewUrl = mimeType.startsWith("image/") ? URL.createObjectURL(file) : "";
+        const previewUrl = mimeType.startsWith("image/") ? createObjectUrl(file) : "";
         return {
           id: crypto.randomUUID(),
           file,
@@ -346,16 +347,8 @@ function useComposerForm() {
       )
     );
   };
-  const ownsDragTarget = (target: EventTarget | null) => {
-    if (paneMode.peek() !== "split") return true;
-    const pane = formRef.peek()?.closest("[data-chat-pane]");
-    if (pane !== null && pane !== undefined && target instanceof Node) {
-      return pane.contains(target);
-    }
-    return paneFocused.peek();
-  };
-  const onWindowDragOver = (event: DragEvent) => {
-    if (event.defaultPrevented || !looksDroppable(event) || !ownsDragTarget(event.target)) return;
+  const handleDragOver = (event: DragEvent) => {
+    if (event.defaultPrevented || !looksDroppable(event)) return;
     event.preventDefault();
     if (event.type === "dragenter") {
       dragDepth += 1;
@@ -364,8 +357,8 @@ function useComposerForm() {
       event.dataTransfer.dropEffect = "copy";
     }
   };
-  const onWindowDragLeave = (event: DragEvent) => {
-    if (event.relatedTarget === null || !ownsDragTarget(event.relatedTarget)) {
+  const handleDragLeave = (event: DragEvent) => {
+    if (event.relatedTarget === null) {
       dragDepth = 0;
       dragging.set(false);
     } else if (dragDepth > 0 && --dragDepth === 0) {
@@ -393,12 +386,10 @@ function useComposerForm() {
     const input = inputRef.get();
     return input === null || isFocused(input) ? null : input;
   };
-  const onWindowDrop = (event: DragEvent) => {
+  const handleDrop = (event: DragEvent) => {
     if (event.defaultPrevented) return;
-    const owns = ownsDragTarget(event.target);
     dragDepth = 0;
     dragging.set(false);
-    if (!owns) return;
     const transfer = event.dataTransfer;
     if (transfer === null) return;
     const files = transfer.files.length
@@ -423,6 +414,15 @@ function useComposerForm() {
     }
     event.preventDefault();
     appendToDraft(text);
+  };
+  const onWindowDragOver = (event: DragEvent) => {
+    if (paneMode.peek() !== "split") handleDragOver(event);
+  };
+  const onWindowDragLeave = (event: DragEvent) => {
+    if (paneMode.peek() !== "split") handleDragLeave(event);
+  };
+  const onWindowDrop = (event: DragEvent) => {
+    if (paneMode.peek() !== "split") handleDrop(event);
   };
   const onPaste = (event: ClipboardEvent) => {
     const files = event.clipboardData?.files;
@@ -465,6 +465,15 @@ function useComposerForm() {
     appendToDraft(event.data);
   };
 
+  onSetup(() =>
+    registerPaneDragHandlers({
+      onDragEnter: handleDragOver,
+      onDragOver: handleDragOver,
+      onDragLeave: handleDragLeave,
+      onDrop: handleDrop,
+    }),
+  );
+
   useWindowEventListener("dragenter", onWindowDragOver);
   useWindowEventListener("dragover", onWindowDragOver);
   useWindowEventListener("dragleave", onWindowDragLeave);
@@ -496,7 +505,6 @@ function useComposerForm() {
     onPaste,
     attachError,
     placeholder,
-    formRef,
     paneFocused,
   };
 }
@@ -548,14 +556,21 @@ function ComposerSend(props: ComposerSendProps) {
 export function Composer() {
   const { selected, selectedDevice } = useChat();
   const { presence, watch } = useDevicePresence();
+  const openBrowserKey = Cell.source<string | null>(null);
   const browserDevice = Cell.derived(() => selected.get()?.device ?? LOCAL_DEVICE);
   const selectedBrowserId = Cell.derived(() => {
     const ref = selected.get();
     if (ref === null) return null;
+    if (openBrowserKey.get() === `${ref.device}/${ref.id}`) return ref.id;
     const known = presence.get().get(ref.device);
     return known?.conversations.includes(ref.id) ? ref.id : null;
   });
   const form = useComposerForm();
+  const handleBrowserOpenChange = (id: string, open: boolean) => {
+    const key = `${browserDevice.peek()}/${id}`;
+    if (open) openBrowserKey.set(key);
+    else if (openBrowserKey.peek() === key) openBrowserKey.set(null);
+  };
   // The open conversation's computer is followed while it is open.
   onSetup(() =>
     watch(
@@ -567,7 +582,6 @@ export function Composer() {
   );
   return (
     <form
-      ref={form.formRef}
       data-dragging={form.dragging}
       aria-busy={form.busy}
       class={classes.composer}
@@ -596,7 +610,12 @@ export function Composer() {
         <BackgroundJobs />
         <div class={classes.composerResource}>
           {If(selectedBrowserId, (id) => (
-            <BrowserResource kind="conversation" id={id} device={browserDevice} />
+            <BrowserResource
+              kind="conversation"
+              id={id}
+              device={browserDevice}
+              onOpenChange={(open) => handleBrowserOpenChange(id, open)}
+            />
           ))}
         </div>
       </div>

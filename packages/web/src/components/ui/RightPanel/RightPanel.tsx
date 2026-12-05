@@ -1,25 +1,20 @@
 import { Cell, For, If, onConnected, onSetup } from "retend";
-import { useResizeObserver } from "retend-utils/hooks";
 import { JSX } from "retend/jsx-runtime";
 import { FadeScroll, Icon } from "squire-ui";
 
 import { LoadingState } from "@/components/ui/LoadingState";
-import { useLayout } from "@/scopes/LayoutScope";
+import {
+  RIGHT_PANEL_MAX_WIDTH_PX,
+  RIGHT_PANEL_MIN_WIDTH_PX,
+  SIDE_PANEL_THRESHOLD_PX,
+  useLayout,
+} from "@/scopes/LayoutScope";
 import { useEdgeResize } from "@/utils/hooks";
 import { errorMessage } from "@/utils/misc";
 
 import { ContainerBottomSheet } from "./ContainerBottomSheet";
 
 import classes from "./RightPanel.module.css";
-
-/** Container inline width threshold (in rem) above which the inspector docks on the right. */
-const SIDE_PANEL_THRESHOLD_REM = 58;
-
-function sidePanelThresholdPx(): number {
-  if (typeof window === "undefined" || typeof document === "undefined") return 928;
-  const rootSize = Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
-  return SIDE_PANEL_THRESHOLD_REM * (Number.isFinite(rootSize) && rootSize > 0 ? rootSize : 16);
-}
 
 /**
  * Wait for panel CSS animations and transitions. Abort obsolete waits when the selection
@@ -72,15 +67,15 @@ function useRightPanelLifecycle(props: RightPanelProps) {
   const { open, scopedSide = false, onClose, onElementChange, onSurfaceChange } = props;
   const element = Cell.source<HTMLDialogElement | null>(null);
   const surface = Cell.source<HTMLDivElement | null>(null);
-  const { rightPanelWidth, isNarrow } = useLayout();
+  const { rightPanelWidth, effectiveRightPanelWidth, isNarrow } = useLayout();
   const resizing = Cell.source(false);
   const resize = {
     resizing,
     ...useEdgeResize({
-      target: surface,
+      currentWidth: () => effectiveRightPanelWidth.peek(),
       edge: "left",
-      limits: () => ({ min: 360, max: 720 }),
-      onResize: (width) => rightPanelWidth.set(`${width}px`),
+      limits: () => ({ min: RIGHT_PANEL_MIN_WIDTH_PX, max: RIGHT_PANEL_MAX_WIDTH_PX }),
+      onResize: (width) => rightPanelWidth.set(width),
       resizing,
     }),
   };
@@ -219,34 +214,29 @@ interface SidePanelProps {
   content: Cell<PanelContent | null>;
   onClose: () => void;
   /**
-   * Optional container element to observe. When provided, inline width >= 58rem renders the docked
+   * Optional container inline width in pixels. When provided, width >= 58rem renders the docked
    * right side panel, and < 58rem renders a bottom sheet scoped strictly inside that container.
    */
-  container?: Cell<HTMLElement | null>;
-  /** Whether to present inside `container` at all. When false the panel uses the window, as it
-   * does without a container (defaults to true). */
+  containerWidth?: Cell<number>;
+  /** Whether to present inside the container at all. When false the panel uses the window, as it
+   * does without a containerWidth (defaults to true). */
   scoped?: Cell<boolean>;
   /** Whether Escape should close this panel (defaults to true). */
   active?: Cell<boolean>;
 }
 
 function useSidePanelState(props: SidePanelProps) {
-  const { content, container, scoped } = props;
+  const { content, containerWidth, scoped } = props;
   const element = Cell.source<HTMLElement | null>(null);
   const surface = Cell.source<HTMLElement | null>(null);
   const animationReady = Cell.source(false);
   const shownKey = Cell.source<string | null>(null);
-  const containerWidth = Cell.source<number | null>(
-    container?.peek()?.getBoundingClientRect().width ?? null,
-  );
   const selectedKey = Cell.derived(() => content.get()?.key ?? null);
   const selectedTitle = Cell.derived(() => content.get()?.title ?? "Tool details");
   const isOpen = Cell.derived(() => selectedKey.get() !== null);
   const presentation = Cell.derived<"viewport" | "side" | "bottom-sheet">(() => {
-    if (container === undefined || scoped?.get() === false) return "viewport";
-    const width = containerWidth.get();
-    if (width === null) return "bottom-sheet";
-    return width >= sidePanelThresholdPx() ? "side" : "bottom-sheet";
+    if (containerWidth === undefined || scoped?.get() === false) return "viewport";
+    return containerWidth.get() >= SIDE_PANEL_THRESHOLD_PX ? "side" : "bottom-sheet";
   });
 
   const present = Cell.derivedAsync(async (get, signal) => {
@@ -310,16 +300,6 @@ function useSidePanelState(props: SidePanelProps) {
     () =>
       shownKey.get() !== null && selectedKey.get() !== null && shownKey.get() !== selectedKey.get(),
   );
-
-  if (container !== undefined) {
-    onConnected(container, (node) => {
-      containerWidth.set(node.getBoundingClientRect().width);
-    });
-    useResizeObserver(container, (entries) => {
-      const entry = entries[0];
-      if (entry !== undefined) containerWidth.set(entry.contentRect.width);
-    });
-  }
 
   return {
     element,

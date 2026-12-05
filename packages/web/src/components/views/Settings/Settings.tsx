@@ -3,6 +3,7 @@ import { useCurrentRoute } from "retend/router";
 
 import { LoadingState } from "@/components/ui/LoadingState";
 import { PendingPage } from "@/components/ui/PendingPage";
+import { Routines } from "@/components/views/Routines/Routines";
 import { Workspaces } from "@/components/views/Workspaces/Workspaces";
 import { getDesktopSettings } from "@/platform/desktopClient";
 import type { DesktopSettingsResponse } from "@/platform/desktopClient";
@@ -105,6 +106,7 @@ export function Settings() {
             account: Account,
             providers: Providers,
             workspaces: Workspaces,
+            routines: Routines,
             devices: Devices,
             privacy: () => editor("privacy"),
             advanced: () => editor("advanced"),

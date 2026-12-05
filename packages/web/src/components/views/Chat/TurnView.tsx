@@ -26,6 +26,8 @@ interface TurnViewProps {
   entering: boolean;
   /** Whether compaction has replaced this turn with part of a summary. */
   archived: Cell<boolean>;
+  /** Whether this turn holds the room its reply will grow into (see `Transcript`). */
+  reserved: Cell<boolean>;
 }
 
 /**
@@ -33,7 +35,7 @@ interface TurnViewProps {
  * are synchronous.
  */
 export function TurnView(props: TurnViewProps) {
-  const { turns, index, initial, entering, archived } = props;
+  const { turns, index, initial, entering, archived, reserved } = props;
   const { snapshot, live } = useChat();
   // Use the initial turn while a shrinking list updates before `For` unmounts this row.
   const turn = Cell.derived(() => {
@@ -81,6 +83,7 @@ export function TurnView(props: TurnViewProps) {
       data-turn-id={initial.id}
       data-entering={entering}
       data-archived={archived}
+      data-reserve={reserved}
       class={classes.turn}
     >
       {/* Render the user messages that open this turn, plus routine/job bubbles on the left. */}

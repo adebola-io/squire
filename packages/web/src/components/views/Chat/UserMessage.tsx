@@ -9,6 +9,7 @@ import { messageText } from "./chatModel";
 import { CopyButton } from "./CopyButton";
 import { MessageAttachments } from "./MessageAttachments";
 import { MessageEditor } from "./MessageEditor";
+import { MessageTime } from "./MessageTime";
 import { UserBubble } from "./UserBubble";
 
 import classes from "./Chat.module.css";
@@ -16,8 +17,11 @@ import classes from "./Chat.module.css";
 interface UserMessageProps {
   message: Cell<ConversationMessage>;
   queued?: boolean;
-  /** Additional row actions after Copy and Edit. */
-  extraActions?: JSX.Children;
+  /**
+   * Additional row actions after Copy and Edit. The row is rebuilt each time the editor closes,
+   * so this builds fresh nodes on every call; nodes reused across rebuilds lose their contents.
+   */
+  extraActions?: () => JSX.Children;
 }
 
 function useMessageActions(props: UserMessageProps) {
@@ -35,6 +39,8 @@ function useMessageActions(props: UserMessageProps) {
     return snapshot.get() !== null && notRunning.get() && message.get().editable;
   });
   const canBranch = Cell.derived(() => {
+    // An agent chat branches from its latest reply only (see ReplyActions).
+    if (snapshot.get()?.conversation.acpContinuable !== undefined) return false;
     // An unconfirmed message has no server ID to branch from.
     return !queued && notRunning.get() && !isOptimisticMessage(message.get());
   });
@@ -111,6 +117,7 @@ export function UserMessage(props: UserMessageProps) {
   const { message, queued = false, extraActions } = props;
   const actions = useMessageActions({ message, queued });
   const messageId = Cell.derived(() => message.get().id);
+  const createdAt = Cell.derived(() => message.get().createdAt);
   const { busy, editing, draft, canEdit, canBranch, slots } = actions;
   // A queued message has not been sent yet, so editing it only saves it.
   const submitLabel = queued ? "Save" : "Send";
@@ -184,7 +191,8 @@ export function UserMessage(props: UserMessageProps) {
                     </button>
                   );
                 })}
-                {extraActions}
+                {extraActions?.()}
+                <MessageTime at={createdAt} />
               </div>
             </>
           );

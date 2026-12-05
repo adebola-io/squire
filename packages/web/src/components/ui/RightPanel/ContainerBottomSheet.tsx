@@ -1,5 +1,5 @@
 import { Cell, onSetup } from "retend";
-import { useWindowEventListener } from "retend-utils/hooks";
+import { useWindowEventListener, useWindowSize } from "retend-utils/hooks";
 import type { JSX } from "retend/jsx-runtime";
 import { FadeScroll, Icon } from "squire-ui";
 
@@ -21,6 +21,7 @@ export interface ContainerBottomSheetProps {
 
 function useBottomSheetState(props: ContainerBottomSheetProps) {
   const { open, active, onClose, onElementChange, onSurfaceChange } = props;
+  const { height: windowHeight } = useWindowSize();
   const scrimRef = Cell.source<HTMLDivElement | null>(null);
   const sheetRef = Cell.source<HTMLElement | null>(null);
   const dragY = Cell.source(0);
@@ -39,7 +40,6 @@ function useBottomSheetState(props: ContainerBottomSheetProps) {
 
   const onDragStart = (event: PointerEvent) => {
     if (event.button !== 0 || !event.isPrimary) return;
-    if ((event.target as Element | null)?.closest("button")) return;
     dragPointerId = event.pointerId;
     startY = event.clientY;
     lastY = event.clientY;
@@ -67,12 +67,8 @@ function useBottomSheetState(props: ContainerBottomSheetProps) {
     }
     dragPointerId = null;
     const dy = dragY.peek();
-    const sheetHeight = sheetRef.peek()?.getBoundingClientRect().height ?? 320;
-    const shouldClose =
-      !cancelled &&
-      (dy > DISMISS_DISTANCE_PX ||
-        dy > sheetHeight * DISMISS_RATIO ||
-        velocity > DISMISS_VELOCITY_PX_MS);
+    const dismissDistance = Math.min(DISMISS_DISTANCE_PX, windowHeight.peek() * DISMISS_RATIO);
+    const shouldClose = !cancelled && (dy > dismissDistance || velocity > DISMISS_VELOCITY_PX_MS);
     Cell.batch(() => {
       dragging.set(false);
       dragY.set(0);
@@ -141,6 +137,7 @@ function useBottomSheetState(props: ContainerBottomSheetProps) {
 export function ContainerBottomSheet(props: ContainerBottomSheetProps) {
   const { children, open, title, onClose } = props;
   const sheet = useBottomSheetState(props);
+  const noop = () => {};
 
   return (
     <div
@@ -178,6 +175,7 @@ export function ContainerBottomSheet(props: ContainerBottomSheetProps) {
               title="Close panel"
               aria-label="Close panel"
               class={classes.rightPanelCloseBtn}
+              onPointerDown--stop={noop}
               onClick={onClose}
             >
               <Icon name="cancel" aria-hidden="true" />

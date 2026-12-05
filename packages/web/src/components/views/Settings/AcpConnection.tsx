@@ -20,7 +20,7 @@ import { onEventFrom } from "@/scopes/DesktopEventsScope";
 import { AcpActions, CheckAgain } from "./AcpActions";
 import { AcpAdvanced } from "./AcpAdvanced";
 import { AcpOtherSignIns } from "./AcpConnectionSections";
-import { headline, installLabel } from "./acpView";
+import { headline, installLabel, isClaude } from "./acpView";
 import { useSettings } from "./SettingsScope";
 
 import classes from "./Providers.module.css";
@@ -97,7 +97,10 @@ function AcpPanel(props: AcpPanelProps) {
   const textClass = failed ? classes.acpOutput : undefined;
   const textRole = failed ? "alert" : undefined;
   const install = Cell.derived(() => (acp.local.get() ? installLabel(view) : null));
-  const otherSignIns = Cell.derived(() => acp.local.get() && view.status === "auth_required");
+  // Sign-in help stays within reach once a Claude Code session is ready, since
+  // the login lives in the user's terminal, not in Squire.
+  const signInHelp = view.status === "auth_required" || (isClaude(view) && view.status === "ready");
+  const otherSignIns = Cell.derived(() => acp.local.get() && signInHelp);
 
   return (
     <section
@@ -126,7 +129,11 @@ function AcpPanel(props: AcpPanelProps) {
               <CheckAgain acp={acp} view={view} />
             </div>
             <p class={classes.fieldHint}>
-              To install Antigravity, sign in or change its settings, open Squire on that computer.
+              {If(isClaude(view), {
+                true: () => "To set up or sign in, open Squire on that computer.",
+                false: () =>
+                  "To install Antigravity, sign in or change its settings, open Squire on that computer.",
+              })}
             </p>
           </>
         ),
@@ -162,7 +169,7 @@ export function AcpConnection(props: AcpConnectionProps) {
       fallback={
         <LoadingState
           region
-          label="Checking for Antigravity…"
+          label={`Checking ${profile.displayName}…`}
           error={acp.loadError}
           onRetry={acp.reload}
         />

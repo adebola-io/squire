@@ -4,9 +4,10 @@ import { Button, Icon } from "squire-ui";
 
 import { OptionsMenuContent, OptionsMenuItem, OptionsMenuLabel } from "@/components/ui/OptionsMenu";
 
-import { BrowserViewportIcon } from "./BrowserChromeControls";
+import { BrowserCollapseIcon, BrowserViewportIcon } from "./BrowserChromeControls";
 import { BrowserBackIcon, BrowserForwardIcon } from "./BrowserChromeIcons";
-import type { useBrowserViewer } from "./useBrowserViewer";
+import { BrowserTabList } from "./BrowserTabList";
+import type { BrowserViewerProps, useBrowserViewer } from "./useBrowserViewer";
 
 import classes from "./Browser.module.css";
 
@@ -14,25 +15,46 @@ interface Props {
   view: ReturnType<typeof useBrowserViewer>;
 }
 
-export function BrowserToolbar(props: Props) {
-  const { view } = props;
-  const { tab, cannotInput, send } = view;
+interface ToolbarProps extends Props {
+  kind: BrowserViewerProps["kind"];
+  id: string;
+  tabs: BrowserViewerProps["tabs"];
+  onClose: () => void;
+}
+
+/** The Tabs toggle, navigation, the read-only location, the viewport menu and collapse. */
+export function BrowserToolbar(props: ToolbarProps) {
+  const { view, kind, id, tabs, onClose } = props;
+  const { tab, cannotInput, send, selected, tabList, changeTab, remove } = view;
   const url = Cell.derived(() => tab.get()?.url ?? "");
+  /** The site, then the rest of the address, as a browser's own address bar shows them. */
   const address = Cell.derived(() => {
     const value = url.get();
     try {
       const page = new URL(value);
-      return page.protocol === "http:" || page.protocol === "https:"
-        ? page.host + page.pathname + page.search + page.hash
-        : value;
+      if (page.protocol !== "http:" && page.protocol !== "https:") return { host: value, rest: "" };
+      const rest = page.pathname + page.search + page.hash;
+      return { host: page.host, rest: rest === "/" ? "" : rest };
     } catch {
-      return value || "No live tab";
+      return { host: value || "No live tab", rest: "" };
     }
   });
+  const host = Cell.derived(() => address.get().host);
+  const rest = Cell.derived(() => address.get().rest);
   const secure = Cell.derived(() => url.get().startsWith("https://"));
 
   return (
     <div class={classes.toolbar}>
+      <BrowserTabList
+        kind={kind}
+        id={id}
+        tabs={tabs}
+        selected={selected}
+        open={tabList}
+        onOpenChange={(next) => tabList.set(next)}
+        onSelect={changeTab}
+        onRemove={remove}
+      />
       <Button
         variant="ghost"
         type="button"
@@ -70,9 +92,22 @@ export function BrowserToolbar(props: Props) {
         {If(secure, () => (
           <Icon name="padlock" aria-hidden="true" />
         ))}
-        <span>{address}</span>
+        <span>
+          <span class={classes.addressHost}>{host}</span>
+          {rest}
+        </span>
       </div>
       <BrowserViewportMenu view={view} />
+      <Button
+        variant="ghost"
+        type="button"
+        title="Collapse browser viewer (Esc)"
+        aria-label="Collapse browser viewer"
+        class={classes.collapse}
+        onClick={onClose}
+      >
+        <BrowserCollapseIcon />
+      </Button>
     </div>
   );
 }
@@ -116,11 +151,7 @@ function BrowserViewportMenu(props: Props) {
           <Icon name="caret" aria-hidden="true" class={classes.viewportCaret} />
         </Button>
       </Menu.Trigger>
-      <OptionsMenuContent
-        data-color-scheme="dark"
-        aria-label="Browser viewport size"
-        class={classes.viewportMenu}
-      >
+      <OptionsMenuContent aria-label="Browser viewport size" class={classes.viewportMenu}>
         <OptionsMenuLabel>Tab viewport</OptionsMenuLabel>
         {For(TAB_SIZES, ([size, label]) => (
           <OptionsMenuItem onClick={() => chooseSize(size)}>{label}</OptionsMenuItem>

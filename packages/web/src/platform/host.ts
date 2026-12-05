@@ -68,10 +68,14 @@ interface NavigatorWithUAData extends Navigator {
   userAgentData?: UserAgentData;
 }
 
-/** Whether keyboard shortcut hints should use macOS modifier symbols. */
+/**
+ * Whether the client is an Apple platform (macOS, iPadOS or iOS), where ⌘ is the primary
+ * modifier: shortcut hints use macOS symbols and the remote browser gets Mac key semantics.
+ */
 export function isMacOS(): boolean {
   const navigator = host().navigator as NavigatorWithUAData;
-  return (navigator.userAgentData?.platform ?? navigator.platform).toLowerCase().startsWith("mac");
+  const platform = navigator.userAgentData?.platform || navigator.platform || navigator.userAgent;
+  return /mac|iphone|ipad|ipod/i.test(platform);
 }
 
 /** Display pixel ratio of the active host window. */
@@ -132,9 +136,35 @@ export async function blobToBase64(blob: Blob): Promise<string> {
   return comma === -1 ? dataUrl : dataUrl.slice(comma + 1);
 }
 
+/** An element's border box in window coordinates. */
+export interface ElementRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/**
+ * Measure an element's border box. Asynchronous, like retend-gpui's `node.measure()`, so callers
+ * keep the result rather than reading layout in the middle of handling an event.
+ */
+export async function measureElement(element: HTMLElement): Promise<ElementRect> {
+  return element.getBoundingClientRect();
+}
+
 export interface ImageDimensions {
   width: number;
   height: number;
+}
+
+/** Create a temporary object URL for a Blob/File through the active renderer host. */
+export function createObjectUrl(blob: Blob): string {
+  return host().URL.createObjectURL(blob);
+}
+
+/** Release an object URL previously created with `createObjectUrl`. */
+export function revokeObjectUrl(url: string): void {
+  host().URL.revokeObjectURL(url);
 }
 
 /** Decode an image's display dimensions (respecting EXIF orientation) via the renderer host. */

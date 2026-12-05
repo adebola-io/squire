@@ -50,11 +50,18 @@ function ThreadBrowserAttachment(props: ThreadBrowserAttachmentProps) {
   const { id, device, counts } = props;
   const { watch } = useDevicePresence();
   const on = Cell.source(device);
+  const open = Cell.source(false);
   const count = Cell.derived(() => counts.get().get(`${device}/${id}`) ?? 0);
-  const hasBrowser = Cell.derived(() => count.get() > 0);
+  const hasBrowser = Cell.derived(() => count.get() > 0 || open.get());
   onSetup(() => watch(Cell.source([device])));
   return If(hasBrowser, () => (
-    <BrowserResource kind="thread" id={id} variant="thread" device={on} />
+    <BrowserResource
+      kind="thread"
+      id={id}
+      variant="thread"
+      device={on}
+      onOpenChange={(next) => open.set(next)}
+    />
   ));
 }
 
@@ -123,7 +130,7 @@ export function ThreadsOverview(props: ThreadOverviewProps) {
               <span>{client}</span>
             </span>
             <span aria-hidden="true">·</span>
-            <time dateTime={date} title={date}>
+            <time {...{ datetime: date }} title={date}>
               {time}
             </time>
             <span aria-hidden="true">·</span>

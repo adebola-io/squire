@@ -1,3 +1,5 @@
+import { onSetup } from "retend";
+
 import { useChat } from "@/scopes/ChatScope";
 
 import { SnapOverlay } from "./SnapOverlay";
@@ -11,9 +13,11 @@ import classes from "./Chat.module.css";
  */
 export function Chat() {
   const { drag } = useChat();
+  // Dragging a chat from the sidebar can only open or snap it while this workspace is mounted.
+  onSetup(() => drag.mountWorkspace());
 
   return (
-    <div ref={drag.workspaceRef} class={classes.chatWorkspace}>
+    <div class={classes.chatWorkspace}>
       <SplitChatStage />
       <SnapOverlay target={drag.snapTarget} />
     </div>

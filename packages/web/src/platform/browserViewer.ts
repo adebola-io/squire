@@ -1,5 +1,6 @@
 import type { BrowserViewport } from "./browserViewerProtocol";
 import { desktopGet, desktopPost, DesktopRequestError } from "./desktopClient";
+import type { ModelRef } from "./desktopEvents";
 import { devicePath, type DeviceId } from "./deviceScope";
 import { getWebSocketUrl } from "./host";
 
@@ -27,6 +28,12 @@ export {
  * server-validated conversation or Connection thread association. */
 export type BrowserScopeKind = "conversation" | "thread";
 
+/** A conversation or Connection thread, which tabs belong to. */
+export interface BrowserScope {
+  kind: BrowserScopeKind;
+  id: string;
+}
+
 export interface BrowserTab {
   tab: string;
   title: string;
@@ -39,6 +46,36 @@ export interface BrowserTab {
   headless: boolean;
   opener?: string;
   private: boolean;
+  /** An agent is acting in this tab now, or was moments ago; absent from older computers. */
+  working?: boolean;
+}
+
+/** A conversation or Connection thread that controls a tab, as its computer names it. */
+export interface BrowserTabOwner extends BrowserScope {
+  /** Empty when the computer could not say, such as one that predates the shared list. */
+  title: string;
+  /** A conversation's current model. */
+  model?: ModelRef | null;
+  /** A thread's client, as it registered itself. */
+  client?: string;
+}
+
+/** A tab of the computer's one browser, with every conversation and thread it belongs to. */
+export interface SharedBrowserTab extends BrowserTab {
+  owners: BrowserTabOwner[];
+}
+
+/** The owner a tab is reached through: `preferred` when it owns the tab, else its first. The
+ * server accepts a tab handle only alongside a scope that owns it. */
+export function tabOwner(tab: SharedBrowserTab, preferred?: BrowserScope): BrowserTabOwner {
+  return (
+    tab.owners.find((owner) => owner.kind === preferred?.kind && owner.id === preferred.id) ??
+    tab.owners[0]
+  );
+}
+
+export function ownsTab(tab: SharedBrowserTab, kind: BrowserScopeKind, id: string) {
+  return tab.owners.some((owner) => owner.kind === kind && owner.id === id);
 }
 
 /** A tab row's key: a row is drawn from its tab once, so it is drawn again when what it shows
@@ -85,6 +122,27 @@ export async function getBrowserTabs(
   return result.tabs;
 }
 
+interface SharedBrowserTabList {
+  tabs: SharedBrowserTab[];
+}
+
+/** Every tab of the computer's one browser. A computer that predates the shared list answers
+ * with only the tabs of `fallback`, owned by it alone. */
+export async function getSharedBrowserTabs(
+  device: DeviceId,
+  fallback: BrowserScope,
+  signal?: AbortSignal,
+): Promise<SharedBrowserTab[]> {
+  try {
+    const result = await desktopGet<SharedBrowserTabList>(device, "/desktop/browser/tabs", signal);
+    return result.tabs.filter((tab) => tab.owners.length > 0);
+  } catch (error) {
+    if (!(error instanceof DesktopRequestError && error.status === 404)) throw error;
+    const tabs = await getBrowserTabs(device, fallback.kind, fallback.id, signal);
+    return tabs.map((tab) => ({ ...tab, owners: [{ ...fallback, title: "" }] }));
+  }
+}
+
 /** Close the real browser page, not merely its association with the conversation. */
 export async function closeBrowserTab(
   device: DeviceId,
@@ -100,15 +158,6 @@ export async function closeBrowserTab(
     }
     throw error;
   }
-}
-
-export function browserThumbnailUrl(
-  device: DeviceId,
-  kind: BrowserScopeKind,
-  id: string,
-  tab: string,
-) {
-  return browserTabPath(device, kind, id, tab) + "/thumbnail";
 }
 
 export function browserLiveSocketUrl(

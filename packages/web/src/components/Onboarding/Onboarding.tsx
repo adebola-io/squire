@@ -20,7 +20,7 @@ type Step = "welcome" | "account" | "workspaces" | "providers" | "plugins" | "do
 /** First-run setup. `Shell` renders it only once Squire reports onboarding as pending. */
 export function Onboarding() {
   const step = Cell.source<Step>("welcome");
-  const completion = Cell.task(async (_: null) => {
+  const completion = Cell.task(async () => {
     await completeOnboarding();
     step.set("done");
   });

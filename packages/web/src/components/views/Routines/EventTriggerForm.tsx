@@ -207,12 +207,8 @@ function EventConfigForm(props: EventConfigFormProps) {
   return (
     <form class={classes.sheetForm} onSubmit--prevent={state.handleSubmit}>
       <SheetHeader
-        title={
-          <>
-            <img src={iconSrc} alt="" class={classes.brandIcon} />
-            <span>{source.pluginName}</span>
-          </>
-        }
+        icon={<img src={iconSrc} alt="" class={classes.brandIcon} />}
+        title={source.pluginName}
         backLabel={backLabel}
         actions={
           <Button

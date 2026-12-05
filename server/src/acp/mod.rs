@@ -1,6 +1,7 @@
-//! Google Antigravity over ACP, run as a Squire provider. Each ACP
-//! Conversation owns one agent process, which reaches Squire's tools only
-//! through that Conversation's MCP route; `policy` describes the isolation.
+//! ACP providers: Google Antigravity, and Claude Code through the user's own
+//! adapter. Each ACP Conversation owns one agent process, which reaches
+//! Squire's tools only through that Conversation's MCP route; `policy`
+//! describes the isolation and `types::AcpDriver` what differs per agent.
 
 pub mod client;
 pub mod http;
@@ -25,12 +26,12 @@ use anyhow::{anyhow, bail, ensure, Context, Result};
 use async_trait::async_trait;
 use base64::Engine;
 use client::{
-    is_auth_required, AcpClientHandle, PromptResult, SessionEvent, SessionOpen, SessionOpened,
-    TurnOutput,
+    is_auth_required, AcpClientHandle, AcpSessionSetup, PromptResult, SessionEvent, SessionOpen,
+    SessionOpened, TurnOutput,
 };
 use installer::CliInstaller;
 use mcp_bridge::{ActiveTurn, McpBridge, McpRoute};
-use policy::McpEndpoint;
+use policy::{LaunchContext, McpEndpoint};
 use serde_json::{json, Value};
 use std::{
     collections::{HashMap, HashSet},
@@ -45,8 +46,9 @@ use store::StoredAcpSession;
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 use types::{
-    AcpAuthState, AcpProbeState, AcpRuntimeConfig, AcpStatus, AcpStatusView, AdapterInfo,
-    DiscoveredOptions, ResolvedRuntime, UpdateAcpConfigInput, ANTIGRAVITY, DEFAULT_MODEL,
+    AcpAuthState, AcpCapabilities, AcpDriver, AcpProbeState, AcpRuntimeConfig, AcpStatus,
+    AcpStatusView, AdapterInfo, DiscoveredOptions, ResolvedRuntime, UpdateAcpConfigInput,
+    ANTIGRAVITY, CLAUDE_AGENT, DEFAULT_MODEL,
 };
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(45);
@@ -64,11 +66,17 @@ fn acp_idle_timeout() -> Duration {
     }
 }
 
-fn acp_max_live_sessions() -> usize {
+/// How many live sessions of one driver this host keeps. A Claude Code
+/// session is two processes (the adapter and the Claude CLI), so it takes a
+/// smaller share than an Antigravity session.
+fn acp_max_live_sessions(driver: AcpDriver) -> usize {
     if crate::util::low_ram_host() {
         2
     } else {
-        4
+        match driver {
+            AcpDriver::Antigravity => 4,
+            AcpDriver::ClaudeAgent => 2,
+        }
     }
 }
 
@@ -88,8 +96,6 @@ impl Drop for TurnGuard<'_> {
         self.0.in_turn.store(false, Ordering::Release);
     }
 }
-const NO_RUNTIME: &str = "Antigravity isn't installed on this computer.";
-const NOT_CHECKED: &str = "Squire is checking Antigravity on this computer. Try again in a moment.";
 
 /// The `ModelProvider` registered for `kind = "acp"` profiles. It serves model
 /// discovery only: turns run through `run_execution`, and every path that
@@ -129,20 +135,28 @@ fn model_ids(probe: &AcpProbeState) -> Result<Vec<String>> {
         bail!(problem);
     }
     let options = &probe.options;
-    Ok(match options.model_option_id {
-        None => vec![DEFAULT_MODEL.into()],
-        Some(_) => options
-            .models
-            .iter()
-            .map(|model| model.id.clone())
-            .collect(),
-    })
+    let Some(_) = options.model_option_id else {
+        return Ok(vec![DEFAULT_MODEL.into()]);
+    };
+    let mut ids: Vec<String> = options
+        .models
+        .iter()
+        .map(|model| model.id.clone())
+        .collect();
+    // An adapter that offers its own default as a choice is offering "whatever
+    // the CLI would pick", not a model beside the named ones. It stays out of
+    // the picker while named models exist, so every row names a real model.
+    if ids.len() > 1 {
+        ids.retain(|id| id != DEFAULT_MODEL);
+    }
+    Ok(ids)
 }
 
 /// A Conversation's agent process and the agent session its turns run in.
 struct LiveAcpSession {
     conversation_id: String,
     profile_id: String,
+    driver: AcpDriver,
     agent_session_id: String,
     image_prompt: bool,
     route: Arc<McpRoute>,
@@ -177,7 +191,7 @@ impl LiveAcpSession {
                 .handle
                 .set_config_option(&self.agent_session_id, option_id, value)
                 .await
-                .with_context(|| format!("Antigravity refused {kind} `{value}`"))?;
+                .with_context(|| format!("{} refused {kind} `{value}`", self.driver.product()))?;
             *self.options.lock().unwrap() = updated;
         }
         Ok(())
@@ -207,18 +221,21 @@ impl LiveAcpSession {
         Ok(())
     }
 
-    /// Runs one prompt. After a stop, ACP expects the client to wait for the
-    /// agent to end the turn, so the next prompt never overlaps this one.
+    /// Runs one prompt, stopping it on Stop or `Send now`. After a stop, ACP
+    /// expects the client to wait for the agent to end the turn, so the next
+    /// prompt never overlaps this one.
     async fn prompt(
         &self,
         blocks: Vec<schema::ContentBlock>,
         cancel: &CancellationToken,
+        send_now: &CancellationToken,
     ) -> Result<PromptResult> {
         let prompt = self.handle.prompt(&self.agent_session_id, blocks);
         tokio::pin!(prompt);
         tokio::select! {
             result = &mut prompt => return result,
             () = cancel.cancelled() => {}
+            () = send_now.cancelled() => {}
         }
         self.handle.cancel(&self.agent_session_id);
         match tokio::time::timeout(CANCEL_GRACE, prompt).await {
@@ -226,7 +243,8 @@ impl LiveAcpSession {
             Err(_) => {
                 self.handle.shutdown();
                 bail!(
-                    "Antigravity did not stop within {} seconds, so its process was ended.",
+                    "{} did not stop within {} seconds, so its process was ended.",
+                    self.driver.product(),
                     CANCEL_GRACE.as_secs()
                 )
             }
@@ -256,8 +274,10 @@ pub struct AcpRuntime {
     pub mcp_bridge: McpBridge,
     probes: Mutex<HashMap<String, AcpProbeState>>,
     probing: Mutex<HashSet<String>>,
-    /// Probes run one at a time, so a later one always reflects later changes.
-    probe_gate: tokio::sync::Mutex<()>,
+    /// One probe gate per profile, so a slow Claude probe never holds up
+    /// Antigravity's. A later probe of one profile always reflects later
+    /// changes to it.
+    probe_gates: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     sessions: Mutex<HashMap<String, Arc<LiveAcpSession>>>,
 }
 
@@ -271,7 +291,7 @@ impl AcpRuntime {
             squire_home,
             probes: Mutex::new(HashMap::new()),
             probing: Mutex::new(HashSet::new()),
-            probe_gate: tokio::sync::Mutex::new(()),
+            probe_gates: Mutex::new(HashMap::new()),
             sessions: Mutex::new(HashMap::new()),
         })
     }
@@ -299,14 +319,17 @@ impl AcpRuntime {
             Some(Some(problem)) => Err(AgentError::AcpNotReady(problem).into()),
             None => {
                 spawn_probe(state, profile_id);
-                Err(AgentError::AcpNotReady(NOT_CHECKED.into()).into())
+                Err(AgentError::AcpNotReady(not_checked(profile_id)).into())
             }
         }
     }
 
     pub fn model_ids(&self, profile_id: &str) -> Result<Vec<String>> {
         let probes = self.probes.lock().unwrap();
-        model_ids(probes.get(profile_id).context(NOT_CHECKED)?)
+        let probe = probes
+            .get(profile_id)
+            .with_context(|| not_checked(profile_id))?;
+        model_ids(probe)
     }
 
     /// Fills in what the agent advertises about `model_id`: its name, image
@@ -347,9 +370,10 @@ impl AcpRuntime {
     }
 
     pub fn status_view(&self, profile_id: &str) -> Result<AcpStatusView> {
+        let driver = driver_of(profile_id)?;
         let cfg = store::get_config(&self.store, profile_id)?;
         let probe = self.probes.lock().unwrap().get(profile_id).cloned();
-        let status = if self.installer.installing() {
+        let status = if driver.can_install() && self.installer.installing() {
             AcpStatus::Installing
         } else if self.probing.lock().unwrap().contains(profile_id) {
             AcpStatus::Checking
@@ -360,11 +384,17 @@ impl AcpRuntime {
         };
         Ok(AcpStatusView {
             status,
+            driver,
             command: cfg.command,
             args: cfg.args,
-            default_cwd: cfg.default_cwd,
-            has_api_key: store::get_api_key(&self.store, profile_id)?.is_some(),
-            can_install: installer::can_install(),
+            // Squire keeps no key for an agent the user signed in themselves.
+            has_api_key: driver.signs_in_here()
+                && store::get_api_key(&self.store, profile_id)?.is_some(),
+            can_install: driver.can_install() && installer::can_install(),
+            sign_in_commands: match (driver, probe.as_ref().and_then(|p| p.runtime.as_ref())) {
+                (AcpDriver::ClaudeAgent, Some(runtime)) => policy::claude_sign_in_commands(runtime),
+                _ => Vec::new(),
+            },
             probe,
         })
     }
@@ -377,7 +407,14 @@ impl AcpRuntime {
     /// Resolves the runtime, initializes it, confirms it can be confined and
     /// opens a discovery session for its models and sign-in state.
     pub async fn probe(&self, state: &AppState, profile_id: &str) {
-        let _gate = self.probe_gate.lock().await;
+        let gate = self
+            .probe_gates
+            .lock()
+            .unwrap()
+            .entry(profile_id.to_string())
+            .or_default()
+            .clone();
+        let _gate = gate.lock().await;
         self.probing.lock().unwrap().insert(profile_id.to_string());
         emit(state, "acp.changed", profile_id);
         let probe = self.run_probe(state, profile_id).await;
@@ -391,13 +428,11 @@ impl AcpRuntime {
     }
 
     async fn run_probe(&self, state: &AppState, profile_id: &str) -> AcpProbeState {
-        let resolved = store::get_config(&self.store, profile_id)
-            .and_then(|cfg| Ok((policy::resolve_runtime(&cfg)?, cfg)));
-        let (runtime, cfg) = match resolved {
-            Ok((Some(runtime), cfg)) => (runtime, cfg),
-            Ok((None, _)) => return AcpProbeState::unverified(None, None, NO_RUNTIME.into(), None),
+        let driver = match driver_of(profile_id) {
+            Ok(driver) => driver,
             Err(error) => {
                 return AcpProbeState::unverified(
+                    AcpDriver::default(),
                     None,
                     None,
                     String::new(),
@@ -405,9 +440,31 @@ impl AcpRuntime {
                 )
             }
         };
-        match self.probe_runtime(state, &cfg, &runtime).await {
+        let resolved = store::get_config(&self.store, profile_id).and_then(|cfg| {
+            Ok((
+                policy::resolve_runtime(driver, &cfg, &state.config.command_path)?,
+                cfg,
+            ))
+        });
+        let (runtime, cfg) = match resolved {
+            Ok((Some(runtime), cfg)) => (runtime, cfg),
+            Ok((None, _)) => {
+                return AcpProbeState::unverified(driver, None, None, missing_runtime(driver), None)
+            }
+            Err(error) => {
+                return AcpProbeState::unverified(
+                    driver,
+                    None,
+                    None,
+                    String::new(),
+                    Some(format!("{error:#}")),
+                )
+            }
+        };
+        match self.probe_runtime(state, driver, &cfg, &runtime).await {
             Ok(probe) => probe,
             Err(error) => AcpProbeState::unverified(
+                driver,
                 Some(runtime),
                 None,
                 String::new(),
@@ -419,18 +476,20 @@ impl AcpRuntime {
     async fn probe_runtime(
         &self,
         state: &AppState,
+        driver: AcpDriver,
         cfg: &AcpRuntimeConfig,
         runtime: &ResolvedRuntime,
     ) -> Result<AcpProbeState> {
-        let cwd = policy::resolve_working_dir(state, cfg.default_cwd.as_deref())?;
+        let cwd = self.working_dir(state, driver, cfg)?;
         let client = self
-            .launch(cfg, runtime, &cwd, None, mpsc::unbounded_channel().0)
+            .launch(state, cfg, runtime, &cwd, None, mpsc::unbounded_channel().0)
             .await?;
-        let adapter = initialize(&client).await?;
-        let detail = match policy::verify_adapter(&adapter) {
+        let adapter = initialize(driver, &client).await?;
+        let detail = match policy::verify_adapter(driver, &adapter) {
             Ok(detail) => detail,
             Err(reason) => {
                 return Ok(AcpProbeState::unverified(
+                    driver,
                     Some(runtime.clone()),
                     Some(adapter),
                     reason,
@@ -438,12 +497,29 @@ impl AcpRuntime {
                 ))
             }
         };
+        let setup = probe_setup(driver);
         let opened = tokio::time::timeout(
             PROBE_TIMEOUT,
-            with_preferred_auth(&client, cfg, SessionOpen::New, &cwd),
+            with_preferred_auth(&client, cfg, SessionOpen::New, &cwd, &setup),
         )
         .await;
         let (auth_state, options, error) = match opened {
+            Ok(Ok(opened)) if driver == AcpDriver::ClaudeAgent => {
+                match self.claude_signed_in(state, cfg, runtime, &cwd).await {
+                    Ok(true) => (AcpAuthState::Authenticated, opened.options, None),
+                    Ok(false) => (
+                        AcpAuthState::AuthRequired,
+                        DiscoveredOptions::default(),
+                        None,
+                    ),
+                    // The session opened, so chats can still try; a refused
+                    // prompt says how to sign in and checks again.
+                    Err(error) => {
+                        tracing::warn!("Could not read Claude Code's sign-in status: {error:#}");
+                        (AcpAuthState::Authenticated, opened.options, None)
+                    }
+                }
+            }
             Ok(Ok(opened)) => (AcpAuthState::Authenticated, opened.options, None),
             Ok(Err(error)) if is_auth_required(&error) => (
                 AcpAuthState::AuthRequired,
@@ -458,10 +534,14 @@ impl AcpRuntime {
             Err(_) => (
                 AcpAuthState::Unknown,
                 DiscoveredOptions::default(),
-                Some("Timed out opening Antigravity's discovery session.".into()),
+                Some(format!(
+                    "Timed out opening {}'s discovery session.",
+                    driver.product()
+                )),
             ),
         };
         Ok(AcpProbeState {
+            driver,
             runtime: Some(runtime.clone()),
             adapter: Some(adapter),
             adapter_verified: true,
@@ -474,22 +554,84 @@ impl AcpRuntime {
 
     async fn launch(
         &self,
+        state: &AppState,
         cfg: &AcpRuntimeConfig,
         runtime: &ResolvedRuntime,
         cwd: &Path,
         mcp: Option<McpEndpoint<'_>>,
         events: mpsc::UnboundedSender<SessionEvent>,
     ) -> Result<AcpClientHandle> {
+        let launch = self.prepare(state, cfg, runtime, cwd, mcp).await?;
+        AcpClientHandle::spawn(launch, events).await
+    }
+
+    /// Lays out how `runtime` is started for `cfg`'s driver, without starting it.
+    async fn prepare(
+        &self,
+        state: &AppState,
+        cfg: &AcpRuntimeConfig,
+        runtime: &ResolvedRuntime,
+        cwd: &Path,
+        mcp: Option<McpEndpoint<'_>>,
+    ) -> Result<policy::PreparedLaunch> {
+        let driver = driver_of(&cfg.profile_id)?;
         let api_key = store::get_api_key(&self.store, &cfg.profile_id)?;
-        let launch = policy::prepare_launch(
-            &self.squire_home,
-            &cfg.profile_id,
+        // Only an npm install of the Claude Code adapter runs on Node.js; the
+        // embedded one is unpacked off the async workers, on first need.
+        let node_dir = if driver == AcpDriver::ClaudeAgent
+            && policy::needs_node(Path::new(&runtime.command))
+        {
+            let home = self.squire_home.clone();
+            tokio::task::spawn_blocking(move || crate::node_runtime::ensure(&home))
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .and_then(|node| node.parent().map(Path::to_path_buf))
+        } else {
+            None
+        };
+        policy::prepare_launch(&LaunchContext {
+            driver,
+            squire_home: &self.squire_home,
+            profile_id: &cfg.profile_id,
             runtime,
-            api_key.as_deref(),
+            api_key: api_key.as_deref(),
             cwd,
             mcp,
-        )?;
-        AcpClientHandle::spawn(launch, events).await
+            command_path: &state.config.command_path,
+            node_dir: node_dir.as_deref(),
+        })
+    }
+
+    /// Whether Claude Code is signed in, from its CLI's own `auth status`, run
+    /// through the adapter (`--cli`) with the environment a session gets. The
+    /// adapter opens a session signed out and refuses only its first prompt,
+    /// so `session/new` cannot tell the probe this.
+    async fn claude_signed_in(
+        &self,
+        state: &AppState,
+        cfg: &AcpRuntimeConfig,
+        runtime: &ResolvedRuntime,
+        cwd: &Path,
+    ) -> Result<bool> {
+        let launch = self.prepare(state, cfg, runtime, cwd, None).await?;
+        let mut command = tokio::process::Command::new(&launch.command);
+        command
+            .args(&launch.args)
+            .args(["--cli", "auth", "status"])
+            .envs(&launch.env)
+            .current_dir(&launch.cwd)
+            .stdin(std::process::Stdio::null())
+            .kill_on_drop(true);
+        for name in &launch.env_remove {
+            command.env_remove(name);
+        }
+        let output = tokio::time::timeout(PROBE_TIMEOUT, command.output())
+            .await
+            .context("Claude Code didn't report its sign-in status in time")??;
+        let status: Value = serde_json::from_slice(&output.stdout)
+            .context("Claude Code's sign-in status wasn't readable")?;
+        Ok(status.get("loggedIn").and_then(Value::as_bool) == Some(true))
     }
 
     /// A verified client for one-off account requests: no MCP route and
@@ -499,14 +641,23 @@ impl AcpRuntime {
         state: &AppState,
         profile_id: &str,
     ) -> Result<(AcpClientHandle, AdapterInfo)> {
+        let driver = driver_of(profile_id)?;
         let cfg = store::get_config(&self.store, profile_id)?;
-        let runtime = policy::resolve_runtime(&cfg)?.context(NO_RUNTIME)?;
-        let cwd = policy::resolve_working_dir(state, cfg.default_cwd.as_deref())?;
+        let runtime = policy::resolve_runtime(driver, &cfg, &state.config.command_path)?
+            .with_context(|| missing_runtime(driver))?;
+        let cwd = self.working_dir(state, driver, &cfg)?;
         let client = self
-            .launch(&cfg, &runtime, &cwd, None, mpsc::unbounded_channel().0)
+            .launch(
+                state,
+                &cfg,
+                &runtime,
+                &cwd,
+                None,
+                mpsc::unbounded_channel().0,
+            )
             .await?;
-        let adapter = initialize(&client).await?;
-        policy::verify_adapter(&adapter).map_err(|reason| anyhow!(reason))?;
+        let adapter = initialize(driver, &client).await?;
+        policy::verify_adapter(driver, &adapter).map_err(|reason| anyhow!(reason))?;
         Ok((client, adapter))
     }
 
@@ -526,8 +677,13 @@ impl AcpRuntime {
     }
 
     /// Installs or updates the Antigravity CLI with Google's installer, then
-    /// checks it.
+    /// checks it. Only Antigravity has one: Claude Code's adapter is the
+    /// user's own install.
     pub async fn install(&self, state: &AppState, profile_id: &str) -> Result<AcpStatusView> {
+        ensure!(
+            driver_of(profile_id)?.can_install(),
+            "Squire installs Antigravity itself. Install the Claude Code adapter as described in Settings."
+        );
         self.close_profile_sessions(profile_id);
         self.installer
             .install(|| emit(state, "acp.changed", profile_id))
@@ -543,6 +699,10 @@ impl AcpRuntime {
         method_id: &str,
         api_key: Option<String>,
     ) -> Result<AcpStatusView> {
+        ensure!(
+            driver_of(profile_id)?.signs_in_here(),
+            "Sign in to Claude Code in a terminal. Squire does not sign in for you."
+        );
         if let Some(key) = api_key {
             ensure!(!key.trim().is_empty(), "Enter an API key.");
             store::update_config(
@@ -575,7 +735,13 @@ impl AcpRuntime {
         self.status_view(profile_id)
     }
 
+    /// Signs Antigravity out. Claude Code's login is shared with the user's
+    /// own terminal, so signing out here would sign them out there too.
     pub async fn logout(&self, state: &AppState, profile_id: &str) -> Result<AcpStatusView> {
+        ensure!(
+            driver_of(profile_id)?.signs_in_here(),
+            "Sign out from Claude Code in a terminal."
+        );
         self.close_profile_sessions(profile_id);
         let (client, adapter) = self.account_client(state, profile_id).await?;
         ensure!(
@@ -623,6 +789,69 @@ impl AcpRuntime {
         }
     }
 
+    /// Deletes the agent's own stored copy of a Conversation's session. Claude
+    /// Code keeps each session as a transcript under its configuration
+    /// directory, and `claude --resume` lists it. What to delete is read now,
+    /// before the Conversation's rows go; the agent is asked in the background,
+    /// so deleting a chat never waits on it. A failure is logged.
+    pub fn forget_agent_session(&self, state: &AppState, conversation_id: &str) {
+        let target = match self.stored_claude_session(conversation_id) {
+            Ok(Some(target)) => target,
+            Ok(None) => return,
+            Err(error) => {
+                tracing::warn!(
+                    conversation = %conversation_id,
+                    "Could not read the agent's stored session: {error:#}"
+                );
+                return;
+            }
+        };
+        let (profile_id, agent_session_id) = target;
+        let state = state.clone();
+        let conversation_id = conversation_id.to_string();
+        tokio::spawn(async move {
+            if let Err(error) = state
+                .acp
+                .delete_agent_session(&state, &profile_id, &agent_session_id)
+                .await
+            {
+                tracing::warn!(
+                    conversation = %conversation_id,
+                    "Could not delete the agent's stored session: {error:#}"
+                );
+            }
+        });
+    }
+
+    /// The profile and agent session id of a Claude Code Conversation, if it
+    /// opened one.
+    fn stored_claude_session(&self, conversation_id: &str) -> Result<Option<(String, String)>> {
+        let Some(profile_id) = store::conversation_profile(&self.store, conversation_id)? else {
+            return Ok(None);
+        };
+        if AcpDriver::for_profile(&profile_id) != Some(AcpDriver::ClaudeAgent) {
+            return Ok(None);
+        }
+        Ok(store::get_session(&self.store, conversation_id)?
+            .map(|stored| (profile_id, stored.agent_session_id)))
+    }
+
+    async fn delete_agent_session(
+        &self,
+        state: &AppState,
+        profile_id: &str,
+        agent_session_id: &str,
+    ) -> Result<()> {
+        let (client, adapter) = self.account_client(state, profile_id).await?;
+        if !adapter.capabilities.delete_session {
+            return Ok(());
+        }
+        tokio::time::timeout(PROBE_TIMEOUT, client.delete_session(agent_session_id))
+            .await
+            .context("Deleting the agent's stored session timed out")??;
+        Ok(())
+    }
+
     pub fn shutdown(&self) {
         self.retire_where(|_| true);
     }
@@ -659,11 +888,43 @@ impl AcpRuntime {
         self.mcp_bridge.unregister(&session.route.id);
     }
 
+    /// The folder an agent process starts in and its sessions open with.
+    /// Antigravity reads files there without asking, whatever its settings
+    /// deny, so it gets an empty folder of its own; it reaches the user's
+    /// files only through Squire's tools. Claude Code, whose own tools are
+    /// off, gets the first workspace root as its project.
+    fn working_dir(
+        &self,
+        state: &AppState,
+        driver: AcpDriver,
+        cfg: &AcpRuntimeConfig,
+    ) -> Result<PathBuf> {
+        match driver {
+            AcpDriver::Antigravity => {
+                policy::antigravity_workdir(&self.squire_home, &cfg.profile_id)
+            }
+            AcpDriver::ClaudeAgent => policy::resolve_working_dir(state),
+        }
+    }
+
     async fn ensure_session(
         &self,
         state: &AppState,
         conversation_id: &str,
         model: &ModelRef,
+    ) -> Result<Arc<LiveAcpSession>> {
+        self.ensure_session_from(state, conversation_id, model, None)
+            .await
+    }
+
+    /// Like `ensure_session`; a Conversation with no agent session yet opens
+    /// one as a fork of `fork`, when given.
+    async fn ensure_session_from(
+        &self,
+        state: &AppState,
+        conversation_id: &str,
+        model: &ModelRef,
+        fork: Option<&StoredAcpSession>,
     ) -> Result<Arc<LiveAcpSession>> {
         if let Some(live) = self.sessions.lock().unwrap().get(conversation_id).cloned() {
             live.touch();
@@ -671,7 +932,7 @@ impl AcpRuntime {
         }
         let route = self.mcp_bridge.register(conversation_id)?;
         let (session, updates) = match self
-            .open_session(state, conversation_id, model, route.clone())
+            .open_session(state, conversation_id, model, route.clone(), fork)
             .await
         {
             Ok(opened) => opened,
@@ -682,13 +943,21 @@ impl AcpRuntime {
         };
         let evicted = {
             let mut sessions = self.sessions.lock().unwrap();
-            let cap = acp_max_live_sessions();
+            let cap = acp_max_live_sessions(session.driver);
             let mut evicted = Vec::new();
-            while sessions.len() >= cap {
+            let driver = session.driver;
+            while sessions
+                .values()
+                .filter(|live| live.driver == driver)
+                .count()
+                >= cap
+            {
                 let oldest = sessions
                     .iter()
-                    .filter(|(id, s)| id.as_str() != conversation_id && s.is_idle())
-                    .min_by_key(|(_, s)| s.last_used_at())
+                    .filter(|(id, live)| {
+                        id.as_str() != conversation_id && live.driver == driver && live.is_idle()
+                    })
+                    .min_by_key(|(_, live)| live.last_used_at())
                     .map(|(id, _)| id.clone());
                 let Some(oldest_id) = oldest else { break };
                 if let Some(old) = sessions.remove(&oldest_id) {
@@ -712,13 +981,21 @@ impl AcpRuntime {
         conversation_id: &str,
         model: &ModelRef,
         route: Arc<McpRoute>,
+        fork: Option<&StoredAcpSession>,
     ) -> Result<(Arc<LiveAcpSession>, mpsc::UnboundedReceiver<SessionEvent>)> {
+        let driver = driver_of(&model.profile_id)?;
         let cfg = store::get_config(&self.store, &model.profile_id)?;
-        let runtime = policy::resolve_runtime(&cfg)?.context(NO_RUNTIME)?;
+        let runtime = policy::resolve_runtime(driver, &cfg, &state.config.command_path)?
+            .with_context(|| missing_runtime(driver))?;
         let stored = store::get_session(&self.store, conversation_id)?;
-        let cwd = match &stored {
-            Some(stored) => PathBuf::from(&stored.cwd),
-            None => policy::resolve_working_dir(state, cfg.default_cwd.as_deref())?,
+        let cwd = match (&stored, fork) {
+            // Antigravity always starts in its empty folder, whatever an
+            // older session stored (see `working_dir`).
+            _ if driver == AcpDriver::Antigravity => self.working_dir(state, driver, &cfg)?,
+            (Some(stored), _) => PathBuf::from(&stored.cwd),
+            // A fork works in the folder of the session it copies.
+            (None, Some(source)) => PathBuf::from(&source.cwd),
+            (None, None) => self.working_dir(state, driver, &cfg)?,
         };
         let (events, updates) = mpsc::unbounded_channel();
         let url = route.url(state.config.web_port);
@@ -727,19 +1004,24 @@ impl AcpRuntime {
             token: route.token(),
         };
         let handle = self
-            .launch(&cfg, &runtime, &cwd, Some(mcp), events.clone())
+            .launch(state, &cfg, &runtime, &cwd, Some(mcp), events.clone())
             .await?;
-        let adapter = initialize(&handle).await?;
-        policy::verify_adapter(&adapter)
+        let adapter = initialize(driver, &handle).await?;
+        policy::verify_adapter(driver, &adapter)
             .map_err(|reason| anyhow!("Refusing to start the session: {reason}"))?;
         let caps = adapter.capabilities;
         let how = match &stored {
             Some(stored) if caps.resume_session => SessionOpen::Resume(&stored.agent_session_id),
             Some(stored) if caps.load_session => SessionOpen::Load(&stored.agent_session_id),
             Some(_) => return Err(AgentError::AcpSessionEnded.into()),
-            None => SessionOpen::New,
+            None => match fork {
+                Some(source) if caps.fork_session => SessionOpen::Fork(&source.agent_session_id),
+                Some(_) => return Err(AgentError::AcpCannotBranch.into()),
+                None => SessionOpen::New,
+            },
         };
-        let opened = with_preferred_auth(&handle, &cfg, how, &cwd).await?;
+        let setup = chat_setup(state, driver, caps, &cwd, &url, route.token())?;
+        let opened = with_preferred_auth(&handle, &cfg, how, &cwd, &setup).await?;
         store::upsert_session(
             &self.store,
             conversation_id,
@@ -753,6 +1035,7 @@ impl AcpRuntime {
         let session = Arc::new(LiveAcpSession {
             conversation_id: conversation_id.to_string(),
             profile_id: model.profile_id.clone(),
+            driver,
             agent_session_id: opened.session_id,
             image_prompt: caps.image_prompt,
             route,
@@ -766,12 +1049,13 @@ impl AcpRuntime {
     }
 }
 
-/// Starts the ACP conversation. When Antigravity dies first, the error
-/// carries what it last printed rather than the transport's bare complaint.
-async fn initialize(client: &AcpClientHandle) -> Result<AdapterInfo> {
+/// Starts the ACP conversation. When the agent dies first, the error carries
+/// what it last printed rather than the transport's bare complaint.
+async fn initialize(driver: AcpDriver, client: &AcpClientHandle) -> Result<AdapterInfo> {
     let Ok(result) = tokio::time::timeout(PROBE_TIMEOUT, client.initialize()).await else {
         bail!(
-            "Antigravity didn't respond within {} seconds of starting.",
+            "{} didn't respond within {} seconds of starting.",
+            driver.product(),
             PROBE_TIMEOUT.as_secs()
         );
     };
@@ -780,9 +1064,12 @@ async fn initialize(client: &AcpClientHandle) -> Result<AdapterInfo> {
     };
     let said = client.stderr_tail().await;
     if said.is_empty() {
-        return Err(error.context("Antigravity stopped before it finished starting"));
+        return Err(error.context("The agent stopped before it finished starting".to_string()));
     }
-    bail!("Antigravity stopped before it finished starting. Its last output:\n{said}")
+    bail!(
+        "{} stopped before it finished starting. Its last output:\n{said}",
+        driver.product()
+    )
 }
 
 /// Opens a session; if the agent wants a sign-in first and the user chose a
@@ -792,8 +1079,9 @@ async fn with_preferred_auth(
     cfg: &AcpRuntimeConfig,
     how: SessionOpen<'_>,
     cwd: &Path,
+    setup: &AcpSessionSetup<'_>,
 ) -> Result<SessionOpened> {
-    let error = match client.open_session(how, cwd).await {
+    let error = match client.open_session(how, cwd, setup).await {
         Err(error) if is_auth_required(&error) => error,
         other => return other,
     };
@@ -801,10 +1089,75 @@ async fn with_preferred_auth(
         return Err(error);
     };
     if let Err(auth_error) = client.authenticate(method).await {
-        tracing::warn!("Signing in to Antigravity with `{method}` failed: {auth_error:#}");
+        tracing::warn!("Signing in with `{method}` failed: {auth_error:#}");
         return Err(error);
     }
-    client.open_session(how, cwd).await
+    client.open_session(how, cwd, setup).await
+}
+
+fn driver_of(profile_id: &str) -> Result<AcpDriver> {
+    AcpDriver::for_profile(profile_id)
+        .with_context(|| format!("`{profile_id}` is not an ACP provider Squire can run."))
+}
+
+fn not_checked(profile_id: &str) -> String {
+    AcpDriver::for_profile(profile_id).map_or_else(
+        || "Squire is checking this provider. Try again in a moment.".to_string(),
+        |driver| driver.not_checked().to_string(),
+    )
+}
+
+/// Why no runtime was found, with what to install for the drivers Squire
+/// cannot install itself.
+fn missing_runtime(driver: AcpDriver) -> String {
+    match driver {
+        AcpDriver::Antigravity => driver.not_installed().to_string(),
+        AcpDriver::ClaudeAgent => {
+            format!("{} {}", driver.not_installed(), policy::install_hint())
+        }
+    }
+}
+
+/// A probe opens a session with no tools, no roots and no system prompt: it
+/// only learns what the adapter offers and whether it is signed in.
+fn probe_setup(driver: AcpDriver) -> AcpSessionSetup<'static> {
+    AcpSessionSetup {
+        driver,
+        capabilities: AcpCapabilities::default(),
+        mcp: None,
+        additional_directories: Vec::new(),
+        system_prompt: None,
+    }
+}
+
+/// What a chat session opens with. Antigravity's launch files already carry
+/// its MCP server, so it takes nothing here; Claude Code is configured by the
+/// request, and reaches Squire only through this session's route.
+fn chat_setup<'a>(
+    state: &AppState,
+    driver: AcpDriver,
+    capabilities: AcpCapabilities,
+    cwd: &Path,
+    url: &'a str,
+    token: &'a str,
+) -> Result<AcpSessionSetup<'a>> {
+    if driver != AcpDriver::ClaudeAgent {
+        return Ok(probe_setup(driver));
+    }
+    let mut roots: Vec<PathBuf> = Vec::new();
+    for root in crate::roots::list(state)? {
+        let root = PathBuf::from(root.path);
+        if root != cwd && !roots.contains(&root) {
+            roots.push(root);
+        }
+    }
+    Ok(AcpSessionSetup {
+        driver,
+        capabilities,
+        mcp: Some(McpEndpoint { url, token }),
+        additional_directories: roots,
+        system_prompt: Some(policy::agent_prompt()),
+    })
 }
 
 pub fn spawn_probe(state: &AppState, profile_id: &str) {
@@ -813,14 +1166,34 @@ pub fn spawn_probe(state: &AppState, profile_id: &str) {
     tokio::spawn(async move { state.acp.probe(&state, &profile_id).await });
 }
 
-/// Checks the provider at startup when this computer has used it before, so
-/// its chats are ready without launching a runtime for everyone else.
+/// Checks a provider at startup when this computer has used it before, so
+/// its chats are ready without launching a runtime for everyone else. Claude
+/// Code is also checked when its adapter is installed here: the model picker
+/// lists a provider only once a check found it ready, and the user installs
+/// this adapter themselves, so finding it is the sign they mean to use it.
 pub fn check_on_startup(state: &AppState) {
-    match store::has_history(&state.store, ANTIGRAVITY) {
-        Ok(true) => spawn_probe(state, ANTIGRAVITY),
-        Ok(false) => {}
-        Err(error) => tracing::warn!("Could not read Antigravity's setup history: {error:#}"),
+    for profile_id in [ANTIGRAVITY, CLAUDE_AGENT] {
+        match store::has_history(&state.store, profile_id) {
+            Ok(true) => spawn_probe(state, profile_id),
+            Ok(false) if profile_id == CLAUDE_AGENT && claude_adapter_present(state) => {
+                spawn_probe(state, profile_id)
+            }
+            Ok(false) => {}
+            Err(error) => tracing::warn!(
+                "Could not read this computer's {profile_id} setup history: {error:#}"
+            ),
+        }
     }
+}
+
+/// Whether a Claude Code adapter is installed or configured on this computer:
+/// a lookup on disk, launching nothing.
+fn claude_adapter_present(state: &AppState) -> bool {
+    store::get_config(&state.store, CLAUDE_AGENT)
+        .and_then(|cfg| {
+            policy::resolve_runtime(AcpDriver::ClaudeAgent, &cfg, &state.config.command_path)
+        })
+        .map_or(true, |runtime| runtime.is_some())
 }
 
 /// Runs an ACP Conversation's turns; `agent::spawn_execution` starts it.
@@ -837,15 +1210,7 @@ pub(crate) async fn run_execution(
     let mut last_error: Option<String>;
     let mut stopped: bool;
     loop {
-        let outcome = run_turn(
-            &state,
-            id,
-            &model,
-            &native_options,
-            handle.cancel_token(),
-            run.clone(),
-        )
-        .await;
+        let outcome = run_turn(&state, id, &model, &native_options, &handle, run.clone()).await;
         stopped = matches!(
             &outcome,
             Err(error) if error.downcast_ref::<Interrupt>() == Some(&Interrupt::Stopped)
@@ -862,14 +1227,72 @@ pub(crate) async fn run_execution(
     crate::routines::dispatch::settle_execution(&state, id, run, stopped, last_error);
 }
 
+/// Branches an agent chat from its latest message. The agent keeps the chat's
+/// history, so the branch gets a copy of the agent's session
+/// (`session/fork`), opened in the branch's own process with its own tool
+/// route. Agents copy whole sessions, not a session up to a given message, so
+/// only the latest message can be branched from.
+pub(crate) async fn branch(
+    state: &AppState,
+    id: &str,
+    mid: &str,
+) -> Result<conversations::Conversation> {
+    let parent = conversations::get(state, id)?.ok_or(conversations::StoreError::NotFound)?;
+    let model = parent
+        .current_model
+        .clone()
+        .ok_or(AgentError::NoModelConfigured)?;
+    let latest = {
+        let id = id.to_string();
+        state.store.read_blocking(move |db| {
+            use rusqlite::OptionalExtension;
+            Ok(db
+                .query_row(
+                    "SELECT id FROM messages WHERE conversation_id = ?1 ORDER BY seq DESC LIMIT 1",
+                    [&id],
+                    |r| r.get::<_, i64>(0),
+                )
+                .optional()?)
+        })?
+    };
+    if latest.map(|latest| latest.to_string()).as_deref() != Some(mid) {
+        return Err(AgentError::AcpBranchLatestOnly.into());
+    }
+    // Nothing to copy until the agent has run a turn.
+    let source = store::get_session(&state.store, id)?.ok_or(AgentError::AcpBranchLatestOnly)?;
+    // No turn may start in the parent while its session is copied.
+    let _hold = state.agent.hold(id)?;
+    let branch = conversations::remember::branch(state, id, mid)?;
+    if let Err(error) = state
+        .acp
+        .ensure_session_from(state, &branch.id, &model, Some(&source))
+        .await
+    {
+        if let Err(cleanup) = conversations::delete(state, &branch.id) {
+            tracing::error!(
+                "Failed to remove branch {} after its fork failed ({error:#}): {cleanup:#}",
+                branch.id
+            );
+        }
+        return Err(error);
+    }
+    events::conversation_updated(state, &branch.id);
+    conversations::get(state, &branch.id)?.ok_or_else(|| conversations::StoreError::NotFound.into())
+}
+
 async fn run_turn(
     state: &AppState,
     conversation_id: &str,
     model: &ModelRef,
     native_options: &Value,
-    cancel: &CancellationToken,
+    handle: &ExecutionHandle,
     run: Option<crate::routines::types::RunContext>,
 ) -> Result<(String, Option<Usage>)> {
+    let cancel = handle.cancel_token();
+    // `Send now` presses before this point are answered by this turn, which
+    // already carries every queued Message consumed so far.
+    handle.reset_send_now();
+    let send_now = handle.send_now_token();
     let (text, attachments) = pending_prompt(state, conversation_id)?;
     let session = state
         .acp
@@ -901,15 +1324,19 @@ async fn run_turn(
         run,
     });
     events::model_started(state, conversation_id, model);
-    let result = session.prompt(blocks, cancel).await;
+    let result = session.prompt(blocks, cancel, &send_now).await;
     session.route.end_turn();
     let output = session.collect(SessionEvent::TurnFinished).await?;
 
-    let stopped = cancel.is_cancelled() || result.as_ref().is_ok_and(PromptResult::cancelled);
+    // `Send now` stops the agent's turn like Stop does, but the execution
+    // goes on: the queue drains into the next turn.
+    let preempted = !cancel.is_cancelled() && send_now.is_cancelled();
+    let cut_short = cancel.is_cancelled() || result.as_ref().is_ok_and(PromptResult::cancelled);
+    let stopped = cut_short && !preempted;
     let (status, usage, error) = match &result {
-        _ if stopped => ("cancelled", None, None),
+        _ if cut_short => ("cancelled", None, None),
         Ok(prompt) => ("completed", prompt.usage, None),
-        Err(error) => ("error", None, Some(format!("{error:#}"))),
+        Err(error) => ("error", None, Some(describe_error(state, model, error))),
     };
     conversations::finish_model_call(
         state,
@@ -946,9 +1373,29 @@ async fn run_turn(
     );
     match result {
         _ if stopped => Err(Interrupt::Stopped.into()),
+        Ok(_) if preempted && cut_short => Ok(("cancelled".to_string(), usage)),
         Ok(prompt) => Ok((prompt.stop_reason.to_string(), usage)),
         Err(error) => Err(error),
     }
+}
+
+/// How a failed turn is reported: how to sign in when Claude Code is signed
+/// out, otherwise the agent's own message. The shape of
+/// Claude Code's usage-limit error has not been seen yet (plan 048, D12), so
+/// the agent's error `data` is logged for the record instead of guessed at.
+fn describe_error(state: &AppState, model: &ModelRef, error: &anyhow::Error) -> String {
+    if AcpDriver::for_profile(&model.profile_id) == Some(AcpDriver::ClaudeAgent) {
+        // Claude Code opens a session signed out and refuses the prompt
+        // instead: say how to sign in, and check again so Settings agrees.
+        if is_auth_required(error) {
+            spawn_probe(state, &model.profile_id);
+            return AcpDriver::ClaudeAgent.sign_in_required().to_string();
+        }
+        if let Some(data) = client::error_data(error) {
+            tracing::info!(target: "squire_acp", "Claude Code turn failed; error data: {data}");
+        }
+    }
+    format!("{error:#}")
 }
 
 /// The trailing user Messages (queued ones included) and their attachments.
@@ -1067,7 +1514,7 @@ fn spawn_event_pump(
                 }
                 SessionEvent::Disconnected(reason) => {
                     state.acp.forget(&live);
-                    tracing::info!(conversation = %conversation_id, "Antigravity session ended: {reason}");
+                    tracing::info!(conversation = %conversation_id, "{} session ended: {reason}", live.driver.product());
                     events::conversation_updated(&state, conversation_id);
                 }
             }
@@ -1098,6 +1545,7 @@ mod tests {
                 capabilities: AcpCapabilities::default(),
                 auth_methods: Vec::new(),
             }),
+            driver: AcpDriver::Antigravity,
             adapter_verified: true,
             detail: String::new(),
             auth_state: AcpAuthState::Authenticated,
@@ -1145,11 +1593,19 @@ mod tests {
 
     #[test]
     fn status_reports_the_first_reason_a_probe_cannot_run_a_chat() {
-        let missing = AcpProbeState::unverified(None, None, NO_RUNTIME.into(), None);
+        let no_runtime = AcpDriver::Antigravity.not_installed();
+        let missing =
+            AcpProbeState::unverified(AcpDriver::Antigravity, None, None, no_runtime.into(), None);
         assert_eq!(missing.status(), AcpStatus::Missing);
-        assert_eq!(missing.problem().as_deref(), Some(NO_RUNTIME));
+        assert_eq!(missing.problem().as_deref(), Some(no_runtime));
 
-        let failed = AcpProbeState::unverified(None, None, String::new(), Some("boom".into()));
+        let failed = AcpProbeState::unverified(
+            AcpDriver::Antigravity,
+            None,
+            None,
+            String::new(),
+            Some("boom".into()),
+        );
         assert_eq!(failed.status(), AcpStatus::Error);
         assert_eq!(failed.problem().as_deref(), Some("boom"));
 

@@ -1,6 +1,6 @@
 import { Cell, For, If } from "retend";
 import { useCurrentRoute } from "retend/router";
-import { Button, FadeScroll, Icon } from "squire-ui";
+import { Button, FadeScroll, Icon, type IconName } from "squire-ui";
 
 import { AppLink } from "@/components/ui/AppLink";
 import { ErrorToast } from "@/components/ui/ErrorToast";
@@ -50,15 +50,18 @@ function useChatSidebar() {
     const present = new Set(current.map((row) => row.key));
     for (const key of runningDates.keys()) if (!present.has(key)) runningDates.delete(key);
 
+    // A dropped pin or unpin shows at once, before the request confirms it.
+    const pending = drag.pendingPin.get();
     const entries: SidebarEntry[] = current.map((row) => {
       const conversation = row.conversation;
+      const pinnedAt = pending?.key === row.key ? pending.pinnedAt : conversation.pinnedAt;
       if (conversation.executionStatus !== "running") {
         runningDates.delete(row.key);
         return {
           kind: "conversation",
           key: row.key,
           row,
-          pinnedAt: conversation.pinnedAt,
+          pinnedAt,
           updatedAt: conversation.updatedAt,
         };
       }
@@ -68,7 +71,7 @@ function useChatSidebar() {
         kind: "conversation",
         key: row.key,
         row: { ...row, conversation: { ...conversation, updatedAt } },
-        pinnedAt: conversation.pinnedAt,
+        pinnedAt,
         updatedAt,
       };
     });
@@ -145,16 +148,18 @@ function HistoryGroup(props: HistoryGroupProps) {
     return current.get()?.label ?? group.label;
   });
 
-  const groupRef = isPinnedGroup ? drag.pinnedRef : undefined;
   const dropTarget = isPinnedGroup ? drag.showPinnedGroupTarget : false;
   const dropOver = isPinnedGroup ? drag.isOverPin : false;
+  const handleGroupEnter = isPinnedGroup ? drag.onPinnedGroupEnter : undefined;
+  const handleGroupLeave = isPinnedGroup ? drag.onPinnedGroupLeave : undefined;
 
   return (
     <li
-      ref={groupRef}
       data-drop-target={dropTarget}
       data-drop-over={dropOver}
       class={classes.historyGroup}
+      onPointerEnter={handleGroupEnter}
+      onPointerLeave={handleGroupLeave}
     >
       <div class={classes.historyHeadingRow}>
         <h3 id={headingId} title={label} class={classes.historyHeading}>
@@ -180,12 +185,6 @@ function HistoryGroup(props: HistoryGroupProps) {
           { key: "key" },
         )}
       </ul>
-      {If(isPinnedGroup && drag.showUnpinBanner, () => (
-        <div ref={drag.unpinBannerRef} data-over={drag.isOverUnpin} class={classes.pinDropZone}>
-          <Icon name="pinOff" aria-hidden="true" />
-          <span>Drop here to unpin</span>
-        </div>
-      ))}
     </li>
   );
 }
@@ -194,9 +193,15 @@ export function ChatSidebar() {
   const { groups, drag, isNew, listError, refreshConversationSummaries, presence, offlineDevices } =
     useChatSidebar();
   const { hasMoreChats, loadingMoreChats, loadMoreChats } = useChat();
+  const dropBannerIcon = Cell.derived<IconName>(() =>
+    drag.dropBannerUnpins.get() ? "pinOff" : "pin",
+  );
+  const dropBannerLabel = Cell.derived(() =>
+    drag.dropBannerUnpins.get() ? "Drop here to unpin" : "Drop here to pin",
+  );
 
   return (
-    <div ref={drag.sidebarRef} data-dragging-chat={drag.isDraggingAny} class={classes.sidebar}>
+    <div data-dragging-chat={drag.isDraggingAny} class={classes.sidebar}>
       <ErrorToast error={drag.pinError} />
       <div class={classes.sidebarNav}>
         <AppLink
@@ -208,21 +213,28 @@ export function ChatSidebar() {
           <Icon name="plus" aria-hidden="true" class={sidebarClasses.sidebarItemIcon} />
           <span>New</span>
         </AppLink>
-        <SidebarItem name="Routines" icon="routine" path="/routines" />
         <SidebarItem name="Plugins" icon="plugin" path="/plugins" />
         <SidebarItem name="Connections" icon="link" path="/connections" />
-        {If(drag.showPinBanner, () => (
+        {If(drag.showDropBanner, () => (
           <div
-            ref={drag.pinBannerRef}
-            data-over={drag.isOverPin}
+            data-over={drag.isOverDropBanner}
             class={[classes.pinDropZone, classes.pinDropZoneOverlay]}
+            onPointerEnter={drag.onDropBannerEnter}
+            onPointerLeave={drag.onDropBannerLeave}
           >
-            <Icon name="pin" aria-hidden="true" />
-            <span>Drop here to pin</span>
+            <Icon name={dropBannerIcon} aria-hidden="true" />
+            <span>{dropBannerLabel}</span>
           </div>
         ))}
       </div>
-      <FadeScroll ref={drag.scrollRef} class={classes.historyScroll}>
+      <FadeScroll
+        class={classes.historyScroll}
+        onScroll={(event) =>
+          drag.setHistoryScrollTop((event.currentTarget as HTMLElement).scrollTop)
+        }
+        onPointerEnter={drag.onHistoryScrollEnter}
+        onPointerLeave={drag.onHistoryScrollLeave}
+      >
         {If(listError, (message) => (
           <div role="alert" class={classes.historyError}>
             <p title={message}>{message}</p>

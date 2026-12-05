@@ -313,9 +313,14 @@ pub struct IndexedMcp {
 
 impl IndexedMcp {
     /// Whether `events` is only what this Plugin's `polling.wasm` defines, so
-    /// the server's own events may not have been discovered yet.
+    /// the server's own events may not have been discovered yet. A Plugin
+    /// without a `polling.wasm` is never in that state: until its server is
+    /// discovered it offers no events at all (`None`), so an empty list means
+    /// the server was discovered and advertised none.
     pub fn offers_only_polled(&self, events: &[crate::mcp_events::EventTypeDefinition]) -> bool {
-        events.len() == self.polled_events.len() && events.iter().all(|event| self.polls(&event.id))
+        !self.polled_events.is_empty()
+            && events.len() == self.polled_events.len()
+            && events.iter().all(|event| self.polls(&event.id))
     }
 
     /// Whether `event_type` is one this Plugin's `polling.wasm` polls.
@@ -6048,6 +6053,19 @@ mod polled_event_tests {
         };
         assert!(mcp.offers_only_polled(std::slice::from_ref(&ours)));
         assert!(!mcp.offers_only_polled(&[theirs, ours]));
+    }
+
+    #[test]
+    fn a_discovered_server_without_events_is_not_rediscovered() {
+        let mcp = IndexedMcp {
+            mcp: McpConfig::StreamableHttp {
+                url: "http://127.0.0.1:8765/mcp".into(),
+                headers: Default::default(),
+            },
+            transform: false,
+            polled_events: vec![],
+        };
+        assert!(!mcp.offers_only_polled(&[]));
     }
 
     #[test]

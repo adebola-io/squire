@@ -3,6 +3,7 @@
   display: flex;
   flex-direction: row;
   min-inline-size: 0;
+  anchor-scope: --squire-active-tab;
 
   align-items: end;
   gap: var(--squire-space-4);
@@ -19,6 +20,7 @@
 
   &[aria-selected="true"] {
     color: var(--base);
+    anchor-name: --squire-active-tab;
   }
 
   &:focus-visible {
@@ -29,22 +31,16 @@
 
 .rule {
   position: absolute;
+  position-anchor: --squire-active-tab;
   inset-block-end: 0;
-  inset-inline-start: 0;
-  inline-size: var(--tab-rule-size, 0px);
+  inset-inline-start: anchor(start);
+  inline-size: anchor-size(inline);
   block-size: calc(var(--squire-surface-stroke) * 2);
   background: var(--accent);
-  translate: var(--tab-rule-start, 0px) 0;
-  opacity: 0;
   pointer-events: none;
   transition:
-    translate var(--squire-duration-switch) cubic-bezier(0.4, 0, 0.2, 1),
-    inline-size var(--squire-duration-switch) cubic-bezier(0.4, 0, 0.2, 1),
-    opacity var(--squire-duration-fast) var(--squire-easing-standard);
-
-  &[data-ready] {
-    opacity: 1;
-  }
+    inset-inline-start var(--squire-duration-switch) cubic-bezier(0.4, 0, 0.2, 1),
+    inline-size var(--squire-duration-switch) cubic-bezier(0.4, 0, 0.2, 1);
 }
 
 @media (prefers-reduced-motion: reduce) {

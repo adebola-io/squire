@@ -212,7 +212,6 @@
     gap: var(--squire-space-1);
     min-inline-size: 0;
     padding: var(--squire-space-2);
-    border: 1px solid color-mix(in srgb, var(--ui-callout-color) 20%, transparent);
     border-radius: var(--squire-round-md);
     background: color-mix(in srgb, var(--ui-callout-color) 6%, transparent);
   }
@@ -1090,9 +1089,11 @@
       display: grid;
       gap: var(--squire-space-half);
       padding-block: var(--squire-space-2);
+      padding-inline: calc(var(--squire-space-1) * 1.5);
     }
     & table.ui-pair-table tbody td {
       display: block;
+      border-inline-start: 0;
       inline-size: 100%;
       min-inline-size: 0;
       padding: 0;

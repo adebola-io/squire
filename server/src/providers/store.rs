@@ -130,6 +130,10 @@ fn read_profiles(
                 !api_key.trim().is_empty()
             },
             key_hint: super::key_hint(&api_key),
+            takes_api_key: !matches!(
+                crate::acp::types::AcpDriver::for_profile(&id),
+                Some(driver) if !driver.signs_in_here()
+            ),
             key_label: guidance(|builtin| builtin.key_label, "API key"),
             key_placeholder: guidance(|builtin| builtin.key_placeholder, ""),
             doc_url: guidance(|builtin| builtin.doc_url, ""),

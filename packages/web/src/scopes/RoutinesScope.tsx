@@ -1,6 +1,6 @@
 import { Cell, createScope, onSetup, useScopeContext } from "retend";
 import type { JSX } from "retend/jsx-runtime";
-import { useRouter } from "retend/router";
+import { useCurrentRoute, useRouter } from "retend/router";
 
 import {
   archiveRoutine,
@@ -81,8 +81,11 @@ interface RoutinesProviderProps {
   children: JSX.Children;
 }
 
+/** The Routines page in Settings. */
+export const ROUTINES_PATH = "/settings/routines";
+
 export function routinePath(id: string, device: DeviceId = LOCAL_DEVICE): string {
-  const base = `/routines/${encodeURIComponent(id)}`;
+  const base = `${ROUTINES_PATH}/${encodeURIComponent(id)}`;
   if (device === LOCAL_DEVICE) return base;
   return `${base}?device=${encodeURIComponent(device)}`;
 }
@@ -141,6 +144,7 @@ function createEventSourcesStore(device: DeviceId) {
 
 function createRoutinesState() {
   const router = useRouter();
+  const route = useCurrentRoute();
   const tab = Cell.source<RoutineTab>("active");
   const search = Cell.source("");
   const routines = Cell.source<RoutineItem[]>([]);
@@ -316,9 +320,9 @@ function createRoutinesState() {
 
   const closeSheet = () => {
     sheet.set(null);
-    // Keep the URL in sync if the sheet was opened via `/routines/:routineId`.
-    if (window.location.pathname.startsWith("/routines/")) {
-      void router.navigate("/routines");
+    // Keep the URL in sync if the sheet was opened via `/settings/routines/:routineId`.
+    if (route.peek().path.startsWith(`${ROUTINES_PATH}/`)) {
+      void router.navigate(ROUTINES_PATH);
     }
   };
 

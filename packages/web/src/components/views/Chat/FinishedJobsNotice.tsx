@@ -38,7 +38,7 @@ export function FinishedJobsNotice(props: FinishedJobsNoticeProps) {
           <span title={job.label} class={classes.finishedJobLabel}>
             {job.label}
           </span>
-          <time dateTime={job.createdAt} class={classes.finishedJobTime}>
+          <time {...{ datetime: job.createdAt }} class={classes.finishedJobTime}>
             {formatDateRelative(job.createdAt)}
           </time>
         </p>

@@ -1,7 +1,8 @@
-import { Cell } from "retend";
+import type { Cell } from "retend";
 import { Field, Icon } from "squire-ui";
 
 import type { DesktopPluginPreview } from "@/platform/desktopClient";
+import { useSecretVisibility } from "@/utils/secretField";
 
 import classes from "./Plugins.module.css";
 
@@ -13,18 +14,11 @@ interface PluginSecretFieldProps {
 
 export function PluginSecretField(props: PluginSecretFieldProps) {
   const { secret, value, onValueChange } = props;
-  const visible = Cell.source(false);
+  const visibility = useSecretVisibility("secret");
   const fieldId = `plugin-install-secret-${secret.name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
-  const inputType = Cell.derived(() => (visible.get() ? "text" : "password"));
-  const toggleTitle = Cell.derived(() => (visible.get() ? "Hide secret" : "Show secret"));
-  const toggleIcon = Cell.derived(() => (visible.get() ? "eyeClosed" : "eye"));
 
   const handleInput = (event: Event) => {
     onValueChange((event.currentTarget as HTMLInputElement).value);
-  };
-
-  const toggleVisible = () => {
-    visible.set(!visible.get());
   };
 
   return (
@@ -40,7 +34,7 @@ export function PluginSecretField(props: PluginSecretFieldProps) {
       <span class={classes.pluginSecretInputFrame}>
         <input
           id={`${fieldId}-control`}
-          type={inputType}
+          {...visibility.attributes}
           value={value}
           aria-describedby={`${fieldId}-description`}
           class={classes.pluginSecretInput}
@@ -48,11 +42,12 @@ export function PluginSecretField(props: PluginSecretFieldProps) {
         />
         <button
           type="button"
-          title={toggleTitle}
+          title={visibility.label}
+          aria-label={visibility.label}
           class={classes.pluginSecretToggle}
-          onClick={toggleVisible}
+          onClick={visibility.toggle}
         >
-          <Icon name={toggleIcon} />
+          <Icon name={visibility.icon} aria-hidden="true" />
         </button>
       </span>
     </Field>

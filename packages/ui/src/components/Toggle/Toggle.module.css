@@ -4,18 +4,6 @@
   flex-direction: column;
 }
 
-.nativeInput {
-  position: absolute;
-  inset-block-start: 0;
-  inset-inline-start: 0;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
-  pointer-events: none;
-}
-
 .input {
   --squire-toggle-width: var(--squire-space-5);
   --squire-toggle-height: calc(var(--squire-space-2) + var(--squire-space-half));

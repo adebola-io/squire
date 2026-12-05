@@ -30,6 +30,9 @@ export function IconButton(props: IconButtonProps) {
 
 interface SheetHeaderProps {
   title: JSX.Children;
+  /** A mark beside the title, such as a plugin's icon. Kept out of the title so it stays on the
+   * title's line and the title can still truncate. */
+  icon?: JSX.Children;
   /** Step sheets (the trigger editors) lead with a back button over a ruled header. */
   onBack?: () => void;
   backLabel?: string;
@@ -39,7 +42,7 @@ interface SheetHeaderProps {
 }
 
 export function SheetHeader(props: SheetHeaderProps) {
-  const { title, onBack, backLabel = "Back", actions, onClose } = props;
+  const { title, icon, onBack, backLabel = "Back", actions, onClose } = props;
   const isStep = onBack !== undefined;
   const headClass = isStep ? classes.stepHead : classes.sheetHead;
   const handleBack = () => onBack?.();
@@ -54,6 +57,7 @@ export function SheetHeader(props: SheetHeaderProps) {
           onClick={handleBack}
         />
       ))}
+      {icon}
       <Dialog.Title class={classes.sheetTitle}>{title}</Dialog.Title>
       {actions}
       <IconButton icon="cancel" label="Close dialog" onClick={onClose} />

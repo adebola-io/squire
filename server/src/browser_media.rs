@@ -48,15 +48,6 @@ pub(crate) enum Codec {
     Png,
 }
 
-impl Codec {
-    pub(crate) fn mime(self) -> &'static str {
-        match self {
-            Codec::Jpeg => "image/jpeg",
-            Codec::Png => "image/png",
-        }
-    }
-}
-
 /// Source identity and geometry of one encoded frame from Node.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct FrameMeta {

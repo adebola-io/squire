@@ -47,7 +47,7 @@ function ConnectedDetail(props: AccountStateProps) {
           ·
         </span>
         <span>
-          since <time dateTime={line.iso}>{line.day}</time>
+          since <time {...{ datetime: line.iso }}>{line.day}</time>
         </span>
       </>
     ),

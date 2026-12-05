@@ -2,9 +2,17 @@ import { Cell, For, If } from "retend";
 import { Button, Field, Icon, Input } from "squire-ui";
 
 import type { AcpStatusView } from "@/platform/desktopClient";
+import { secretInputAttributes } from "@/utils/secretField";
 
 import type { AcpConnectionState } from "./AcpConnection";
-import { isApiKeyMethod, isWorking, primarySignIn, signInMethods } from "./acpView";
+import {
+  isApiKeyMethod,
+  isClaude,
+  isWorking,
+  primarySignIn,
+  signInMethods,
+  terminalSignIns,
+} from "./acpView";
 
 import classes from "./Providers.module.css";
 
@@ -38,7 +46,10 @@ export function AcpOtherSignIns(props: AcpOtherSignInsProps) {
     <details class={classes.acpDisclosure}>
       <summary>
         <Icon name="caret" aria-hidden="true" />
-        Other ways to sign in
+        {If(isClaude(view), {
+          true: () => "How to sign in",
+          false: () => "Other ways to sign in",
+        })}
       </summary>
       <div class={classes.acpDisclosureBody}>
         {If(others.length > 0, () => (
@@ -65,9 +76,8 @@ export function AcpOtherSignIns(props: AcpOtherSignInsProps) {
               <Field.Label class={classes.fieldLabel}>{method.name}</Field.Label>
               <div class={classes.acpKeyRow}>
                 <Input
-                  type="password"
+                  {...secretInputAttributes()}
                   value={apiKey}
-                  autoComplete="new-password"
                   class={classes.input}
                   onChange={setKey}
                 />
@@ -79,11 +89,49 @@ export function AcpOtherSignIns(props: AcpOtherSignInsProps) {
             </Field>
           </form>
         ))}
-        <p class={classes.fieldHint}>
-          You can also run <code>agy</code> in a terminal and sign in there, then choose Check
-          again.
-        </p>
+        <TerminalSignIns view={view} />
+        {If(isClaude(view), {
+          true: () => (
+            <p class={classes.fieldHint}>
+              Already signed in to Claude Code with the same configuration directory? Nothing more
+              to do: choose Check again.
+            </p>
+          ),
+          false: () => (
+            <p class={classes.fieldHint}>
+              You can also run <code>agy</code> in a terminal and sign in there, then choose Check
+              again.
+            </p>
+          ),
+        })}
       </div>
     </details>
+  );
+}
+
+interface TerminalSignInsProps {
+  view: AcpStatusView;
+}
+
+/** Claude Code keeps its login in the CLI, so Squire shows the commands instead. */
+function TerminalSignIns(props: TerminalSignInsProps) {
+  const { view } = props;
+  const commands = terminalSignIns(view);
+  if (commands.length === 0) return null;
+  return (
+    <div class={classes.acpCommands}>
+      {For(
+        commands,
+        (signIn) => (
+          <div>
+            <p class={classes.fieldLabel}>{signIn.name}</p>
+            <pre class={classes.acpCommand}>{signIn.command}</pre>
+            <p class={classes.fieldHint}>{signIn.note}</p>
+          </div>
+        ),
+        { key: "name" },
+      )}
+      <p class={classes.fieldHint}>Run it in a terminal, then choose Check again.</p>
+    </div>
   );
 }

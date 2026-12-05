@@ -842,6 +842,8 @@ export interface DesktopProviderProfile {
   keyPlaceholder: string;
   docUrl: string;
   icon: string;
+  /** Whether the user gives Squire a key here; a signed-in provider takes none. */
+  takesApiKey: boolean;
 }
 
 export interface DesktopProviders {
@@ -1249,11 +1251,19 @@ export const saveModelPrefs = (device: DeviceId, model: ModelRef, prefs: ModelPr
   );
 export const markConversationSeen = (device: DeviceId, id: string, throughSeq: number) =>
   desktopPost<DesktopConversation>(device, conversationPath(id, "/seen"), { throughSeq });
-export const editConversationMessage = (device: DeviceId, id: string, mid: string, text: string) =>
+/** Rewrite a sent message and rerun from it on `modelRef`, the model picked in the composer. */
+export const editConversationMessage = (
+  device: DeviceId,
+  id: string,
+  mid: string,
+  text: string,
+  modelRef?: ModelRef | null,
+  nativeOptions?: unknown,
+) =>
   desktopPost<ConversationMessage>(
     device,
     conversationPath(id, `/messages/${encodeURIComponent(mid)}/edit`),
-    { text },
+    { text, modelRef, nativeOptions },
   );
 export const editQueuedMessage = (device: DeviceId, id: string, mid: string, text: string) =>
   desktopPost<ConversationMessage>(
@@ -1397,6 +1407,11 @@ export interface AcpCapabilities {
   resumeSession: boolean;
   imagePrompt: boolean;
   logout: boolean;
+  httpMcp: boolean;
+  systemPrompt: boolean;
+  additionalDirectories: boolean;
+  deleteSession: boolean;
+  forkSession: boolean;
 }
 
 export interface AcpAdapterInfo {
@@ -1415,21 +1430,31 @@ export interface AcpProbeState {
   error: string | null;
 }
 
+/** A terminal command that signs in to an agent, by sign-in method. */
+export interface AcpSignInCommand {
+  method: "claudeai" | "console";
+  command: string;
+}
+
+/** Which agent an ACP profile runs. */
+export type AcpDriver = "antigravity" | "claude_agent";
+
 export interface AcpStatusView {
   status: AcpStatus;
+  driver: AcpDriver;
   command: string | null;
   args: string[];
-  defaultCwd: string | null;
   hasApiKey: boolean;
-  /** Whether Google publishes an Antigravity installer for this computer's platform. */
+  /** Whether the vendor publishes an installer for this computer's platform. */
   canInstall: boolean;
   probe: AcpProbeState | null;
+  /** Terminal commands that sign in to an agent the user signs in to themselves, quoted for that computer's shell. */
+  signInCommands: AcpSignInCommand[];
 }
 
 export interface UpdateAcpConfigInput {
   command?: string | null;
   args?: string[];
-  defaultCwd?: string | null;
   apiKey?: string;
 }
 

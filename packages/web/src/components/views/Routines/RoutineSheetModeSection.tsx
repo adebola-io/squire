@@ -18,8 +18,8 @@ export function RoutineCreateOptions(props: RoutineModeSectionProps) {
   const { form, subjectLabel } = props;
   const separateTitle = Cell.derived(() => separateModeTitle(subjectLabel.get()));
   const handleModeChange = (mode: string) => form.conversationMode.set(mode as ConversationMode);
-  const handleReadOnlyChange = (event: Event) => {
-    form.readOnly.set((event.currentTarget as HTMLInputElement).checked);
+  const handleReadOnlyChange = (checked: boolean) => {
+    form.readOnly.set(checked);
   };
 
   // Two sections of the sheet, spaced like the others.

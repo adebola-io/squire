@@ -12,28 +12,30 @@ const COPIED_MS = 1600;
 const FAILED_MS = 2400;
 const INSTALLER = "https://use-squire.com/install.sh";
 
+type CopyState = "idle" | "copied" | "failed";
+
+const COPY_ICON = { idle: "copy", copied: "checkmark", failed: "alert" } as const;
+const COPY_TITLE = { idle: "Copy", copied: "Copied", failed: "Couldn't copy" } as const;
+
 interface CopyFieldProps {
   value: Cell<string>;
   label: string;
 }
 
-/** A read-only value beside a button that copies it. */
+/** A read-only value beside an icon button that copies it; the icon confirms the copy. */
 function CopyField(props: CopyFieldProps) {
   const { value, label } = props;
-  const state = Cell.source<"idle" | "copied" | "failed">("idle");
+  const state = Cell.source<CopyState>("idle");
   const missing = Cell.derived(() => value.get() === "");
-  const icon = Cell.derived(() => (state.get() === "copied" ? "checkmark" : "copy"));
-  const text = Cell.derived(() => {
-    const current = state.get();
-    if (current === "copied") return "Copied";
-    return current === "failed" ? "Failed" : "Copy";
-  });
+  const icon = Cell.derived(() => COPY_ICON[state.get()]);
+  const title = Cell.derived(() => COPY_TITLE[state.get()]);
+  // The icon alone confirms a copy on screen; say it for assistive tech too.
+  const announcement = Cell.derived(() => (state.get() === "idle" ? "" : title.get()));
   let timer: ReturnType<typeof setTimeout> | undefined;
 
   const copy = async () => {
     const ok = await copyToClipboard(value.get());
-    const next: "copied" | "failed" = ok ? "copied" : "failed";
-    state.set(next);
+    state.set(ok ? "copied" : "failed");
     clearTimeout(timer);
     timer = setTimeout(() => state.set("idle"), ok ? COPIED_MS : FAILED_MS);
   };
@@ -52,13 +54,16 @@ function CopyField(props: CopyFieldProps) {
       <Button
         variant="outline"
         disabled={missing}
+        title={title}
         aria-label={label}
         class={classes.action}
         onClick={copy}
       >
         <Icon name={icon} aria-hidden="true" class={classes.actionIcon} />
-        {text}
       </Button>
+      <span role="status" class={classes.srOnly}>
+        {announcement}
+      </span>
     </div>
   );
 }
@@ -70,12 +75,7 @@ interface PairingStringProps {
 /** The string another device pastes to be used from this one, and the same for a server. */
 export function PairingString(props: PairingStringProps) {
   const { model } = props;
-  const { pairingString: secret, invitationLeft, inviteError } = model;
-  const validity = Cell.derived(() => {
-    if (secret.get() === "") return "Getting a pairing string…";
-    const minutes = Math.max(1, Math.round(invitationLeft.get() / 60_000));
-    return `Works for about ${minutes} more minute${minutes === 1 ? "" : "s"}. Paste it before then.`;
-  });
+  const { pairingString: secret, inviteError } = model;
   // An environment variable, not an argument, so other accounts on the
   // server can't read the string from the process list.
   const command = Cell.derived(() => {
@@ -87,17 +87,9 @@ export function PairingString(props: PairingStringProps) {
 
   return (
     <div class={classes.panel}>
-      <p class={classes.step}>
-        On the other device, choose Add device, then “Let a device use this one”, and paste:
-      </p>
+      <p class={classes.step}>Paste on the other device, under “Let a device use this one”:</p>
       <CopyField value={secret} label="Copy the pairing string" />
-      <p aria-live="polite" class={classes.validity}>
-        {validity}
-      </p>
-      <p class={classes.step}>
-        For a Linux or Mac server, run this there instead. It installs Squire, pairs it and allows
-        SSH from here.
-      </p>
+      <p class={classes.step}>Or run on a Linux or Mac server. It also allows SSH from here:</p>
       <CopyField value={command} label="Copy the server command" />
       <ErrorToast error={inviteError} />
     </div>

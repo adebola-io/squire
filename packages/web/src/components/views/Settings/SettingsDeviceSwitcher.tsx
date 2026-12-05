@@ -7,8 +7,9 @@ import { useDevices } from "@/scopes/DevicesScope";
 
 import classes from "./Settings.module.css";
 
-/** Account and Devices are always this computer's, so they offer no choice of another one. */
-const THIS_COMPUTER_ONLY = new Set(["account", "devices"]);
+/** Account and Devices are always this computer's, and Routines lists every computer's routines
+ * together, so none of them offers a choice of computer here. */
+const NO_DEVICE_CHOICE = new Set(["account", "devices", "routines"]);
 
 const sectionOf = (path: string) =>
   path === "/settings" ? "general" : path.slice("/settings/".length).split("/")[0];
@@ -22,14 +23,14 @@ interface SettingsDeviceSwitcherProps {
 /**
  * Which computer's settings these are, in the pane's top-right corner: a dot that says whether it
  * can be reached, its name, and the menu of the others. Shown only where there is a choice to
- * make, so a single computer, Account and Devices show nothing here.
+ * make, so a single computer, Account, Devices and Routines show nothing here.
  */
 export function SettingsDeviceSwitcher(props: SettingsDeviceSwitcherProps) {
   const { device, onDeviceChange } = props;
   const route = useCurrentRoute();
   const { multiple } = useDevices();
   const shown = Cell.derived(
-    () => multiple.get() && !THIS_COMPUTER_ONLY.has(sectionOf(route.get().path)),
+    () => multiple.get() && !NO_DEVICE_CHOICE.has(sectionOf(route.get().path)),
   );
 
   return If(shown, () => (

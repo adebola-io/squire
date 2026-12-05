@@ -3,6 +3,7 @@ import type { Cell } from "retend";
 import { Field, Input, Toggle } from "squire-ui";
 
 import { bindValue } from "@/utils/fieldValue";
+import { secretInputAttributes } from "@/utils/secretField";
 
 import type { McpConnectDraft } from "./PluginModalDrafts";
 import { AdvancedToggle } from "./PluginModalMcpAdvancedToggle";
@@ -31,9 +32,8 @@ function OAuthFields(props: OAuthFieldsProps) {
       <Field id="mcp-oauth-client-secret">
         <Field.Label>OAuth client secret (optional)</Field.Label>
         <Input
-          type="password"
+          {...secretInputAttributes()}
           value={draft.oauthClientSecret}
-          autoComplete="new-password"
           onInput={bindValue(draft.oauthClientSecret)}
         />
       </Field>

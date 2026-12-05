@@ -17,9 +17,11 @@ interface PairDeviceProps {
 export function PairDevice(props: PairDeviceProps) {
   const { model } = props;
   const { pairText, pairTask, pairError, notice, pair } = model;
-  const spinner = Cell.derived(() => pairTask.pending.get());
+  const pending = Cell.derived(() => pairTask.pending.get());
   const empty = Cell.derived(() => pairText.get().trim() === "");
   const invalid = Cell.derived(() => pairError.get() !== null);
+  // The link turns into a spinner in place, so the button keeps its size while pairing.
+  const icon = Cell.derived(() => (pending.get() ? "spinner" : "link"));
 
   const submit = (event: SubmitEvent | undefined) => {
     if (!event) return;
@@ -36,10 +38,9 @@ export function PairDevice(props: PairDeviceProps) {
   return (
     <Field id={FIELD_ID} invalid={invalid} class={classes.panel}>
       <Field.Label class={classes.step}>
-        On the device that will use this one, choose Add device and copy its pairing string. Paste
-        it here:
+        Paste the pairing string from the other device:
       </Field.Label>
-      <form aria-busy={spinner} class={classes.actionRow} onSubmit--prevent={submit}>
+      <form aria-busy={pending} class={classes.actionRow} onSubmit--prevent={submit}>
         <Input
           type="text"
           spellcheck={false}
@@ -51,12 +52,17 @@ export function PairDevice(props: PairDeviceProps) {
         <Button
           type="submit"
           variant="outline"
-          loading={spinner}
           disabled={empty}
+          title="Pair"
+          aria-label="Pair"
           class={classes.action}
         >
-          <Icon name="plus" aria-hidden="true" class={classes.actionIcon} />
-          Pair
+          <Icon
+            name={icon}
+            aria-hidden="true"
+            data-spinning={pending}
+            class={[classes.actionIcon, classes.triggerIcon]}
+          />
         </Button>
       </form>
       <ErrorToast error={pairError} />

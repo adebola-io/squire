@@ -2,6 +2,7 @@ import { Cell, For, If } from "retend";
 import { Icon } from "squire-ui";
 
 import type { ConversationMessage, RoutineWakeEvent } from "@/platform/desktopEvents";
+import { useChat } from "@/scopes/ChatScope";
 import { formatDateRelative } from "@/utils/date";
 
 import type { Turn } from "./chatModel";
@@ -23,7 +24,15 @@ function eventLineLabel(ev: RoutineWakeEvent): string {
 
 function RoutineWakeItem(props: RoutineWakeItemProps) {
   const { message } = props;
+  const { scrollMessageRequest } = useChat();
+  const articleRef = Cell.source<HTMLElement | null>(null);
   const info = message.routineWakeInfo;
+
+  scrollMessageRequest.listen((request) => {
+    if (request?.id === message.id) {
+      articleRef.peek()?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  });
 
   const routineName = info?.routineName || "Routine";
   const instruction = info?.instruction?.trim() ?? "";
@@ -35,7 +44,7 @@ function RoutineWakeItem(props: RoutineWakeItemProps) {
   const timeLabel = formatDateRelative(message.createdAt);
   return (
     <article
-      data-message-id={message.id}
+      ref={articleRef}
       data-routine-wake="true"
       aria-label={`Routine run: ${routineName}`}
       class={classes.routineBubble}
@@ -47,7 +56,7 @@ function RoutineWakeItem(props: RoutineWakeItemProps) {
         <span title={routineName} class={classes.routineBubbleName}>
           {routineName}
         </span>
-        <time dateTime={message.createdAt} class={classes.routineBubbleTime}>
+        <time {...{ datetime: message.createdAt }} class={classes.routineBubbleTime}>
           {timeLabel}
         </time>
       </header>
@@ -58,7 +67,7 @@ function RoutineWakeItem(props: RoutineWakeItemProps) {
             (ev) => (
               <li class={classes.routineBubbleEventItem}>
                 <span class={classes.routineBubbleEventText}>{eventLineLabel(ev)}</span>
-                <time dateTime={ev.occurredAt} class={classes.routineBubbleEventTime}>
+                <time {...{ datetime: ev.occurredAt }} class={classes.routineBubbleEventTime}>
                   {formatDateRelative(ev.occurredAt)}
                 </time>
               </li>

@@ -13,7 +13,10 @@ export function MainContent() {
   const route = useCurrentRoute();
   const { rightPanelWidth } = useLayout();
   // Inherit the shared CSS default until the user resizes the panel.
-  const panelWidth = Cell.derived(() => rightPanelWidth.get() ?? "inherit");
+  const panelWidth = Cell.derived(() => {
+    const dragged = rightPanelWidth.get();
+    return dragged === null ? "inherit" : `${dragged}px`;
+  });
   const isChat = Cell.derived(() => {
     const path = route.get().path;
     return (

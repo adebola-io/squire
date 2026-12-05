@@ -99,8 +99,14 @@ export function useBrowserSettings() {
       trigger?.focus();
     });
   };
+  // The select's button, to refocus after the dialog. Remembered on press as well as focus:
+  // Safari does not focus a button on click.
+  let selectTrigger: HTMLElement | null = null;
+  const rememberSelectTrigger = (element: HTMLElement | null) => {
+    selectTrigger = element;
+  };
   const choose = (executable: string, current: BrowserSettingsResponse) => {
-    trigger = document.getElementById("browser-application");
+    trigger = selectTrigger;
     if (executable === current.selected) {
       choice.set(null);
       return;
@@ -152,6 +158,7 @@ export function useBrowserSettings() {
     dialogTitle,
     warning,
     close,
+    rememberSelectTrigger,
     choose,
     openBrowser,
     reset,

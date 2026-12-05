@@ -257,6 +257,18 @@ function createDiscoveryCache(initialDevice: DeviceId) {
   };
 }
 
+export interface ScrollMessageRequest {
+  id: string;
+  seq: number;
+}
+
+export interface PaneDragHandlers {
+  onDragEnter: (event: DragEvent) => void;
+  onDragOver: (event: DragEvent) => void;
+  onDragLeave: (event: DragEvent) => void;
+  onDrop: (event: DragEvent) => void;
+}
+
 interface PaneControllerOptions {
   store: ChatStore;
   selected: Cell<ConversationRef | null>;
@@ -295,6 +307,35 @@ function usePaneController(options: PaneControllerOptions) {
     await action();
     return true;
   });
+  let scrollSeq = 0;
+  const scrollMessageRequest = Cell.source<ScrollMessageRequest | null>(null);
+  const scrollToMessage = (id: string) => {
+    scrollSeq += 1;
+    scrollMessageRequest.set({ id, seq: scrollSeq });
+  };
+  let paneDragHandlers: PaneDragHandlers | null = null;
+  /** Route this pane's file drops to `handlers`. The returned function unregisters them, and only
+   * them, so a composer that replaces another keeps its handlers when the old one tears down. */
+  const registerPaneDragHandlers = (handlers: PaneDragHandlers) => {
+    paneDragHandlers = handlers;
+    return () => {
+      if (paneDragHandlers === handlers) paneDragHandlers = null;
+    };
+  };
+  const paneDragEvents: PaneDragHandlers = {
+    onDragEnter: (event) => {
+      if (paneMode.peek() === "split") paneDragHandlers?.onDragEnter(event);
+    },
+    onDragOver: (event) => {
+      if (paneMode.peek() === "split") paneDragHandlers?.onDragOver(event);
+    },
+    onDragLeave: (event) => {
+      if (paneMode.peek() === "split") paneDragHandlers?.onDragLeave(event);
+    },
+    onDrop: (event) => {
+      if (paneMode.peek() === "split") paneDragHandlers?.onDrop(event);
+    },
+  };
   const selectedKey = Cell.derived(() => {
     const ref = selected.get();
     return ref === null ? null : refKey(ref);
@@ -564,6 +605,10 @@ function usePaneController(options: PaneControllerOptions) {
     paneFocused,
     selectedStep,
     setSelectedStep,
+    scrollMessageRequest: scrollMessageRequest as Cell<ScrollMessageRequest | null>,
+    scrollToMessage,
+    registerPaneDragHandlers,
+    paneDragEvents,
     summary,
     snapshot,
     switching,
@@ -656,9 +701,24 @@ function usePaneController(options: PaneControllerOptions) {
       }
     },
     edit: (messageId: string, text: string, queued = false) =>
-      withSelected((ref) =>
-        (queued ? editQueuedMessage : editConversationMessage)(ref.device, ref.id, messageId, text),
-      ),
+      withSelected(async (ref) => {
+        if (queued) {
+          await editQueuedMessage(ref.device, ref.id, messageId, text);
+          return;
+        }
+        // The rerun uses the composer's model, as a send would, so picking another model after
+        // a failure and resending the edit runs on the new one.
+        const model = await selectedModel.get();
+        await editConversationMessage(
+          ref.device,
+          ref.id,
+          messageId,
+          text,
+          model,
+          nativeOptions.get(),
+        );
+        providerRevision.set(providerRevision.get() + 1);
+      }),
     branch: async (messageId: string) => {
       await withSelected(async (ref) => {
         const branch = await branchConversation(ref.device, ref.id, messageId);
@@ -1002,14 +1062,14 @@ function useChatState() {
     }
   };
 
-  const hasPinnedGroup = Cell.derived(
+  const pinnedCount = Cell.derived(
     () =>
-      conversations.get().some((row) => row.conversation.pinnedAt !== null) ||
-      splitGroups.get().some((group) => group.pinnedAt !== null),
+      conversations.get().filter((row) => row.conversation.pinnedAt !== null).length +
+      splitGroups.get().filter((group) => group.pinnedAt !== null).length,
   );
 
   const drag = useChatDrag({
-    hasPinnedGroup,
+    pinnedCount,
     routeSelected,
     activeSplit,
     conversationUpdated,
